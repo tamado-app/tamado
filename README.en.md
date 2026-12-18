@@ -9,32 +9,35 @@
 <h1 align="center">Tamado</h1>
 
 <p align="center">
-  Lightweight native taskbar capsule &amp; glass control center for <b>Windows 11</b>
+  Lightweight native taskbar capsule and glass control center for <b>Windows 11</b>
 </p>
 
 <p align="center">
-  <a href="https://github.com/tamado-app/tamado/releases/download/v1.0.0/Tamado-1.0.0-win64-setup.exe">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20Download%20for%20Windows%2011-v1.0.0-2563EB?style=for-the-badge" alt="Download Tamado for Windows 11" />
-  </a>
+  <img src="https://img.shields.io/badge/Windows%2011-x64-0078D4?style=flat-square" alt="Windows 11 x64" />
+  <img src="https://img.shields.io/badge/C%2B%2B20-Win32%20%2F%20Direct2D-5C6BC0?style=flat-square" alt="C++20 Win32 Direct2D" />
+  <img src="https://img.shields.io/badge/RAM-~25%20MB-2E9E6B?style=flat-square" alt="RAM ~25 MB" />
+  <img src="https://img.shields.io/badge/CPU-~0%25%20idle-2E9E6B?style=flat-square" alt="CPU ~0% idle" />
+  <img src="https://img.shields.io/badge/License-GPL--3.0-475569?style=flat-square" alt="GPL-3.0" />
+</p>
+
+<p align="center">
+  <a href="https://github.com/tamado-app/tamado/releases/latest"><img src="https://img.shields.io/badge/-Download%20Tamado-2563EB?style=for-the-badge" alt="Download Tamado" /></a>
   &nbsp;
-  <a href="https://github.com/tamado-app/tamado/releases/download/v1.0.0/Tamado-1.0.0-win64-portable.zip">
-    <img src="https://img.shields.io/badge/Portable%20Archive-.zip-334155?style=for-the-badge" alt="Portable Archive (.zip)" />
-  </a>
+  <a href="#support"><img src="https://img.shields.io/badge/-Support%20the%20Project-334155?style=for-the-badge" alt="Support the Project" /></a>
 </p>
 
 <p align="center">
   <sub>
-    Windows 11 (64-bit) · No admin rights required · Free &amp; Open Source (GPL-3.0) ·
-    <a href="https://github.com/tamado-app/tamado/releases/latest">All releases &amp; SHA-256</a>
+    Direct links:
+    <a href="https://github.com/tamado-app/tamado/releases/download/v1.0.0/Tamado-1.0.0-win64-setup.exe">Installer (.exe)</a> ·
+    <a href="https://github.com/tamado-app/tamado/releases/download/v1.0.0/Tamado-1.0.0-win64-portable.zip">Portable (.zip)</a> ·
+    No admin rights required ·
+    <a href="https://github.com/tamado-app/tamado/releases/latest/download/SHA256SUMS.txt">SHA-256</a>
   </sub>
 </p>
 
 <p align="center">
   <img src="docs/images/showcase-hero.png" alt="Tamado — floating glass control center and Windows 11 taskbar capsule" width="900" />
-</p>
-
-<p align="center">
-  <b>~25 MB RAM idle</b> · <b>~0% CPU at rest</b> · <b>Single native binary, zero UAC</b> · <b>Zero telemetry</b>
 </p>
 
 > **Language note:** Tamado `v1.0.0` currently ships with a **Russian UI**. Full English localization is planned for an upcoming release.
@@ -107,10 +110,18 @@ pwsh -NoProfile -File scripts/package-release.ps1 -Version 1.0.0
 
 ---
 
-## Support the Project {#support}
+<a id="support"></a>
+## Support the Project
 
-If Tamado makes Windows 11 calmer and faster for you:
-- Star ⭐ the [tamado-app/tamado](https://github.com/tamado-app/tamado) repository and share it with others.
+Tamado is a free, open-source project with no ads or subscriptions. If it makes your Windows 11 setup calmer and faster, you can support its development:
+
+<p>
+  <a href="https://yoomoney.ru/fundraise/1M8EUAGGFMB.261218"><img src="https://img.shields.io/badge/-Support%20via%20YooMoney-7C3AED?style=for-the-badge" alt="Support via YooMoney" /></a>
+  &nbsp;
+  <a href="https://github.com/tamado-app/tamado"><img src="https://img.shields.io/badge/-Star%20on%20GitHub%20%E2%AD%90-334155?style=for-the-badge" alt="Star on GitHub" /></a>
+</p>
+
+- Star the repository and share Tamado with anyone who enjoys lightweight native Windows tools.
 - Found a bug or have an idea? Open an issue in [Issues](https://github.com/tamado-app/tamado/issues).
 
 ---

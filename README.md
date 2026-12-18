@@ -9,33 +9,35 @@
 <h1 align="center">Tamado</h1>
 
 <p align="center">
-  Лёгкая мини-панель («капсула») на панели задач <b>Windows 11</b><br />
-  и быстрый стеклянный центр управления компьютером
+  Лёгкая капсула на панели задач <b>Windows 11</b> и стеклянный центр управления ПК
 </p>
 
 <p align="center">
-  <a href="https://github.com/tamado-app/tamado/releases/download/v1.0.0/Tamado-1.0.0-win64-setup.exe">
-    <img src="https://img.shields.io/badge/%E2%AC%87%20%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20%D0%B4%D0%BB%D1%8F%20Windows%2011-v1.0.0-2563EB?style=for-the-badge" alt="Скачать Tamado для Windows 11" />
-  </a>
+  <img src="https://img.shields.io/badge/Windows%2011-x64-0078D4?style=flat-square" alt="Windows 11 x64" />
+  <img src="https://img.shields.io/badge/C%2B%2B20-Win32%20%2F%20Direct2D-5C6BC0?style=flat-square" alt="C++20 Win32 Direct2D" />
+  <img src="https://img.shields.io/badge/RAM-~25%20%D0%9C%D0%91-2E9E6B?style=flat-square" alt="RAM ~25 MB" />
+  <img src="https://img.shields.io/badge/CPU-~0%25%20%D0%B2%20%D0%BF%D1%80%D0%BE%D1%81%D1%82%D0%BE%D0%B5-2E9E6B?style=flat-square" alt="CPU ~0% idle" />
+  <img src="https://img.shields.io/badge/License-GPL--3.0-475569?style=flat-square" alt="GPL-3.0" />
+</p>
+
+<p align="center">
+  <a href="https://github.com/tamado-app/tamado/releases/latest"><img src="https://img.shields.io/badge/-%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20Tamado-2563EB?style=for-the-badge" alt="Скачать Tamado" /></a>
   &nbsp;
-  <a href="https://github.com/tamado-app/tamado/releases/download/v1.0.0/Tamado-1.0.0-win64-portable.zip">
-    <img src="https://img.shields.io/badge/%D0%9F%D0%BE%D1%80%D1%82%D0%B0%D1%82%D0%B8%D0%B2%D0%BD%D0%B0%D1%8F%20%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F-.zip-334155?style=for-the-badge" alt="Портативная версия (.zip)" />
-  </a>
+  <a href="#support"><img src="https://img.shields.io/badge/-%D0%9F%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C%20%D0%BF%D1%80%D0%BE%D0%B5%D0%BA%D1%82-334155?style=for-the-badge" alt="Поддержать проект" /></a>
 </p>
 
 <p align="center">
   <sub>
-    Windows 11 (x64) · Без прав администратора · Бесплатно (GPL-3.0) ·
-    <a href="https://github.com/tamado-app/tamado/releases/latest">Все релизы и SHA-256</a>
+    Прямые ссылки:
+    <a href="https://github.com/tamado-app/tamado/releases/download/v1.0.0/Tamado-1.0.0-win64-setup.exe">Установщик (.exe)</a> ·
+    <a href="https://github.com/tamado-app/tamado/releases/download/v1.0.0/Tamado-1.0.0-win64-portable.zip">Портативная (.zip)</a> ·
+    Без прав администратора ·
+    <a href="https://github.com/tamado-app/tamado/releases/latest/download/SHA256SUMS.txt">SHA-256</a>
   </sub>
 </p>
 
 <p align="center">
   <img src="docs/images/showcase-hero.png" alt="Tamado — стеклянная панель управления и капсула на панели задач Windows 11" width="900" />
-</p>
-
-<p align="center">
-  <b>~25 МБ ОЗУ в простое</b> · <b>~0% CPU в покое</b> · <b>Один файл без прав администратора</b> · <b>Без телеметрии</b>
 </p>
 
 ---
@@ -106,11 +108,19 @@ pwsh -NoProfile -File scripts/package-release.ps1 -Version 1.0.0
 
 ---
 
-## Поддержка проекта {#support}
+<a id="support"></a>
+## Поддержка проекта
 
-Если Tamado делает ваш рабочий стол удобнее:
-- Поставьте звезду ⭐ репозиторию [tamado-app/tamado](https://github.com/tamado-app/tamado) и расскажите о проекте.
-- Нашли ошибку или есть идея? Напишите в [Issues](https://github.com/tamado-app/tamado/issues).
+Tamado развивается как бесплатный открытый проект без рекламы и подписок. Если программа делает ваш Windows 11 удобнее, вы можете поддержать её развитие:
+
+<p>
+  <a href="https://yoomoney.ru/fundraise/1M8EUAGGFMB.261218"><img src="https://img.shields.io/badge/-%D0%9F%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C%20%D1%87%D0%B5%D1%80%D0%B5%D0%B7%20%D0%AEMoney-7C3AED?style=for-the-badge" alt="Поддержать через ЮMoney" /></a>
+  &nbsp;
+  <a href="https://github.com/tamado-app/tamado"><img src="https://img.shields.io/badge/-%D0%9F%D0%BE%D1%81%D1%82%D0%B0%D0%B2%D0%B8%D1%82%D1%8C%20%D0%B7%D0%B2%D0%B5%D0%B7%D0%B4%D1%83%20%E2%AD%90-334155?style=for-the-badge" alt="Поставить звезду на GitHub" /></a>
+</p>
+
+- Поставьте звезду репозиторию и расскажите о Tamado тем, кому пригодится лёгкая панель для Windows 11.
+- Нашли ошибку или есть идея для новой версии? Напишите в [Issues](https://github.com/tamado-app/tamado/issues).
 
 ---
 
