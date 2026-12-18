@@ -1,0 +1,46 @@
+# Секреты и локальная конфигурация
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+secrets.*
+credentials*.json
+config.local.json
+
+# Логи и временные файлы
+*.log
+*.tmp
+*.bak
+*.swp
+Thumbs.db
+.DS_Store
+
+# Сборка C++ / CMake / MSVC / Visual Studio
+build/
+out/
+.vs/
+CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
+x64/
+x86/
+Debug/
+Release/
+RelWithDebInfo/
+MinSizeRel/
+*.obj
+*.o
+*.pdb
+*.ilk
+*.idb
+*.pch
+*.ipch
+*.tlog
+*.exe
+*.dll
+*.lib
+*.exp
+*.user
+*.suo
+*.VC.db

@@ -1,0 +1,67 @@
+#include "sensors/SensorFormat.h"
+
+#include <algorithm>
+#include <iomanip>
+#include <sstream>
+
+namespace tamado {
+
+MetricLevel EvaluateUsageLevel(int percent) {
+    if (percent >= 88) return MetricLevel::Critical;
+    if (percent >= 70) return MetricLevel::Warning;
+    return MetricLevel::Normal;
+}
+
+std::wstring FormatNetworkSpeed(double bytesPerSec) {
+    const double safe = std::max(0.0, bytesPerSec);
+    const double kbPerSec = safe / 1024.0;
+    std::wostringstream oss;
+    if (kbPerSec < 1.0) {
+        return L"0 КБ/с";
+    }
+    if (kbPerSec < 1024.0) {
+        oss << static_cast<int>(kbPerSec + 0.5) << L" КБ/с";
+        return oss.str();
+    }
+    const double mbPerSec = kbPerSec / 1024.0;
+    oss << std::fixed << std::setprecision(1) << mbPerSec << L" МБ/с";
+    return oss.str();
+}
+
+std::wstring FormatRamSummary(double usedGb, double totalGb) {
+    std::wostringstream oss;
+    oss << std::fixed << std::setprecision(1)
+        << std::max(0.0, usedGb) << L" / " << std::max(0.0, totalGb) << L" ГБ";
+    return oss.str();
+}
+
+std::wstring FormatTempC(int tempC) {
+    if (tempC <= 0) {
+        return L"н/д";
+    }
+    return std::to_wstring(tempC) + L"°C";
+}
+
+std::wstring ShortenDeviceName(const std::wstring& rawName) {
+    std::wstring s = rawName;
+    auto trim = [](std::wstring& str) {
+        while (!str.empty() && str.front() == L' ') str.erase(str.begin());
+        while (!str.empty() && str.back() == L' ') str.pop_back();
+    };
+    trim(s);
+
+    const size_t paren = s.find(L" (");
+    if (paren != std::wstring::npos && paren >= 3) {
+        s = s.substr(0, paren);
+        trim(s);
+    }
+
+    if (s.size() > 8 && s.size() >= 4 && s[0] >= L'0' && s[0] <= L'9' &&
+        s[1] == L' ' && s[2] == L'-' && s[3] == L' ') {
+        s = s.substr(4);
+        trim(s);
+    }
+    return s;
+}
+
+} // namespace tamado
