@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <string>
 
+#include "app/I18n.h"
+
 namespace tamado {
 
 enum class KeepAwakeMode {
@@ -22,15 +24,17 @@ inline std::wstring FormatKeepAwakeRemaining(int remainingSec, bool showSecondsU
         return buf;
     }
     const int mins = (remainingSec + 59) / 60;
+    const std::wstring mS = Tr("unit.min_short");
+    const std::wstring hS = Tr("unit.hour_short");
     if (mins < 60) {
-        return std::to_wstring(mins) + L"м";
+        return std::to_wstring(mins) + mS;
     }
     const int hrs = mins / 60;
     const int remMins = mins % 60;
     if (remMins == 0) {
-        return std::to_wstring(hrs) + L"ч";
+        return std::to_wstring(hrs) + hS;
     }
-    return std::to_wstring(hrs) + L"ч " + std::to_wstring(remMins) + L"м";
+    return std::to_wstring(hrs) + hS + L" " + std::to_wstring(remMins) + mS;
 }
 
 class KeepAwake {

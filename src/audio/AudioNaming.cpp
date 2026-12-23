@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 
+#include "app/I18n.h"
+
 namespace tamado {
 
 namespace {
@@ -117,18 +119,88 @@ std::wstring LastParenthesized(std::wstring_view s) {
     return {};
 }
 
-constexpr std::array<std::wstring_view, 37> kTemplateCategories = {
-    // Russian Windows / driver strings
-    L"динамики", L"динамик", L"наушники", L"наушники гарнитуры", L"головной телефон", L"гарнитура",
-    L"головная гарнитура", L"микрофон", L"микрофон гарнитуры", L"микрофонный массив", L"массив микрофонов",
-    L"встроенный микрофон", L"внешний микрофон", L"линейный выход", L"линейный вход", L"цифровой выход",
-    L"цифровое аудио (s/pdif)", L"цифровой аудиоинтерфейс (s/pdif)",
-    // English Windows / driver strings (drivers often ship them even on a Russian system)
-    L"speakers", L"speaker", L"headphones", L"headphone", L"headset", L"headset earphone",
-    L"headset microphone", L"earphones", L"microphone", L"microphone array", L"internal microphone",
-    L"external microphone", L"line out", L"line in", L"line", L"digital output", L"digital audio (s/pdif)",
-    L"spdif out", L"s/pdif out",
+enum class AudioCategoryKind {
+    Speakers,
+    Speaker,
+    Headphones,
+    Headset,
+    Microphone,
+    LineOut,
+    LineIn,
+    DigitalOut,
+    Spdif
 };
+
+struct TemplateCategoryEntry {
+    std::wstring_view raw;
+    AudioCategoryKind kind;
+};
+
+// Extensible table of template categories Windows and drivers ship verbatim (RU + EN; ready for DE/ES/FR).
+// Verbose templates like "Microphone Array" are shortened so the mic pill never clips.
+constexpr std::array<TemplateCategoryEntry, 37> kTemplateCategories = {{
+    // Russian Windows / driver strings
+    {L"\u0434\u0438\u043d\u0430\u043c\u0438\u043a\u0438", AudioCategoryKind::Speakers},
+    {L"\u0434\u0438\u043d\u0430\u043c\u0438\u043a", AudioCategoryKind::Speaker},
+    {L"\u043d\u0430\u0443\u0448\u043d\u0438\u043a\u0438", AudioCategoryKind::Headphones},
+    {L"\u043d\u0430\u0443\u0448\u043d\u0438\u043a\u0438 \u0433\u0430\u0440\u043d\u0438\u0442\u0443\u0440\u044b", AudioCategoryKind::Headphones},
+    {L"\u0433\u043e\u043b\u043e\u0432\u043d\u043e\u0439 \u0442\u0435\u043b\u0435\u0444\u043e\u043d", AudioCategoryKind::Headset},
+    {L"\u0433\u0430\u0440\u043d\u0438\u0442\u0443\u0440\u0430", AudioCategoryKind::Headset},
+    {L"\u0433\u043e\u043b\u043e\u0432\u043d\u0430\u044f \u0433\u0430\u0440\u043d\u0438\u0442\u0443\u0440\u0430", AudioCategoryKind::Headset},
+    {L"\u043c\u0438\u043a\u0440\u043e\u0444\u043e\u043d", AudioCategoryKind::Microphone},
+    {L"\u043c\u0438\u043a\u0440\u043e\u0444\u043e\u043d \u0433\u0430\u0440\u043d\u0438\u0442\u0443\u0440\u044b", AudioCategoryKind::Microphone},
+    {L"\u043c\u0438\u043a\u0440\u043e\u0444\u043e\u043d\u043d\u044b\u0439 \u043c\u0430\u0441\u0441\u0438\u0432", AudioCategoryKind::Microphone},
+    {L"\u043c\u0430\u0441\u0441\u0438\u0432 \u043c\u0438\u043a\u0440\u043e\u0444\u043e\u043d\u043e\u0432", AudioCategoryKind::Microphone},
+    {L"\u0432\u0441\u0442\u0440\u043e\u0435\u043d\u043d\u044b\u0439 \u043c\u0438\u043a\u0440\u043e\u0444\u043e\u043d", AudioCategoryKind::Microphone},
+    {L"\u0432\u043d\u0435\u0448\u043d\u0438\u0439 \u043c\u0438\u043a\u0440\u043e\u0444\u043e\u043d", AudioCategoryKind::Microphone},
+    {L"\u043b\u0438\u043d\u0435\u0439\u043d\u044b\u0439 \u0432\u044b\u0445\u043e\u0434", AudioCategoryKind::LineOut},
+    {L"\u043b\u0438\u043d\u0435\u0439\u043d\u044b\u0439 \u0432\u0445\u043e\u0434", AudioCategoryKind::LineIn},
+    {L"\u0446\u0438\u0444\u0440\u043e\u0432\u043e\u0439 \u0432\u044b\u0445\u043e\u0434", AudioCategoryKind::DigitalOut},
+    {L"\u0446\u0438\u0444\u0440\u043e\u0432\u043e\u0435 \u0430\u0443\u0434\u0438\u043e (s/pdif)", AudioCategoryKind::Spdif},
+    {L"\u0446\u0438\u0444\u0440\u043e\u0432\u043e\u0439 \u0430\u0443\u0434\u0438\u043e\u0438\u043d\u0442\u0435\u0440\u0444\u0435\u0439\u0441 (s/pdif)", AudioCategoryKind::Spdif},
+    // English Windows / driver strings (drivers often ship them even on non-English systems)
+    {L"speakers", AudioCategoryKind::Speakers},
+    {L"speaker", AudioCategoryKind::Speaker},
+    {L"headphones", AudioCategoryKind::Headphones},
+    {L"headphone", AudioCategoryKind::Headphones},
+    {L"headset", AudioCategoryKind::Headset},
+    {L"headset earphone", AudioCategoryKind::Headset},
+    {L"headset microphone", AudioCategoryKind::Microphone},
+    {L"earphones", AudioCategoryKind::Headphones},
+    {L"microphone", AudioCategoryKind::Microphone},
+    {L"microphone array", AudioCategoryKind::Microphone},
+    {L"internal microphone", AudioCategoryKind::Microphone},
+    {L"external microphone", AudioCategoryKind::Microphone},
+    {L"line out", AudioCategoryKind::LineOut},
+    {L"line in", AudioCategoryKind::LineIn},
+    {L"line", AudioCategoryKind::LineOut},
+    {L"digital output", AudioCategoryKind::DigitalOut},
+    {L"digital audio (s/pdif)", AudioCategoryKind::Spdif},
+    {L"spdif out", AudioCategoryKind::Spdif},
+    {L"s/pdif out", AudioCategoryKind::Spdif},
+}};
+
+std::wstring LocalizedAudioCategoryLabel(AudioCategoryKind kind) {
+    switch (kind) {
+    case AudioCategoryKind::Speakers:   return Tr("audio.cat.speakers");
+    case AudioCategoryKind::Speaker:    return Tr("audio.cat.speaker");
+    case AudioCategoryKind::Headphones: return Tr("audio.cat.headphones");
+    case AudioCategoryKind::Headset:    return Tr("audio.cat.headset");
+    case AudioCategoryKind::Microphone: return Tr("audio.cat.microphone");
+    case AudioCategoryKind::LineOut:    return Tr("audio.cat.line_out");
+    case AudioCategoryKind::LineIn:     return Tr("audio.cat.line_in");
+    case AudioCategoryKind::DigitalOut: return Tr("audio.cat.digital");
+    case AudioCategoryKind::Spdif:      return L"S/PDIF";
+    }
+    return {};
+}
+
+const TemplateCategoryEntry* FindTemplateAudioCategory(std::wstring_view cleanDesc) {
+    for (const auto& entry : kTemplateCategories) {
+        if (EqualsFolded(cleanDesc, entry.raw)) return &entry;
+    }
+    return nullptr;
+}
 
 // Repeated vendor tails, longest first so "Wireless Gaming Headset" wins over "Headset" variants.
 constexpr std::array<std::wstring_view, 18> kNoiseTails = {
@@ -160,8 +232,7 @@ AudioFormFactor ToAudioFormFactor(uint32_t raw) {
 bool IsTemplateAudioCategory(std::wstring_view deviceDesc) {
     const std::wstring clean = LightClean(deviceDesc);
     if (clean.empty()) return true;
-    return std::any_of(kTemplateCategories.begin(), kTemplateCategories.end(),
-                       [&](std::wstring_view t) { return EqualsFolded(clean, t); });
+    return FindTemplateAudioCategory(clean) != nullptr;
 }
 
 std::wstring CleanAudioName(std::wstring_view raw) {
@@ -187,10 +258,12 @@ std::wstring CleanAudioName(std::wstring_view raw) {
 
 std::wstring FormatShortAudioDeviceName(const AudioNameSource& src) {
     const std::wstring desc = LightClean(src.deviceDesc);
+    const TemplateCategoryEntry* tpl = desc.empty() ? nullptr : FindTemplateAudioCategory(desc);
     // 1. A user rename, an HDMI monitor ("Q24V4W1G5") or a mixer channel ("SteelSeries Sonar - Gaming").
-    if (!desc.empty() && !IsTemplateAudioCategory(desc)) return desc;
+    if (!desc.empty() && !tpl) return desc;
+    const std::wstring shortDesc = tpl ? LocalizedAudioCategoryLabel(tpl->kind) : desc;
     // 2. The PC's own codec: "Динамики (Realtek(R) Audio)" reads better as "Динамики" than "Realtek".
-    if (src.bus == AudioBus::Internal && !desc.empty()) return desc;
+    if (src.bus == AudioBus::Internal && !shortDesc.empty()) return shortDesc;
     // 3. External device: its product name.
     std::wstring iface(src.interfaceName);
     if (iface.empty()) iface = LastParenthesized(src.friendlyName);
@@ -199,10 +272,10 @@ std::wstring FormatShortAudioDeviceName(const AudioNameSource& src) {
     const bool generic = EqualsFolded(product, L"Audio") || EqualsFolded(product, L"Sound") ||
                          EqualsFolded(product, L"Device") || EqualsFolded(product, L"USB") ||
                          EqualsFolded(product, L"Headset") || EqualsFolded(product, L"Speakers");
-    if (product.size() >= 2 && !(generic && !desc.empty())) return product;
-    if (!desc.empty()) return desc;
+    if (product.size() >= 2 && !(generic && !shortDesc.empty())) return product;
+    if (!shortDesc.empty()) return shortDesc;
     const std::wstring full = LightClean(src.friendlyName);
-    return full.empty() ? std::wstring(L"Устройство") : full;
+    return full.empty() ? Tr("audio.device_fallback") : full;
 }
 
 namespace {
@@ -211,23 +284,23 @@ std::wstring BusTag(AudioBus bus) {
     switch (bus) {
     case AudioBus::Usb: return L"USB";
     case AudioBus::Bluetooth: return L"BT";
-    case AudioBus::Virtual: return L"Вирт.";
+    case AudioBus::Virtual: return Tr("audio.tag.virtual");
     default: return {};
     }
 }
 
 std::wstring FormFactorTag(AudioFormFactor f) {
     switch (f) {
-    case AudioFormFactor::Speakers: return L"Динам.";
-    case AudioFormFactor::Headphones: return L"Наушн.";
+    case AudioFormFactor::Speakers: return Tr("audio.tag.speakers");
+    case AudioFormFactor::Headphones: return Tr("audio.tag.headphones");
     case AudioFormFactor::Headset:
-    case AudioFormFactor::Handset: return L"Гарн.";
-    case AudioFormFactor::LineLevel: return L"Лин.";
+    case AudioFormFactor::Handset: return Tr("audio.tag.headset");
+    case AudioFormFactor::LineLevel: return Tr("audio.tag.line");
     case AudioFormFactor::Spdif:
     case AudioFormFactor::DigitalPassthrough: return L"S/PDIF";
     case AudioFormFactor::DigitalAudioDisplay: return L"HDMI";
-    case AudioFormFactor::Microphone: return L"Микр.";
-    case AudioFormFactor::RemoteNetworkDevice: return L"Сеть";
+    case AudioFormFactor::Microphone: return Tr("audio.tag.mic");
+    case AudioFormFactor::RemoteNetworkDevice: return Tr("audio.tag.network");
     default: return {};
     }
 }

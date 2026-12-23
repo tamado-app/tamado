@@ -47,7 +47,7 @@ constexpr ProfileSpec kBuiltin[] = {
     // ---- Forbidden: never opened -----------------------------------------------------------
     {"forbid_g435_rev1", L"Logitech G435", DC::Headset, PF::Forbidden, kForbiddenPriority, 0x046D, {0x0ACB},
      0, kAny, kAny, kAny, kAny, kAny, kAny, kAny, 0, 0, kProfileDeviceLevel, nullptr,
-     L"Ревизия 1: заряд только по Bluetooth"},
+     L"По донглу заряд недоступен — подключите по Bluetooth"},
     {"forbid_areson_fa7b", L"Мышь Areson", DC::Mouse, PF::Forbidden, kForbiddenPriority, 0x25A7, {0xFA7B, 0xFA7C},
      0, kAny, kAny, kAny, kAny, kAny, kAny, kAny, 0, 0, kProfileDeviceLevel, nullptr,
      L"Пока не поддерживается — соберите диагностику"},

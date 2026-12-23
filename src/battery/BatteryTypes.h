@@ -39,6 +39,13 @@ enum class DeviceCategory {
     Other
 };
 
+struct BatteryPart {
+    std::wstring label;
+    int percent = -1;
+    bool isCharging = false;
+    bool operator==(const BatteryPart&) const = default;
+};
+
 struct BatteryReading {
     std::wstring id;
     std::wstring containerId;
@@ -53,6 +60,7 @@ struct BatteryReading {
     bool hasBatteryReport = false;
     std::wstring note;  // short hint instead of a level ("подключите по Bluetooth", "заряжается по кабелю")
     std::wstring parts; // levels of the parts of one device ("Л 80 · П 70 · Кейс 40"), shown under the name
+    std::vector<BatteryPart> partList;
 };
 
 struct BatteryDeviceView {
@@ -60,6 +68,7 @@ struct BatteryDeviceView {
     std::wstring containerId;
     std::wstring name;
     std::wstring shortName;
+    bool isRenamed = false;
     DeviceCategory category = DeviceCategory::Other;
     BatterySource source = BatterySource::Unknown;
     BatteryAccuracy accuracy = BatteryAccuracy::Unknown;
@@ -74,6 +83,7 @@ struct BatteryDeviceView {
     int forecastSamples = 0;
     std::wstring note;
     std::wstring parts;  // "Л 80 · П 70 · Кейс 40" for AirPods-like devices
+    std::vector<BatteryPart> partList;
 };
 
 struct BatterySnapshot {

@@ -2,6 +2,7 @@ param(
     [ValidateSet('UiTests', 'Memory', 'Sheet', 'Idle', 'SetupShot')][string]$Mode = 'UiTests',
     [int]$Cycles = 200,
     [string]$OutputLog = '',
+    [ValidateSet('ru', 'en')][string]$Lang = 'ru',
     [switch]$Child,
     [string]$DesktopName = ''
 )
@@ -121,9 +122,10 @@ if ($Child) {
         if (!$ended) { Stop-Process -Id $app.Id -Force; exit 1 }
         exit 0
     } elseif ($Mode -eq 'Sheet') {
-        & (Join-Path $repoRoot 'build/release/Tamado_Stage6Tests.exe') --sheet (Join-Path $repoRoot 'build/review/parts') *>> $OutputLog
+        $partsDir = if ($Lang -eq 'en') { Join-Path $repoRoot 'build/review/en/parts' } else { Join-Path $repoRoot 'build/review/parts' }
+        & (Join-Path $repoRoot 'build/release/Tamado_Stage6Tests.exe') --sheet $partsDir --lang $Lang *>> $OutputLog
     } elseif ($Mode -eq 'SetupShot') {
-        $shotDir = Join-Path $repoRoot 'build/review'
+        $shotDir = if ($Lang -eq 'en') { Join-Path $repoRoot 'build/review/en' } else { Join-Path $repoRoot 'build/review' }
         New-Item -ItemType Directory -Force $shotDir | Out-Null
         $exe = Join-Path $repoRoot 'build/release/TamadoSetup.exe'
         foreach ($pair in @(
@@ -131,7 +133,7 @@ if ($Child) {
             @('installing', (Join-Path $shotDir 'installer-installing.png')),
             @('done',       (Join-Path $shotDir 'installer-done.png'))
         )) {
-            $p = Start-Process -FilePath $exe -ArgumentList @('--screenshot', $pair[1], '--screenshot-stage', $pair[0]) -Wait -PassThru
+            $p = Start-Process -FilePath $exe -ArgumentList @('--lang', $Lang, '--screenshot', $pair[1], '--screenshot-stage', $pair[0]) -Wait -PassThru
             if ($p.ExitCode -ne 0) { exit $p.ExitCode }
         }
         exit 0
@@ -144,7 +146,7 @@ if ($Child) {
 $DesktopName = 'Tamado.Hidden.' + [guid]::NewGuid().ToString('N')
 $pwshPath = (Get-Process -Id $PID).Path
 $arguments = '-NoProfile -File "' + $PSCommandPath + '" -Mode ' + $Mode + ' -Cycles ' + $Cycles +
-    ' -OutputLog "' + $OutputLog + '" -Child -DesktopName ' + $DesktopName
+    ' -Lang ' + $Lang + ' -OutputLog "' + $OutputLog + '" -Child -DesktopName ' + $DesktopName
 $result = [TamadoHiddenDesktop]::Run($DesktopName,$pwshPath,$arguments,$repoRoot)
 if (Test-Path -LiteralPath $OutputLog) { Get-Content -LiteralPath $OutputLog -Tail 30 }
 exit $result

@@ -361,11 +361,15 @@ void ToastWindow::DrawContent() {
                 static_cast<float>(r.left), static_cast<float>(r.top),
                 static_cast<float>(r.right - r.left), static_cast<float>(r.bottom - r.top),
                 static_cast<float>(px(8)), bg, border, 1.0f);
+            const float badgeLuma = 0.2126f * badgeCol.r + 0.7152f * badgeCol.g + 0.0722f * badgeCol.b;
+            const D2D1_COLOR_F primaryText = (badgeLuma > 0.56f && !highContrast_)
+                ? D2DColor(18, 20, 26, 1.0f)
+                : pal.text.onAccent;
             canvas_.DrawTextBlock(
                 act.label.c_str(),
                 D2D1::RectF(static_cast<float>(r.left + px(4)), static_cast<float>(r.top),
                             static_cast<float>(r.right - px(4)), static_cast<float>(r.bottom)),
-                act.primary ? pal.text.onAccent : pal.text.primary,
+                act.primary ? primaryText : pal.text.primary,
                 static_cast<float>(px(11.5f * ts)),
                 act.primary ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
                 DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, nullptr, true, false);

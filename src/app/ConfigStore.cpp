@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cwctype>
 #include <fstream>
 #include <sstream>
 #include <utility>
@@ -10,6 +11,8 @@
 #include "ai/AiQuotaLogic.h"
 #include "ai/MiniJson.h"
 #include "app/AppInfo.h"
+#include "app/HotkeyManager.h"
+#include "app/I18n.h"
 #include "app/QuickActions.h"
 
 namespace tamado {
@@ -74,6 +77,7 @@ std::string SerializeConfigJson(const UserConfig& cfg) {
     std::ostringstream oss;
     oss << std::boolalpha;
     oss << "{\n  \"designRevision\": 9,\n"
+        << "  \"language\": \"" << EscapeJsonString(cfg.language.empty() ? "auto" : cfg.language) << "\",\n"
         << "  \"appearance\": {\n"
         << "    \"style\": \"" << StyleToString(cfg.themeStyle) << "\",\n"
         << "    \"backdrop\": " << static_cast<int>(cfg.appearance.backdrop) << ",\n"
@@ -155,7 +159,16 @@ std::string SerializeConfigJson(const UserConfig& cfg) {
         if (i) oss << ", ";
         oss << '"' << EscapeJsonString(WideToUtf8(cfg.hiddenCapsuleBatteryIds[i])) << '"';
     }
-    oss << "],\n  \"batteryPriorityIds\": [";
+    oss << "],\n  \"customBatteryNames\": {";
+    bool firstCustomName = true;
+    for (const auto& [devId, customName] : cfg.customBatteryNames) {
+        if (devId.empty() || customName.empty()) continue;
+        if (!firstCustomName) oss << ", ";
+        firstCustomName = false;
+        oss << '"' << EscapeJsonString(WideToUtf8(devId)) << "\": \""
+            << EscapeJsonString(WideToUtf8(customName)) << '"';
+    }
+    oss << "},\n  \"batteryPriorityIds\": [";
     for (size_t i = 0; i < cfg.batteryPriorityIds.size(); ++i) {
         if (i) oss << ", ";
         oss << '"' << EscapeJsonString(WideToUtf8(cfg.batteryPriorityIds[i])) << '"';
@@ -215,8 +228,16 @@ std::string SerializeConfigJson(const UserConfig& cfg) {
         << "    \"muteInFullscreen\": " << (cfg.notifications.muteInFullscreen ? "true" : "false") << ",\n"
         << "    \"updates\": " << (cfg.notifications.updates ? "true" : "false") << ",\n"
         << "    \"lowBattery\": " << (cfg.notifications.lowBattery ? "true" : "false") << ",\n"
+        << "    \"fullBattery\": " << (cfg.notifications.fullBattery ? "true" : "false") << ",\n"
         << "    \"aiQuotas\": " << (cfg.notifications.aiQuotas ? "true" : "false") << ",\n"
+        << "    \"soundMode\": " << static_cast<int>(cfg.notifications.soundMode) << ",\n"
         << "    \"dismissedUpdateVersion\": \"" << EscapeJsonString(cfg.notifications.dismissedUpdateVersion) << "\"\n"
+        << "  },\n"
+        << "  \"hotkeys\": {\n"
+        << "    \"togglePopup\": \"" << EscapeJsonString(cfg.hotkeys.togglePopup) << "\",\n"
+        << "    \"toggleMic\": \"" << EscapeJsonString(cfg.hotkeys.toggleMic) << "\",\n"
+        << "    \"cycleAudioOutput\": \"" << EscapeJsonString(cfg.hotkeys.cycleAudioOutput) << "\",\n"
+        << "    \"toggleFocus\": \"" << EscapeJsonString(cfg.hotkeys.toggleFocus) << "\"\n"
         << "  },\n"
         << "  \"timers\": {\n"
         << "    \"keepAwakeShowInCapsule\": " << (cfg.keepAwakeShowInCapsule ? "true" : "false") << ",\n"
@@ -259,6 +280,10 @@ bool ParseConfigJson(const std::string& jsonUtf8, UserConfig& outCfg) {
     if (!ParseJson(json, rootJson) || !rootJson.IsObject() || rootJson.ObjectItems().empty()) return false;
     UserConfig parsed = outCfg;
     const double designRev = Field(rootJson, "designRevision").AsDouble(0);
+    if (const auto* langField = rootJson.Get("language"); langField && langField->IsString()) {
+        const std::string lang = langField->AsString();
+        if (!lang.empty() && lang.size() <= 16) parsed.language = lang;
+    }
     const auto& appearance = Field(rootJson, "appearance");
     const auto style = Field(appearance, "style").AsString();
     if (style == "liquid_glass_lite") {
@@ -436,6 +461,20 @@ bool ParseConfigJson(const std::string& jsonUtf8, UserConfig& outCfg) {
             if (!id.empty()) parsed.hiddenCapsuleBatteryIds.push_back(id);
         }
     }
+    const auto& customNames = Field(rootJson, "customBatteryNames");
+    if (customNames.IsObject()) {
+        parsed.customBatteryNames.clear();
+        for (const auto& [k, v] : customNames.ObjectItems()) {
+            const auto id = Utf8ToWide(k);
+            auto name = Utf8ToWide(v.AsString());
+            while (!name.empty() && std::iswspace(name.front())) name.erase(name.begin());
+            while (!name.empty() && std::iswspace(name.back())) name.pop_back();
+            if (name.size() > 64) name.resize(64);
+            if (!id.empty() && !name.empty()) {
+                parsed.customBatteryNames[id] = std::move(name);
+            }
+        }
+    }
 
     const auto& buttons = Field(rootJson, "quickButtons");
     const auto& priority = Field(rootJson, "batteryPriorityIds");
@@ -466,7 +505,13 @@ bool ParseConfigJson(const std::string& jsonUtf8, UserConfig& outCfg) {
         for (const auto& entry : buttons.ArrayItems()) {
             auto label = Utf8ToWide(Field(entry, "label").AsString());
             auto target = Utf8ToWide(Field(entry, "target").AsString());
-            if (!label.empty() && !target.empty()) parsed.customButtons.push_back({std::move(label), std::move(target)});
+            if (!target.empty()) parsed.customButtons.push_back({std::move(label), std::move(target)});
+        }
+        if (parsed.customButtons.size() == 1 &&
+            parsed.customButtons[0].target == L"ms-settings:sound" &&
+            IsFactoryQuickActionLabel(QuickActionType::WinSound, parsed.customButtons[0].label) &&
+            rootJson.Get("quickSlots") != nullptr) {
+            parsed.customButtons[0].label.clear();
         }
     }
     const auto& quickSlotsVal = Field(rootJson, "quickSlots");
@@ -478,6 +523,9 @@ bool ParseConfigJson(const std::string& jsonUtf8, UserConfig& outCfg) {
             PopupQuickSlot slot{};
             slot.type = ReadEnum(entry, "type", QuickActionType::None, QuickActionType::FocusTimer);
             slot.label = Utf8ToWide(Field(entry, "label").AsString());
+            if (slot.type != QuickActionType::CustomApp && IsFactoryQuickActionLabel(slot.type, slot.label)) {
+                slot.label.clear();
+            }
             slot.target = Utf8ToWide(Field(entry, "target").AsString());
             slot.arguments = Utf8ToWide(Field(entry, "arguments").AsString());
             slot.iconKey = Field(entry, "iconKey").AsString();
@@ -506,7 +554,7 @@ bool ParseConfigJson(const std::string& jsonUtf8, UserConfig& outCfg) {
                             s.enabled = false;
                         } else {
                             s.type = QuickActionType::KeepAwake;
-                            s.label = L"Не спать";
+                            s.label.clear();
                             hasKeepAwake = true;
                         }
                     }
@@ -561,10 +609,28 @@ bool ParseConfigJson(const std::string& jsonUtf8, UserConfig& outCfg) {
     ReadBool(notif, "muteInFullscreen", parsed.notifications.muteInFullscreen);
     ReadBool(notif, "updates", parsed.notifications.updates);
     ReadBool(notif, "lowBattery", parsed.notifications.lowBattery);
+    ReadBool(notif, "fullBattery", parsed.notifications.fullBattery);
     ReadBool(notif, "aiQuotas", parsed.notifications.aiQuotas);
+    parsed.notifications.soundMode = ReadEnum(notif, "soundMode", parsed.notifications.soundMode, NotificationSoundMode::Chime);
     if (const auto* dv = notif.Get("dismissedUpdateVersion"); dv && dv->IsString()) {
         parsed.notifications.dismissedUpdateVersion = dv->AsString();
     }
+
+    const auto& hotkeys = Field(rootJson, "hotkeys");
+    auto readHotkey = [&](const char* key, std::string& outVal) {
+        if (const auto* v = hotkeys.Get(key); v && v->IsString()) {
+            HotkeyBinding parsedHk{};
+            if (ParseHotkeyString(v->AsString(), parsedHk) && !parsedHk.IsEmpty()) {
+                outVal = FormatHotkeyCanonical(parsedHk);
+            } else {
+                outVal.clear();
+            }
+        }
+    };
+    readHotkey("togglePopup", parsed.hotkeys.togglePopup);
+    readHotkey("toggleMic", parsed.hotkeys.toggleMic);
+    readHotkey("cycleAudioOutput", parsed.hotkeys.cycleAudioOutput);
+    readHotkey("toggleFocus", parsed.hotkeys.toggleFocus);
 
     const auto& timers = Field(rootJson, "timers");
     ReadBool(timers, "keepAwakeShowInCapsule", parsed.keepAwakeShowInCapsule);
@@ -628,7 +694,8 @@ bool ImportConfigJson(const std::string& jsonUtf8, UserConfig& outCfg, bool pres
         rootJson.Get("popup") != nullptr ||
         rootJson.Get("placement") != nullptr ||
         rootJson.Get("batteries") != nullptr ||
-        rootJson.Get("aiQuotas") != nullptr;
+        rootJson.Get("aiQuotas") != nullptr ||
+        rootJson.Get("hotkeys") != nullptr;
     if (!hasKnownKey) {
         return false;
     }
@@ -812,16 +879,18 @@ UserConfig LoadUserConfig() {
     if (path.empty()) return {};
     ConfigLoadResult res = LoadConfigFile(path);
     g_configLocked = res.status == ConfigLoadStatus::Locked;
-    const std::wstring kept = res.damagedCopy.empty() ? std::wstring() : L" Повреждённый файл сохранён: " + res.damagedCopy + L".";
+    const std::wstring kept = res.damagedCopy.empty()
+        ? std::wstring()
+        : (L" " + TrFmt("config.damaged_saved", {{"file", res.damagedCopy}}));
     switch (res.status) {
     case ConfigLoadStatus::RestoredBackup:
-        g_configNotice = L"Файл настроек был повреждён. Восстановлена предыдущая версия." + kept;
+        g_configNotice = Tr("config.restored_backup") + kept;
         break;
     case ConfigLoadStatus::ResetDamaged:
-        g_configNotice = L"Файл настроек был повреждён, настройки сброшены." + kept;
+        g_configNotice = Tr("config.reset_damaged") + kept;
         break;
     case ConfigLoadStatus::Locked:
-        g_configNotice = L"Файл настроек занят другой программой. Настройки не потеряны, но до перезапуска Tamado изменения не сохраняются.";
+        g_configNotice = Tr("config.locked");
         break;
     default:
         break;

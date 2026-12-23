@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -139,11 +140,11 @@ struct PopupQuickSlot {
 };
 inline std::vector<PopupQuickSlot> DefaultPopupQuickSlots() {
     return {
-        {QuickActionType::KeepAwake,    L"Не спать",        L"", L"", "", false, true},
-        {QuickActionType::FocusTimer,   L"Фокус",           L"", L"", "", false, true},
-        {QuickActionType::Screenshot,   L"Скриншот",        L"", L"", "", false, true},
-        {QuickActionType::ScreenRecord, L"Запись экрана",   L"", L"", "", false, true},
-        {QuickActionType::TaskManager,  L"Диспетчер задач", L"", L"", "", false, true}
+        {QuickActionType::KeepAwake,    L"", L"", L"", "", false, true},
+        {QuickActionType::FocusTimer,   L"", L"", L"", "", false, true},
+        {QuickActionType::Screenshot,   L"", L"", L"", "", false, true},
+        {QuickActionType::ScreenRecord, L"", L"", L"", "", false, true},
+        {QuickActionType::TaskManager,  L"", L"", L"", "", false, true}
     };
 }
 enum class PopupBlockId { Audio = 0, Media = 1, Devices = 2, AiQuotas = 3, Sensors = 4 };
@@ -276,27 +277,41 @@ constexpr bool ResolvePowerModeVisible(int powerModeButton, bool hasBattery) {
     return hasBattery;
 }
 
+enum class NotificationSoundMode { Silent = 0, Chime = 1 };
+
 struct NotificationSettings {
     bool enabled = true;               // global switch for popup toasts
     bool muteInFullscreen = true;      // stay completely silent in fullscreen games/video
     bool updates = true;               // one-shot toast when a new Tamado release is found
-    bool lowBattery = true;            // reserved for v1.2 Stage 3
-    bool aiQuotas = true;              // reserved for v1.2 Stage 3
+    bool lowBattery = true;            // low & critical wireless device battery
+    bool fullBattery = true;           // device reached 100% while charging
+    bool aiQuotas = true;              // AI quota low / restored (silent while AI block hidden)
+    NotificationSoundMode soundMode = NotificationSoundMode::Silent; // separate from Focus sound
     std::string dismissedUpdateVersion; // release already shown or dismissed (never remind twice)
     bool operator==(const NotificationSettings&) const = default;
 };
 
+struct HotkeySettings {
+    std::string togglePopup;      // e.g. "Ctrl+Alt+T" (empty = disabled by default)
+    std::string toggleMic;        // e.g. "Ctrl+Alt+M"
+    std::string cycleAudioOutput; // e.g. "Ctrl+Alt+A"
+    std::string toggleFocus;      // e.g. "Ctrl+Alt+F"
+    bool operator==(const HotkeySettings&) const = default;
+};
+
 struct UserConfig {
+    std::string language = "auto"; // "auto", "ru", "en", or external locale code
     AppearanceSettings appearance;
     CapsuleSettings capsule;
     PopupSettings popup;
     bool autoStart = false;
     std::vector<std::wstring> hiddenBatteryIds;
     std::vector<std::wstring> hiddenCapsuleBatteryIds;
+    std::map<std::wstring, std::wstring> customBatteryNames;
     PlacementMode placement = PlacementMode::RightAdaptive;
     ThemeStyle themeStyle = ThemeStyle::LiquidGlassLite;
     std::vector<QuickButtonConfig> customButtons = {
-        {L"Звук Windows", L"ms-settings:sound"}
+        {L"", L"ms-settings:sound"}
     };
     std::vector<PopupQuickSlot> quickSlots = DefaultPopupQuickSlots();
     bool batteriesEnabled = true;
@@ -330,6 +345,7 @@ struct UserConfig {
     bool checkUpdatesDaily = true;
     int64_t lastUpdateCheckUnix = 0;
     NotificationSettings notifications;
+    HotkeySettings hotkeys;
 
     bool keepAwakeShowInCapsule = true;
     int keepAwakeCustomMinutes = 180; // 15..720 (default 3 ч)

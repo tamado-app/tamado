@@ -3,16 +3,20 @@
 #include <algorithm>
 #include <cmath>
 #include <ctime>
+#include <cwctype>
 #include <dwmapi.h>
 #include <windowsx.h>
 
 #include "ai/AiQuotaLogic.h"
 #include "ai/MiniJson.h"
+#include "app/I18n.h"
 #include "app/WinTheme.h"
+#include "battery/BatteryForecast.h"
 #include "battery/BatteryRegistry.h"
 #include "sensors/SensorFormat.h"
 #include "taskbar/TaskbarLayout.h"
 #include "ui/DesignTokens.h"
+#include "ui/UiFonts.h"
 
 #ifndef DWMWA_CLOAK
 #define DWMWA_CLOAK 13
@@ -37,10 +41,10 @@ std::wstring ProviderIdentity(const AiProviderSnapshot& provider) {
 std::wstring FormatProcRam(double ramMb) {
     if (ramMb >= 1024.0) {
         wchar_t buf[32]{};
-        swprintf_s(buf, L"%.1f ГБ", ramMb / 1024.0);
-        return buf;
+        swprintf_s(buf, L"%.1f", ramMb / 1024.0);
+        return std::wstring(buf) + L" " + Tr("unit.gb");
     }
-    return std::to_wstring(static_cast<int>(ramMb + 0.5)) + L" МБ";
+    return std::to_wstring(static_cast<int>(ramMb + 0.5)) + L" " + Tr("unit.mb");
 }
 
 } // namespace
@@ -330,6 +334,7 @@ void PopoverWindow::UpdateState(const PopoverState& state) {
 
 void PopoverWindow::Hide(bool notifyParent) {
     if (!hwnd_) return;
+    EndRenameDevice(false);
     if (animTimerActive_) {
         KillTimer(hwnd_, kPopoverAnimTimer);
         animTimerActive_ = false;
@@ -595,8 +600,8 @@ int PopoverWindow::LayoutContent(bool draw) {
     auto percent = [](int v) { return v < 0 ? std::wstring(L"—") : std::to_wstring(v) + L"%"; };
     auto quotaColor = [&](int rem) { return rem < 0 ? muted : rem <= 10 ? crit : rem <= 30 ? warn : good; };
     auto windowShort = [](const AiQuotaWindow& q) {
-        return q.kind == AiWindowKind::Session5h ? std::wstring(L"5ч")
-             : q.kind == AiWindowKind::Weekly ? std::wstring(L"Нед") : q.label;
+        return q.kind == AiWindowKind::Session5h ? Tr("unit.5h_short")
+             : q.kind == AiWindowKind::Weekly ? Tr("unit.week_short") : q.label;
     };
 
     const int pad = px(12);
@@ -610,12 +615,12 @@ int PopoverWindow::LayoutContent(bool draw) {
         const auto& devices = isOut ? state_.audio.outputs : state_.audio.inputs;
         const int headH = ph(24);
         const int rowH = ph(34);
-        text(isOut ? L"Устройство вывода" : L"Микрофон", rect(bx, y, bw - px(28), headH),
+        text(Tr(isOut ? "popover.output_title" : "popover.mic_title"), rect(bx, y, bw - px(28), headH),
              muted, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         closeBtn(br, y);
         y += headH + px(4);
         if (devices.empty()) {
-            text(L"Нет доступных устройств", rect(bx, y, bw, rowH), muted, 12.f);
+            text(Tr("popover.no_devices"), rect(bx, y, bw, rowH), muted, 12.f);
             y += rowH;
         } else {
             for (const auto& dev : devices) {
@@ -638,19 +643,19 @@ int PopoverWindow::LayoutContent(bool draw) {
         const int pillH = ph(30);
         const int gap = px(6);
         const bool isActive = (state_.keepAwakeMode != KeepAwakeMode::Off);
-        text(L"Не спать", rect(bx, y, bw - px(28), headH), fg, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        text(Tr("popover.keep_awake.title"), rect(bx, y, bw - px(28), headH), fg, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         closeBtn(br, y);
         y += headH;
         if (isActive) {
-            std::wstring sub = (state_.keepAwakeMode == KeepAwakeMode::DisplayAndSystem)
-                ? L"ПК и экран не гаснут"
-                : L"ПК не уснёт";
+            std::wstring sub = Tr(state_.keepAwakeMode == KeepAwakeMode::DisplayAndSystem
+                ? "popover.keep_awake.active_display"
+                : "popover.keep_awake.active_system");
             if (state_.keepAwakeExpiresAtSec > now) {
                 const auto rem = FormatKeepAwakeRemaining(
                     static_cast<int>(state_.keepAwakeExpiresAtSec - now), true);
                 if (!rem.empty()) sub += L" · " + rem;
             } else {
-                sub += L" · без таймера";
+                sub += L" · " + Tr("popover.keep_awake.no_timer");
             }
             text(sub, rect(bx, y, bw, ph(16)), accent, 11.f, DWRITE_FONT_WEIGHT_MEDIUM, false, true);
             y += ph(18);
@@ -717,11 +722,11 @@ int PopoverWindow::LayoutContent(bool draw) {
         // 1. Primary section: Duration presets (2x2 clean grid) + custom stepper row.
         const int colW = (bw - gap) / 2;
         const int col2X = bx + colW + gap;
-        drawPill(rect(bx, y, colW, pillH), L"30 мин", HitKind::KeepSystemTimed, L"30", L"ka/30");
-        drawPill(rect(col2X, y, bw - colW - gap, pillH), L"1 час", HitKind::KeepSystemTimed, L"60", L"ka/60");
+        drawPill(rect(bx, y, colW, pillH), Tr("popover.keep_awake.p30m"), HitKind::KeepSystemTimed, L"30", L"ka/30");
+        drawPill(rect(col2X, y, bw - colW - gap, pillH), Tr("popover.keep_awake.p1h"), HitKind::KeepSystemTimed, L"60", L"ka/60");
         y += pillH + gap;
-        drawPill(rect(bx, y, colW, pillH), L"2 часа", HitKind::KeepSystemTimed, L"120", L"ka/120");
-        drawPill(rect(col2X, y, bw - colW - gap, pillH), L"Без таймера", HitKind::KeepSystemTimed, L"0", L"ka/inf");
+        drawPill(rect(bx, y, colW, pillH), Tr("popover.keep_awake.p2h"), HitKind::KeepSystemTimed, L"120", L"ka/120");
+        drawPill(rect(col2X, y, bw - colW - gap, pillH), Tr("popover.keep_awake.p_inf"), HitKind::KeepSystemTimed, L"0", L"ka/inf");
         y += pillH + gap;
 
         // Custom duration stepper: [ − ]  3 ч  [ + ]  [ Старт ]
@@ -740,7 +745,7 @@ int PopoverWindow::LayoutContent(bool draw) {
             sx += valW + gap;
             drawPill(rect(sx, y, stepBtnW, pillH), L"+", HitKind::KeepAwakeStepUp, L"", L"ka/plus");
             sx += stepBtnW + gap;
-            drawPill(rect(sx, y, br - sx, pillH), L"Старт", HitKind::KeepAwakeStartCustom, L"", L"ka/start", true);
+            drawPill(rect(sx, y, br - sx, pillH), Tr("common.start"), HitKind::KeepAwakeStartCustom, L"", L"ka/start", true);
             y += pillH + px(6);
         }
 
@@ -750,12 +755,12 @@ int PopoverWindow::LayoutContent(bool draw) {
                              static_cast<float>(br), static_cast<float>(y + px(2)), pal.surface.separator, 1.f);
         }
         y += px(8);
-        text(L"Параметры", rect(bx, y, bw, ph(15)), muted, 10.2f, DWRITE_FONT_WEIGHT_MEDIUM);
+        text(Tr("popover.options_header"), rect(bx, y, bw, ph(15)), muted, 10.2f, DWRITE_FONT_WEIGHT_MEDIUM);
         y += ph(17);
 
-        drawToggleRow(L"Не гасить экран", icons::IconId::DisplayAwake, state_.keepAwakeIncludeDisplay,
+        drawToggleRow(Tr("popover.keep_awake.opt_display"), icons::IconId::DisplayAwake, state_.keepAwakeIncludeDisplay,
                       HitKind::ToggleKeepAwakeDisplay, L"row/keepDisp");
-        drawToggleRow(L"Показывать в капсуле", icons::IconId::Pin, state_.keepAwakeShowInCapsule,
+        drawToggleRow(Tr("popover.keep_awake.opt_capsule"), icons::IconId::Pin, state_.keepAwakeShowInCapsule,
                       HitKind::ToggleKeepAwakeInCapsule, L"row/keepCap");
 
         if (isActive) {
@@ -764,7 +769,7 @@ int PopoverWindow::LayoutContent(bool draw) {
                                  static_cast<float>(br), static_cast<float>(y + px(3)), pal.surface.separator, 1.f);
             }
             y += px(7);
-            menuRow(bx - px(8), y, bw + px(16), rowH, L"Выключить", false, HitKind::StopKeepAwake, L"",
+            menuRow(bx - px(8), y, bw + px(16), rowH, Tr("popover.keep_awake.turn_off"), false, HitKind::StopKeepAwake, L"",
                     icons::IconId::Close, true, false);
             y += rowH;
         }
@@ -780,7 +785,7 @@ int PopoverWindow::LayoutContent(bool draw) {
         const bool isBreak = (state_.focus.phase == FocusPhase::Break);
         const D2D1_COLOR_F phaseAccent = isBreak ? good : accent;
 
-        text(isBreak ? L"Перерыв" : L"Фокус", rect(bx, y, bw - px(28), headH), fg, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        text(Tr(isBreak ? "popover.focus.break" : "popover.focus.title"), rect(bx, y, bw - px(28), headH), fg, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         closeBtn(br, y);
         y += headH + px(4);
 
@@ -813,21 +818,22 @@ int PopoverWindow::LayoutContent(bool draw) {
         };
 
         if (!isActive) {
-            // 4 quick presets in a single balanced row: 15м · 25м · 45м · 50м.
-            const std::pair<const wchar_t*, const wchar_t*> presets[] = {
-                {L"15м", L"15"}, {L"25м", L"25"}, {L"45м", L"45"}, {L"50м", L"50"}
+            // 4 quick presets in a single balanced row: 15m · 25m · 45m · 50m.
+            const std::pair<const char*, const wchar_t*> presets[] = {
+                {"popover.focus.p15", L"15"}, {"popover.focus.p25", L"25"},
+                {"popover.focus.p45", L"45"}, {"popover.focus.p50", L"50"}
             };
             const int pW = (bw - gap * 3) / 4;
             int pxCur = bx;
             for (int i = 0; i < 4; ++i) {
                 const int wThis = (i == 3) ? (br - pxCur) : pW;
-                drawPill(rect(pxCur, y, wThis, pillH), presets[i].first, HitKind::FocusStartPreset,
+                drawPill(rect(pxCur, y, wThis, pillH), Tr(presets[i].first), HitKind::FocusStartPreset,
                          presets[i].second, L"foc/p" + std::to_wstring(i));
                 pxCur += wThis + gap;
             }
             y += pillH + gap;
 
-            // Custom duration stepper: [ − ]  35 мин  [ + ]  [ Старт ]
+            // Custom duration stepper: [ − ]  35 min  [ + ]  [ Start ]
             const int stepBtnW = px(28);
             const int startBtnW = px(68);
             const int valW = std::max(px(52), bw - stepBtnW * 2 - startBtnW - gap * 3);
@@ -842,7 +848,7 @@ int PopoverWindow::LayoutContent(bool draw) {
             sx += valW + gap;
             drawPill(rect(sx, y, stepBtnW, pillH), L"+", HitKind::FocusStepUp, L"", L"foc/plus");
             sx += stepBtnW + gap;
-            drawPill(rect(sx, y, br - sx, pillH), L"Старт", HitKind::FocusStartCustom, L"", L"foc/start", true);
+            drawPill(rect(sx, y, br - sx, pillH), Tr("common.start"), HitKind::FocusStartCustom, L"", L"foc/start", true);
             y += pillH + px(6);
         } else {
             // Active hero countdown block: live progress ring + crisp tabular time + session meta.
@@ -866,35 +872,36 @@ int PopoverWindow::LayoutContent(bool draw) {
                 text(timeStr.empty() ? L"00:00" : timeStr, rect(tx, y, tw, ph(28)), fg, 21.f,
                      DWRITE_FONT_WEIGHT_SEMI_BOLD, false, true);
                 const int totalMins = std::max(1, (state_.focus.totalSeconds + 30) / 60);
-                std::wstring sub = state_.focus.paused ? L"На паузе · " : (isBreak ? L"Перерыв · " : L"В работе · ");
-                sub += L"из " + FormatDurationMinutes(totalMins);
+                const char* stateKey = state_.focus.paused ? "popover.focus.state_paused"
+                    : (isBreak ? "popover.focus.state_break" : "popover.focus.state_work");
+                const std::wstring sub = TrFmt(stateKey, {{"total", FormatDurationMinutes(totalMins)}});
                 text(sub, rect(tx, y + ph(27), tw, ph(17)), state_.focus.paused ? muted : phaseAccent, 11.f,
                      DWRITE_FONT_WEIGHT_MEDIUM, false, true);
             }
             y += heroH + px(6);
 
-            // Control pills: [ Пауза / Продолжить ]  [ +5м ]  [ Стоп ]
+            // Control pills: [ Pause / Resume ]  [ +5m ]  [ Stop ]
             const int wPause = static_cast<int>(std::lround(bw * 0.48f));
             const int wPlus = static_cast<int>(std::lround(bw * 0.24f));
-            drawPill(rect(bx, y, wPause, pillH), state_.focus.paused ? L"Продолжить" : L"Пауза",
+            drawPill(rect(bx, y, wPause, pillH), Tr(state_.focus.paused ? "common.resume" : "common.pause"),
                      HitKind::FocusTogglePause, L"", L"foc/pause", true);
-            drawPill(rect(bx + wPause + gap, y, wPlus, pillH), L"+5м",
+            drawPill(rect(bx + wPause + gap, y, wPlus, pillH), Tr("popover.focus.plus5"),
                      HitKind::FocusExtend5, L"", L"foc/ext5");
             drawPill(rect(bx + wPause + gap + wPlus + gap, y, br - (bx + wPause + gap + wPlus + gap), pillH),
-                     L"Стоп", HitKind::FocusStop, L"", L"foc/stop");
+                     Tr("common.stop"), HitKind::FocusStop, L"", L"foc/stop");
             y += pillH + px(6);
         }
 
-        // Options section ("Параметры"): Show in capsule + completion sound selector.
+        // Options section: Show in capsule + completion sound selector.
         if (draw && !highContrast_) {
             canvas_.DrawLine(static_cast<float>(bx), static_cast<float>(y + px(2)),
                              static_cast<float>(br), static_cast<float>(y + px(2)), pal.surface.separator, 1.f);
         }
         y += px(8);
-        text(L"Параметры", rect(bx, y, bw, ph(15)), muted, 10.2f, DWRITE_FONT_WEIGHT_MEDIUM);
+        text(Tr("popover.options_header"), rect(bx, y, bw, ph(15)), muted, 10.2f, DWRITE_FONT_WEIGHT_MEDIUM);
         y += ph(17);
 
-        // Toggle row: "Показывать в капсуле"
+        // Toggle row: Show in capsule
         {
             const RECT tr = rect(bx - px(8), y, bw + px(16), rowH);
             const int idx = target(tr, HitKind::ToggleFocusInCapsule);
@@ -914,7 +921,7 @@ int PopoverWindow::LayoutContent(bool draw) {
                 const int swX = tr.right - innerPad - swW;
                 const int swY = y + (rowH - swH) / 2;
                 const int textOff = innerPad + px(24);
-                text(L"Показывать в капсуле", rect(tr.left + textOff, y, std::max<int>(px(40), static_cast<int>(swX - (tr.left + textOff) - px(6))), rowH),
+                text(Tr("popover.keep_awake.opt_capsule"), rect(tr.left + textOff, y, std::max<int>(px(40), static_cast<int>(swX - (tr.left + textOff) - px(6))), rowH),
                      fg, 11.8f, isOn ? DWRITE_FONT_WEIGHT_MEDIUM : DWRITE_FONT_WEIGHT_NORMAL);
                 const D2D1_COLOR_F swTrack = isOn ? accent : pal.surface.controlRest;
                 const D2D1_COLOR_F swBorder = isOn ? D2D1::ColorF(0, 0, 0, 0) : pal.surface.separator;
@@ -931,22 +938,22 @@ int PopoverWindow::LayoutContent(bool draw) {
             y += rowH + px(4);
         }
 
-        // Sound selector row: "Сигнал" + [ Звон | Windows | Тихо ]
+        // Sound selector row
         {
-            text(L"Звук по окончании", rect(bx, y, bw, ph(15)), muted, 10.5f, DWRITE_FONT_WEIGHT_NORMAL);
+            text(Tr("popover.focus.sound_label"), rect(bx, y, bw, ph(15)), muted, 10.5f, DWRITE_FONT_WEIGHT_NORMAL);
             y += ph(18);
             const int sGap = px(5);
             const int sW = (bw - sGap * 2) / 3;
-            const std::pair<const wchar_t*, FocusSoundMode> modes[] = {
-                {L"Тихий звон", FocusSoundMode::Chime},
-                {L"Системный", FocusSoundMode::System},
-                {L"Без звука", FocusSoundMode::Silent}
+            const std::pair<const char*, FocusSoundMode> modes[] = {
+                {"popover.focus.sound_chime", FocusSoundMode::Chime},
+                {"popover.focus.sound_system", FocusSoundMode::System},
+                {"popover.focus.sound_silent", FocusSoundMode::Silent}
             };
             int sx = bx;
             for (int i = 0; i < 3; ++i) {
                 const int wThis = (i == 2) ? (br - sx) : sW;
                 const bool sel = (state_.focusSoundMode == modes[i].second);
-                drawPill(rect(sx, y, wThis, ph(26)), modes[i].first, HitKind::FocusSetSoundMode,
+                drawPill(rect(sx, y, wThis, ph(26)), Tr(modes[i].first), HitKind::FocusSetSoundMode,
                          std::to_wstring(static_cast<int>(modes[i].second)),
                          L"foc/snd" + std::to_wstring(i), false, sel);
                 sx += wThis + sGap;
@@ -967,19 +974,82 @@ int PopoverWindow::LayoutContent(bool draw) {
                                            state_.hiddenCapsuleBatteryIds.end(), d.id) != state_.hiddenCapsuleBatteryIds.end();
         const bool hasForecast = !d.forecastText.empty() || d.forecastSamples > 0;
         const int rowH = ph(34);
-        text(d.name, rect(bx, y, bw - px(28), ph(21)), fg, 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        const std::wstring displayName = d.shortName.empty() ? d.name : d.shortName;
+
+        if (renamingDevice_ && renameDeviceId_ == d.id) {
+            text(Tr("popover.device.rename_title"), rect(bx, y, bw - px(28), ph(21)), fg, 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+            closeBtn(br, y - px(1));
+            y += ph(23);
+            if (!d.name.empty()) {
+                text(d.name, rect(bx, y, bw, ph(16)), muted, 10.8f);
+                y += ph(19);
+            }
+            const RECT fieldR = rect(bx, y, bw, ph(32));
+            if (draw) {
+                renameFieldRect_ = fieldR;
+                const D2D1_COLOR_F fieldBg = dark_ ? D2DColor(18, 22, 32, 0.96f) : D2DColor(255, 255, 255, 0.98f);
+                fill(fieldR, 7.f, fieldBg, accent);
+            }
+            y += ph(36);
+            text(Tr("popover.device.rename_hint"), rect(bx, y, bw, ph(16)), muted, 10.2f);
+            y += ph(22);
+            const int btnGap = px(8);
+            const int btnW = (bw - btnGap) / 2;
+            const int btnH = ph(30);
+            auto drawActionBtn = [&](RECT r, const std::wstring& label, HitKind hk, const std::wstring& animKey, bool primaryBtn) {
+                const int idx = target(r, hk, d.id);
+                if (!draw) return;
+                const bool hot = idx >= 0 && hoveredIndex_ == idx;
+                const bool down = idx >= 0 && pressedIndex_ == idx;
+                const float hAmt = AnimateValue(animKey + L"/h", hot ? 1.0f : 0.0f, design::Motion::kHoverMs);
+                const float pAmt = AnimateValue(animKey + L"/p", down ? 1.0f : 0.0f, design::Motion::kPressMs);
+                D2D1_COLOR_F bg = pal.surface.controlRest;
+                D2D1_COLOR_F brd = pal.surface.separator;
+                D2D1_COLOR_F txtCol = fg;
+                if (primaryBtn) {
+                    bg = D2D1::ColorF(accent.r, accent.g, accent.b, down ? 0.96f : (hot ? 0.98f : 0.88f));
+                    brd = D2D1::ColorF(0, 0, 0, 0);
+                    txtCol = accentFg;
+                } else {
+                    if (pAmt > 0.01f) bg = pressFill;
+                    else if (hAmt > 0.01f) bg = hoverFill;
+                }
+                fill(r, 8.f, bg, brd);
+                canvas_.DrawTextBlock(label.c_str(), fr(r), txtCol,
+                                      std::max(10.5f, 11.5f * ts) * dpi_ / 96.f,
+                                      primaryBtn ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
+                                      DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            };
+            drawActionBtn(rect(bx, y, btnW, btnH), Tr("common.save"), HitKind::CommitRenameBattery, L"dev/renSave", true);
+            drawActionBtn(rect(bx + btnW + btnGap, y, bw - btnW - btnGap, btnH), Tr("common.cancel"), HitKind::CancelRenameBattery, L"dev/renCancel", false);
+            y += btnH;
+            return y + pad;
+        }
+
+        text(displayName, rect(bx, y, bw - px(28), ph(21)), fg, 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         closeBtn(br, y - px(1));
         y += ph(22);
-        const std::wstring acc = d.accuracy == BatteryAccuracy::Coarse ? L"шаг ~10%"
-                               : d.accuracy == BatteryAccuracy::Exact ? L"точный датчик" : L"датчик заряда";
-        text(FormatBatterySource(d.source) + L" · " + acc, rect(bx, y, bw, ph(17)), muted, 11.f);
+        std::wstring metaLine;
+        if (!d.isConnected) {
+            metaLine = Tr("popover.device.offline");
+            if (d.updatedAtUnixSec > 0) metaLine += L" · " + FormatBatteryAge(d.updatedAtUnixSec, now);
+        } else {
+            metaLine = FormatBatteryTransport(d.source);
+            if (d.isCharging) metaLine += L" · " + Tr("popover.device.charging");
+            if (d.updatedAtUnixSec > 0 && (now - d.updatedAtUnixSec) >= 60) {
+                metaLine += L" · " + FormatBatteryAge(d.updatedAtUnixSec, now);
+            }
+        }
+        text(metaLine, rect(bx, y, bw, ph(17)), muted, 11.f);
         y += ph(19);
         if (!d.forecastText.empty()) {
-            const std::wstring fcMeta = L"Прогноз: " + d.forecastText + L" (по " + std::to_wstring(d.forecastSamples) + L" перех.)";
+            const bool refining = d.forecastSamples < BatteryDeviceModel::kMinSamplesForForecast;
+            const std::wstring fcMeta = TrFmt(refining ? "popover.device.estimate_refining" : "popover.device.estimate",
+                                              {{"value", d.forecastText}});
             text(fcMeta, rect(bx, y, bw, ph(17)), accent, 11.f, DWRITE_FONT_WEIGHT_MEDIUM);
             y += ph(18);
         } else if (!d.forecastStatusText.empty()) {
-            const std::wstring fcMeta = L"Прогноз: " + d.forecastStatusText;
+            const std::wstring fcMeta = TrFmt("popover.device.estimate", {{"value", d.forecastStatusText}});
             text(fcMeta, rect(bx, y, bw, ph(17)), muted, 11.f);
             y += ph(18);
         }
@@ -990,16 +1060,67 @@ int PopoverWindow::LayoutContent(bool draw) {
         }
         y += px(8);
         // Leading icons sit cleanly at bx (matching the title left edge), with symmetric hover bleed.
-        menuRow(bx - px(8), y, bw + px(16), rowH, L"Первым в капсуле", false, HitKind::PinBatteryFirst, d.id, icons::IconId::AppStar, true);
+        menuRow(bx - px(8), y, bw + px(16), rowH, Tr("popover.device.pin_first"), false, HitKind::PinBatteryFirst, d.id, icons::IconId::AppStar, true);
         y += rowH;
-        menuRow(bx - px(8), y, bw + px(16), rowH, hiddenInCap ? L"Показать в капсуле" : L"Скрыть из капсулы", false,
-                HitKind::ToggleBatteryInCapsule, d.id, hiddenInCap ? icons::IconId::Pin : icons::IconId::EyeOff, true);
+        // Toggle row: Show in capsule (same visual switch as Focus / Keep Awake popovers).
+        {
+            const bool showInCap = !hiddenInCap;
+            const RECT tr = rect(bx - px(8), y, bw + px(16), rowH);
+            const int idx = target(tr, HitKind::ToggleBatteryInCapsule, d.id);
+            if (draw) {
+                const bool hot = idx >= 0 && hoveredIndex_ == idx;
+                const bool down = idx >= 0 && pressedIndex_ == idx;
+                const float hAmt = AnimateValue(L"row/devCap/h", hot ? 1.0f : 0.0f, design::Motion::kHoverMs);
+                const float pAmt = AnimateValue(L"row/devCap/p", down ? 1.0f : 0.0f, design::Motion::kPressMs);
+                if (pAmt > 0.01f) fill(tr, 8.f, D2D1::ColorF(pressFill.r, pressFill.g, pressFill.b, pressFill.a * pAmt));
+                else if (hAmt > 0.01f) fill(tr, 8.f, D2D1::ColorF(hoverFill.r, hoverFill.g, hoverFill.b, hoverFill.a * hAmt));
+
+                const int innerPad = px(8);
+                drawIcon(icons::IconId::Pin, rect(tr.left + innerPad, y, px(18), rowH), showInCap ? accent : muted, 13.5f);
+                const int swW = px(32);
+                const int swH = px(18);
+                const int swX = tr.right - innerPad - swW;
+                const int swY = y + (rowH - swH) / 2;
+                const int textOff = innerPad + px(24);
+                text(Tr("popover.device.show_in_capsule"),
+                     rect(tr.left + textOff, y, std::max<int>(px(40), static_cast<int>(swX - (tr.left + textOff) - px(6))), rowH),
+                     fg, 11.8f, showInCap ? DWRITE_FONT_WEIGHT_MEDIUM : DWRITE_FONT_WEIGHT_NORMAL);
+                const D2D1_COLOR_F swTrack = showInCap ? accent : pal.surface.controlRest;
+                const D2D1_COLOR_F swBorder = showInCap ? D2D1::ColorF(0, 0, 0, 0) : pal.surface.separator;
+                canvas_.FillRoundedRect(static_cast<float>(swX), static_cast<float>(swY),
+                                        static_cast<float>(swW), static_cast<float>(swH),
+                                        static_cast<float>(swH) * 0.5f, swTrack, swBorder, 1.f);
+                const float thumbR = static_cast<float>(swH - px(4)) * 0.5f;
+                const float thumbCx = showInCap ? static_cast<float>(swX + swW - px(2)) - thumbR
+                                                : static_cast<float>(swX + px(2)) + thumbR;
+                const float thumbCy = static_cast<float>(swY) + static_cast<float>(swH) * 0.5f;
+                canvas_.FillCircle(thumbCx, thumbCy, thumbR,
+                                   showInCap ? accentFg : (dark_ ? D2DColor(232, 238, 248, 0.92f) : D2DColor(255, 255, 255, 0.98f)));
+            }
+            y += rowH;
+        }
+        menuRow(bx - px(8), y, bw + px(16), rowH, Tr("popover.device.rename"), false,
+                HitKind::StartRenameBattery, d.id, icons::IconId::Edit, true);
         y += rowH;
-        menuRow(bx - px(8), y, bw + px(16), rowH, L"Опросить заряд сейчас", false, HitKind::RefreshBatteries, L"", icons::IconId::Refresh, true);
+        menuRow(bx - px(8), y, bw + px(16), rowH, Tr("popover.device.poll_now"), false, HitKind::RefreshBatteries, L"", icons::IconId::Refresh, true);
         y += rowH;
         if (hasForecast) {
             const std::wstring fcKey = d.containerId.empty() ? d.id : d.containerId;
-            menuRow(bx - px(8), y, bw + px(16), rowH, L"Сбросить прогноз заряда", false, HitKind::ResetBatteryForecast, fcKey, icons::IconId::Timer, true);
+            menuRow(bx - px(8), y, bw + px(16), rowH, Tr("popover.device.reset_forecast"), false, HitKind::ResetBatteryForecast, fcKey, icons::IconId::Clock, true);
+            y += rowH;
+        }
+        y += px(4);
+        if (draw && !highContrast_) {
+            canvas_.DrawLine(static_cast<float>(bx), static_cast<float>(y),
+                             static_cast<float>(br), static_cast<float>(y), sepCol, 1.f);
+        }
+        y += px(4);
+        menuRow(bx - px(8), y, bw + px(16), rowH, Tr("popover.device.hide"), false,
+                HitKind::HideBattery, d.id, icons::IconId::EyeOff, true);
+        y += rowH;
+        if (!d.isConnected) {
+            menuRow(bx - px(8), y, bw + px(16), rowH, Tr("popover.device.forget"), false,
+                    HitKind::ForgetBattery, d.id, icons::IconId::Trash, true);
             y += rowH;
         }
         return y + pad;
@@ -1022,7 +1143,9 @@ int PopoverWindow::LayoutContent(bool draw) {
         closeBtn(br, y - px(1));
         y += ph(23);
         std::wstring meta = FormatQuotaStatus(p.status);
-        if (p.asOfUnixSec > 0) meta += L" · " + FormatQuotaAge(p.asOfUnixSec, now);
+        if (p.asOfUnixSec > 0 && (p.stale || p.status != AiQuotaStatus::Ok || (now - p.asOfUnixSec) >= 60)) {
+            meta += L" · " + FormatQuotaAge(p.asOfUnixSec, now);
+        }
         text(meta, rect(bx, y, bw, ph(17)), p.status == AiQuotaStatus::AuthRequired ? warn : muted, 11.f);
         y += ph(23);
 
@@ -1032,9 +1155,7 @@ int PopoverWindow::LayoutContent(bool draw) {
         const bool needLogin = supportsSetup && (p.status == AiQuotaStatus::AuthRequired);
         if (p.windows.empty()) {
             const std::wstring emptyMsg = needInstall
-                ? (p.providerId == "antigravity"
-                       ? L"Нужен официальный модуль agy (консоль не нужна)"
-                       : L"Нужен модуль Codex или расширение VS Code")
+                ? Tr(p.providerId == "antigravity" ? "popover.ai.need_agy" : "popover.ai.need_codex")
                 : FormatQuotaStatus(p.status);
             text(emptyMsg, rect(bx, y, bw, ph(28)), muted, 11.5f);
             y += ph(32);
@@ -1055,7 +1176,7 @@ int PopoverWindow::LayoutContent(bool draw) {
                                             std::clamp(barVal / 100.f, 0.f, 1.f), track, col);
                 }
                 if (!exactReset.empty()) {
-                    text(L"Сброс: " + exactReset, rect(bx, y + ph(28), bw, ph(16)), muted, 10.5f, DWRITE_FONT_WEIGHT_NORMAL, false, true);
+                    text(TrFmt("popover.ai.reset_prefix", {{"time", exactReset}}), rect(bx, y + ph(28), bw, ph(16)), muted, 10.5f, DWRITE_FONT_WEIGHT_NORMAL, false, true);
                 }
                 y += winH;
             }
@@ -1068,27 +1189,27 @@ int PopoverWindow::LayoutContent(bool draw) {
         const int btnH = ph(34);
         if (needInstall || needLogin) {
             const std::wstring ctaLabel = needInstall
-                ? (p.providerId == "antigravity" ? L"Установить agy и войти" : L"Установить Codex и войти")
-                : L"Войти в аккаунт";
+                ? Tr(p.providerId == "antigravity" ? "popover.ai.install_agy" : "popover.ai.install_codex")
+                : Tr("popover.ai.sign_in");
             pillBtn(rect(bx, y, bw, btnH), HitKind::SetupAiProvider, ctaLabel, true, Utf8ToWide(p.providerId));
             y += btnH + px(8);
         }
         const bool pinnedInCap = (state_.capsuleQuotaProvider == p.providerId);
         const int halfBtn = (bw - px(8)) / 2;
         pillBtn(rect(bx, y, halfBtn, btnH), HitKind::PinAiInCapsule,
-                pinnedInCap ? L"В капсуле ✓" : L"В капсулу", pinnedInCap, Utf8ToWide(p.providerId));
-        pillBtn(rect(bx + halfBtn + px(8), y, bw - halfBtn - px(8), btnH), HitKind::RefreshAiQuotas, L"Обновить", false);
+                Tr(pinnedInCap ? "popover.ai.in_capsule" : "popover.ai.pin_capsule"), pinnedInCap, Utf8ToWide(p.providerId));
+        pillBtn(rect(bx + halfBtn + px(8), y, bw - halfBtn - px(8), btnH), HitKind::RefreshAiQuotas, Tr("common.refresh"), false);
         return y + btnH + pad;
     }
 
     if (kind_ == PopoverKind::MixerMenu) {
         const int headH = ph(24);
         const int appRowH = ph(36);
-        text(L"Микшер приложений", rect(bx, y, bw - px(28), headH), muted, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        text(Tr("popover.mixer.title"), rect(bx, y, bw - px(28), headH), muted, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         closeBtn(br, y);
         y += headH + px(6);
         if (state_.audio.sessions.empty()) {
-            text(L"Нет активных приложений со звуком", rect(bx, y, bw, appRowH), muted, 12.f);
+            text(Tr("popover.mixer.empty"), rect(bx, y, bw, appRowH), muted, 12.f);
             y += appRowH;
         } else {
             const int muteSz = px(26);
@@ -1152,7 +1273,7 @@ int PopoverWindow::LayoutContent(bool draw) {
         const auto& s = state_.sensors;
         const int headH = ph(24);
         drawIcon(icons::IconId::Activity, rect(bx, y, px(16), headH), accent, 14.f);
-        text(L"Сводка системы", rect(bx + px(22), y, bw - px(50), headH), fg, 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        text(Tr("popover.system.title"), rect(bx + px(22), y, bw - px(50), headH), fg, 13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         closeBtn(br, y);
         y += headH + px(8);
 
@@ -1167,8 +1288,10 @@ int PopoverWindow::LayoutContent(bool draw) {
             fill(stripR, 9.f, pal.surface.subCard, highContrast_ ? fg : D2D1::ColorF(0, 0, 0, 0));
         }
         // Disk on the left (sized to its actual text, not a rigid 40%), network on the right so
-        // speeds like "↓ 12.4 МБ/с  ↑ 11 КБ/с" are never ellipsized.
-        const std::wstring diskStr = s.diskPercent >= 0 ? (L"Диск " + percent(s.diskPercent)) : L"Диск —";
+        // speeds like "↓ 12.4 MB/s  ↑ 11 KB/s" are never ellipsized.
+        const std::wstring diskStr = s.diskPercent >= 0
+            ? TrFmt("popover.system.disk", {{"percent", percent(s.diskPercent)}})
+            : Tr("popover.system.disk_na");
         const int diskTextW = draw ? (measure(diskStr, 11.5f, DWRITE_FONT_WEIGHT_MEDIUM) + px(4)) : px(64);
         const int diskGroupW = std::min(gw * 42 / 100, px(20) + diskTextW);
         drawIcon(icons::IconId::HardDrive, rect(gx, y, px(15), stripH), muted, 13.f);
@@ -1195,7 +1318,7 @@ int PopoverWindow::LayoutContent(bool draw) {
             fill(gpuR, 9.f, pal.surface.subCard, highContrast_ ? fg : D2D1::ColorF(0, 0, 0, 0));
         }
         drawIcon(icons::IconId::Gpu, rect(gx, y + px(8), px(15), ph(19)), muted, 13.5f);
-        const std::wstring gpuTitle = s.gpuName.empty() ? L"Видеокарта" : s.gpuName;
+        const std::wstring gpuTitle = s.gpuName.empty() ? Tr("popover.system.gpu_fallback") : s.gpuName;
         std::wstring gpuStat = percent(s.gpuPercent);
         if (s.gpuTempC > 0) {
             gpuStat = (s.gpuPercent >= 0 ? (percent(s.gpuPercent) + L" · ") : L"") + FormatTempC(s.gpuTempC);
@@ -1216,7 +1339,7 @@ int PopoverWindow::LayoutContent(bool draw) {
         y += gpuH + px(10);
 
         // 3. Top-3 CPU and Top-3 RAM aligned strictly to bx..br
-        auto drawTopBlock = [&](int x0, int w0, int topY, icons::IconId ic, const wchar_t* title,
+        auto drawTopBlock = [&](int x0, int w0, int topY, icons::IconId ic, const std::wstring& title,
                                 const std::wstring& rightVal, const std::vector<TopProcessInfo>& procs, bool isCpu) -> int {
             int cy = topY;
             const int rightW = px(108);
@@ -1225,7 +1348,7 @@ int PopoverWindow::LayoutContent(bool draw) {
             text(rightVal, rect(x0 + w0 - rightW, cy, rightW, ph(19)), fg, 11.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, true, true);
             cy += ph(22);
             if (procs.empty()) {
-                text(L"Собираем данные…", rect(x0, cy, w0, ph(19)), muted, 11.f);
+                text(Tr("popover.system.collecting"), rect(x0, cy, w0, ph(19)), muted, 11.f);
                 cy += ph(19);
             } else {
                 const size_t count = std::min<size_t>(3, procs.size());
@@ -1246,14 +1369,14 @@ int PopoverWindow::LayoutContent(bool draw) {
         const std::wstring ramRight = s.ramTotalGb > 0.0
             ? FormatRamSummary(s.ramUsedGb, s.ramTotalGb)
             : percent(s.ramPercent);
-        const int yAfterCpu = drawTopBlock(bx, bw, y, icons::IconId::Cpu, L"Топ-3 · CPU", cpuRight, s.topCpu, true);
+        const int yAfterCpu = drawTopBlock(bx, bw, y, icons::IconId::Cpu, Tr("popover.system.top_cpu"), cpuRight, s.topCpu, true);
         y = yAfterCpu + px(8);
         if (draw && !highContrast_) {
             canvas_.DrawLine(static_cast<float>(bx), static_cast<float>(y),
                              static_cast<float>(br), static_cast<float>(y), sepCol, 1.f);
         }
         y += px(8);
-        y = drawTopBlock(bx, bw, y, icons::IconId::Ram, L"Топ-3 · RAM", ramRight, s.topRam, false);
+        y = drawTopBlock(bx, bw, y, icons::IconId::Ram, Tr("popover.system.top_ram"), ramRight, s.topRam, false);
         return y + pad;
     }
 
@@ -1398,8 +1521,43 @@ void PopoverWindow::ActivateTarget(const HitTarget& t) {
         if (callbacks_.onPinBatteryFirst) callbacks_.onPinBatteryFirst(t.payload);
         Hide(true);
         return;
-    case HitKind::ToggleBatteryInCapsule:
+    case HitKind::ToggleBatteryInCapsule: {
+        const auto it = std::find(state_.hiddenCapsuleBatteryIds.begin(),
+                                  state_.hiddenCapsuleBatteryIds.end(), t.payload);
+        if (it != state_.hiddenCapsuleBatteryIds.end()) {
+            state_.hiddenCapsuleBatteryIds.erase(it);
+        } else {
+            state_.hiddenCapsuleBatteryIds.push_back(t.payload);
+        }
         if (callbacks_.onToggleBatteryInCapsule) callbacks_.onToggleBatteryInCapsule(t.payload);
+        Render();
+        return;
+    }
+    case HitKind::StartRenameBattery: {
+        std::wstring curName;
+        for (const auto& d : state_.batteries.devices) {
+            if (d.id == t.payload) {
+                curName = d.shortName.empty() ? d.name : d.shortName;
+                break;
+            }
+        }
+        BeginRenameDevice(t.payload, curName);
+        return;
+    }
+    case HitKind::CommitRenameBattery:
+        EndRenameDevice(true);
+        Hide(true);
+        return;
+    case HitKind::CancelRenameBattery:
+        EndRenameDevice(false);
+        UpdateState(state_);
+        return;
+    case HitKind::HideBattery:
+        if (callbacks_.onHideBattery) callbacks_.onHideBattery(t.payload);
+        Hide(true);
+        return;
+    case HitKind::ForgetBattery:
+        if (callbacks_.onForgetBattery) callbacks_.onForgetBattery(t.payload);
         Hide(true);
         return;
     case HitKind::RefreshBatteries:
@@ -1547,6 +1705,113 @@ void PopoverWindow::ActivateTarget(const HitTarget& t) {
     }
 }
 
+LRESULT CALLBACK PopoverWindow::RenameEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* self = reinterpret_cast<PopoverWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (self && msg == WM_KEYDOWN) {
+        if (wParam == VK_RETURN) {
+            self->EndRenameDevice(true);
+            self->Hide(true);
+            return 0;
+        }
+        if (wParam == VK_ESCAPE) {
+            self->EndRenameDevice(false);
+            self->UpdateState(self->state_);
+            return 0;
+        }
+    }
+    if (self && self->renameEditPrevProc_) {
+        return CallWindowProcW(self->renameEditPrevProc_, hwnd, msg, wParam, lParam);
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+void PopoverWindow::BeginRenameDevice(const std::wstring& deviceId, const std::wstring& currentName) {
+    EndRenameDevice(false);
+    if (!hwnd_ || !visible_) return;
+    renamingDevice_ = true;
+    renameDeviceId_ = deviceId;
+    UpdateState(state_);
+    LayoutContent(true);
+
+    const int padX = DipToPx(8, dpi_);
+    const int fontH = std::max(12, static_cast<int>(std::lround(12.2f * UiTextScaleFactor(appearance_.textScale) *
+                               UiFontOpticalScale(appearance_.fontFamily) * dpi_ / 96.f)));
+    const int x = renameFieldRect_.left + padX;
+    const int w = std::max(40, static_cast<int>(renameFieldRect_.right - renameFieldRect_.left) - padX * 2);
+    const int h = std::min(std::max(16, static_cast<int>(renameFieldRect_.bottom - renameFieldRect_.top) - 4), fontH + DipToPx(4, dpi_));
+    const int y = (renameFieldRect_.top + renameFieldRect_.bottom - h) / 2;
+
+    renameEdit_ = CreateWindowExW(
+        0, L"EDIT", currentName.c_str(),
+        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+        x, y, w, h, hwnd_, reinterpret_cast<HMENU>(static_cast<uintptr_t>(201)),
+        GetModuleHandleW(nullptr), nullptr);
+    if (!renameEdit_) {
+        renamingDevice_ = false;
+        renameDeviceId_.clear();
+        return;
+    }
+    SetWindowLongPtrW(renameEdit_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+    renameEditPrevProc_ = reinterpret_cast<WNDPROC>(
+        SetWindowLongPtrW(renameEdit_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&PopoverWindow::RenameEditProc)));
+    SendMessageW(renameEdit_, EM_SETLIMITTEXT, 48, 0);
+    renameEditFont_ = CreateFontW(-fontH, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                  CLEARTYPE_QUALITY, DEFAULT_PITCH, UiFontFaceName(appearance_.fontFamily));
+    if (renameEditFont_) SendMessageW(renameEdit_, WM_SETFONT, reinterpret_cast<WPARAM>(renameEditFont_), TRUE);
+    renameEditBrush_ = CreateSolidBrush(dark_ ? RGB(18, 22, 32) : RGB(255, 255, 255));
+    SetFocus(renameEdit_);
+    SendMessageW(renameEdit_, EM_SETSEL, 0, -1);
+    Render();
+}
+
+void PopoverWindow::EndRenameDevice(bool commit) {
+    std::wstring finalText;
+    const std::wstring targetDev = renameDeviceId_;
+    if (commit && renameEdit_) {
+        const int len = GetWindowTextLengthW(renameEdit_);
+        if (len > 0 && len < 256) {
+            finalText.resize(static_cast<size_t>(len));
+            GetWindowTextW(renameEdit_, finalText.data(), len + 1);
+            while (!finalText.empty() && std::iswspace(finalText.front())) finalText.erase(finalText.begin());
+            while (!finalText.empty() && std::iswspace(finalText.back())) finalText.pop_back();
+        }
+    }
+    if (renameEdit_) {
+        if (renameEditPrevProc_) {
+            SetWindowLongPtrW(renameEdit_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(renameEditPrevProc_));
+            renameEditPrevProc_ = nullptr;
+        }
+        DestroyWindow(renameEdit_);
+        renameEdit_ = nullptr;
+    }
+    if (renameEditFont_) {
+        DeleteObject(renameEditFont_);
+        renameEditFont_ = nullptr;
+    }
+    if (renameEditBrush_) {
+        DeleteObject(renameEditBrush_);
+        renameEditBrush_ = nullptr;
+    }
+    renamingDevice_ = false;
+    renameDeviceId_.clear();
+    if (commit && !targetDev.empty() && callbacks_.onRenameBattery) {
+        callbacks_.onRenameBattery(targetDev, finalText);
+    }
+}
+
+void PopoverWindow::PositionRenameEdit() {
+    if (!renameEdit_) return;
+    const int padX = DipToPx(8, dpi_);
+    const int fontH = std::max(12, static_cast<int>(std::lround(12.2f * UiTextScaleFactor(appearance_.textScale) *
+                               UiFontOpticalScale(appearance_.fontFamily) * dpi_ / 96.f)));
+    const int x = renameFieldRect_.left + padX;
+    const int w = std::max(40, static_cast<int>(renameFieldRect_.right - renameFieldRect_.left) - padX * 2);
+    const int h = std::min(std::max(16, static_cast<int>(renameFieldRect_.bottom - renameFieldRect_.top) - 4), fontH + DipToPx(4, dpi_));
+    const int y = (renameFieldRect_.top + renameFieldRect_.bottom - h) / 2;
+    MoveWindow(renameEdit_, x, y, w, h, TRUE);
+}
+
 LRESULT CALLBACK PopoverWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     PopoverWindow* self = nullptr;
     if (msg == WM_NCCREATE) {
@@ -1686,6 +1951,14 @@ LRESULT PopoverWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         return 0;
     }
+    case WM_CTLCOLOREDIT:
+        if (renameEdit_ && reinterpret_cast<HWND>(lParam) == renameEdit_) {
+            HDC edc = reinterpret_cast<HDC>(wParam);
+            SetTextColor(edc, dark_ ? RGB(245, 247, 251) : RGB(20, 23, 32));
+            SetBkColor(edc, dark_ ? RGB(18, 22, 32) : RGB(255, 255, 255));
+            return reinterpret_cast<LRESULT>(renameEditBrush_ ? renameEditBrush_ : GetStockObject(HOLLOW_BRUSH));
+        }
+        break;
     case WM_KEYDOWN:
         if (wParam == VK_ESCAPE) {
             Hide(true);

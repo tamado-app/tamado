@@ -9,6 +9,7 @@
 #include <iostream>
 #include <vector>
 
+#include "app/I18n.h"
 #include "app/WinTheme.h"
 #include "ui/CapsuleWindow.h"
 #include "ui/DesignTokens.h"
@@ -225,7 +226,8 @@ void TestVectorIconsAndExeExtraction() {
     for (size_t i = 0; i < totalIcons; ++i) {
         const auto id = static_cast<icons::IconId>(i);
         const auto& spec = icons::GetIconSpec(id);
-        Expect(spec.key && *spec.key && spec.label && *spec.label && spec.fluentGlyph != 0,
+        const std::wstring iconLabel = icons::GetIconLabel(id);
+        Expect(spec.key && *spec.key && !iconLabel.empty() && spec.fluentGlyph != 0,
                "Icon entry has non-empty key, label, and Fluent glyph");
         Expect(icons::IconIdFromKey(spec.key) == id, "IconIdFromKey round-trips every icon key");
 
@@ -531,7 +533,7 @@ void TestSettingsLifetime() {
         Expect(settings.VerifyLayoutIntegrity(), "Settings layout stays overflow-free at 110% Large text scale");
     }
 
-    // 4. Live search across all 6 tabs.
+    // 4. Live search across all 6 tabs (RU) + live language switch to EN and EN search.
     settings.SetSearchQuery(L"микрофон");
     Drain();
     Expect(settings.SearchResultCount() >= 2, "Live search finds settings across multiple tabs");
@@ -541,6 +543,40 @@ void TestSettingsLifetime() {
     Expect(settings.SearchResultCount() == 0, "Unmatched search query yields zero results cleanly");
     settings.SetSearchQuery(L"");
     Drain();
+
+    // 4b. Live language switching (RU -> EN -> RU) without recreating SettingsWindow.
+    const DWORD gdiLang0 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    const DWORD userLang0 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    SetLanguage("en");
+    config.language = "en";
+    settings.Refresh(config);
+    Drain();
+    GetWindowTextW(handle, titleBuf, static_cast<int>(std::size(titleBuf)));
+    Expect(std::wstring(titleBuf) == L"Tamado · Settings",
+           "Live switch to EN updates Settings window title immediately without restart");
+    for (int tab = 0; tab < 6; ++tab) {
+        settings.SelectPage(tab);
+        Drain();
+        Expect(settings.VerifyLayoutIntegrity(), "Settings layout stays overflow-free in EN on every tab");
+    }
+    settings.SetSearchQuery(L"microphone");
+    Drain();
+    Expect(settings.SearchResultCount() >= 2, "Live search works in EN across multiple tabs");
+    settings.SetSearchQuery(L"language");
+    Drain();
+    Expect(settings.SearchResultCount() >= 1, "Live search finds Language setting in EN");
+    settings.SetSearchQuery(L"");
+    SetLanguage("ru");
+    config.language = "ru";
+    settings.Refresh(config);
+    Drain();
+    GetWindowTextW(handle, titleBuf, static_cast<int>(std::size(titleBuf)));
+    Expect(std::wstring(titleBuf) == L"Tamado · Настройки",
+           "Live switch back to RU restores Settings window title cleanly");
+    const DWORD gdiLang1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    const DWORD userLang1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    Expect(gdiLang1 <= gdiLang0 + 2 && userLang1 <= userLang0 + 2,
+           "Live language switch does not leak GDI or USER handles");
 
     // 5. Real mouse click in sidebar switches tab + wheel scrolling works cleanly.
     const int dpi = GetDpiForWindow(handle);
@@ -649,49 +685,57 @@ bool SavePixels(const std::vector<uint8_t>& pixels,int w,int h,const std::filesy
     return bitmap.Save(path.c_str(),&png,nullptr)==Gdiplus::Ok;
 }
 CapsuleMetrics SheetMetrics(int devices) {
+    const bool en = (ActiveLanguageCode() == "en");
     CapsuleMetrics m; m.cpuPercent=14; m.ramPercent=58; m.vramPercent=36; m.gpuTempC=43;
     m.hasMic=true; m.micMuted=false;
     m.hasCamera=true; m.cameraAccessAllowed=true; m.cameraInUse=true; m.cameraActiveApp=L"Chrome";
     m.quickActionAvailable[0]=true;
-    m.mediaHasSession=true; m.mediaPlaying=true; m.mediaTitle=L"однополярности"; m.mediaArtist=L"mzlff, STED.D";
+    m.mediaHasSession=true; m.mediaPlaying=true;
+    m.mediaTitle = en ? L"Midnight City" : L"однополярности";
+    m.mediaArtist = en ? L"M83" : L"mzlff, STED.D";
     const DeviceCategory cats[]{DeviceCategory::Mouse,DeviceCategory::Keyboard,DeviceCategory::Headset,DeviceCategory::Controller};
     const int values[]{45,30,72,18};
-    const wchar_t* names[]{L"MX Master 3S",L"MX Keys Mini",L"Наушники",L"Геймпад"};
+    const wchar_t* namesRu[]{L"MX Master 3S",L"MX Keys Mini",L"Наушники",L"Геймпад"};
+    const wchar_t* namesEn[]{L"MX Master 3S",L"MX Keys Mini",L"Headphones",L"Gamepad"};
+    const wchar_t* const* names = en ? namesEn : namesRu;
     for(int i=0;i<devices;++i) m.batteries.push_back({cats[i],values[i],i==2,values[i]<=20,L"sheet-"+std::to_wstring(i),names[i]});
+    const std::wstring w5 = en ? L"5h" : L"5ч";
     m.aiItems = {
-        {"codex", L"Codex", 63, -1, L"5ч", L"", AiQuotaStatus::Ok, false, false, false, L"codex:default:0"},
-        {"antigravity", L"Gemini", 12, -1, L"5ч", L"", AiQuotaStatus::Ok, false, true, false, L"antigravity:default:0"}
+        {"codex", L"Codex", 63, -1, w5, L"", AiQuotaStatus::Ok, false, false, false, L"codex:default:0"},
+        {"antigravity", L"Gemini", 12, -1, w5, L"", AiQuotaStatus::Ok, false, true, false, L"antigravity:default:0"}
     };
     m.aiQuota.visible=true;m.aiQuota.providerId="antigravity";m.aiQuota.shortLabel=L"Gemini";m.aiQuota.remainingPercent=12;m.aiQuota.isWarning=true;
-    m.aiWindowLabel=L"5ч";m.aiProviderTarget=L"antigravity:default:0";
+    m.aiWindowLabel=w5;m.aiProviderTarget=L"antigravity:default:0";
     return m;
 }
 void PublishSheet(PopupWindow& popup,bool playing,int devices,bool laptopMode,int devicesMode) {
+    const bool en = (ActiveLanguageCode() == "en");
     const auto now=static_cast<int64_t>(std::time(nullptr));
     SystemSensorsSnapshot sensors;
     sensors.cpuPercent=14;sensors.ramPercent=58;sensors.ramUsedGb=18.6;sensors.ramTotalGb=32;
     sensors.vramPercent=36;sensors.vramUsedGb=4.3;sensors.vramTotalGb=12;
     sensors.gpuPercent=3;sensors.gpuTempC=43;sensors.gpuName=L"NVIDIA GeForce RTX 4070";sensors.diskPercent=2;
     sensors.netDownBytesPerSec=7168;sensors.netUpBytesPerSec=1536;sensors.hasData=true;
-    sensors.topCpu = {{L"Chrome", 7, 1840.0}, {L"Code", 4, 1420.0}, {L"Яндекс Музыка", 2, 410.0}};
+    sensors.topCpu = {{L"Chrome", 7, 1840.0}, {L"Code", 4, 1420.0}, {en ? L"Spotify" : L"Яндекс Музыка", 2, 410.0}};
     sensors.topRam = {{L"Chrome", 7, 3680.0}, {L"Code", 4, 2150.0}, {L"Telegram", 1, 620.0}};
     AudioSnapshot audio;
     // Real Windows names (v1.1): the tile and the device list show short labels ("G435"), tooltips the full name.
-    audio.defaultOutputId=L"headphones";audio.defaultOutputName=L"Наушники гарнитуры (G435 Wireless Gaming Headset)";
+    audio.defaultOutputId=L"headphones";
+    audio.defaultOutputName = en ? L"Headset Earphone (G435 Wireless Gaming Headset)" : L"Наушники гарнитуры (G435 Wireless Gaming Headset)";
     audio.defaultOutputShortName=L"G435";audio.defaultOutputFormFactor=AudioFormFactor::Headphones;audio.masterVolume=.38f;
-    audio.outputs={{L"speakers",L"Динамики (Realtek(R) Audio)",false,false,L"Динамики",AudioFormFactor::Speakers,AudioBus::Internal},
-                   {L"monitor",L"LG ULTRAGEAR (NVIDIA High Definition Audio)",false,false,L"LG ULTRAGEAR",AudioFormFactor::DigitalAudioDisplay,AudioBus::Internal},
-                   {L"headphones",L"Наушники гарнитуры (G435 Wireless Gaming Headset)",true,false,L"G435",AudioFormFactor::Headphones,AudioBus::Usb}};
-    audio.hasMic=true;audio.defaultInputName=L"Microphone Array (AMD Audio Device)";audio.defaultInputShortName=L"Microphone Array";
+    audio.outputs={{L"speakers", en ? L"Speakers (Realtek(R) Audio)" : L"Динамики (Realtek(R) Audio)", false, false, en ? L"Speakers" : L"Динамики", AudioFormFactor::Speakers, AudioBus::Internal},
+                   {L"monitor", L"LG ULTRAGEAR (NVIDIA High Definition Audio)", false, false, L"LG ULTRAGEAR", AudioFormFactor::DigitalAudioDisplay, AudioBus::Internal},
+                   {L"headphones", audio.defaultOutputName, true, false, L"G435", AudioFormFactor::Headphones, AudioBus::Usb}};
+    audio.hasMic=true;audio.defaultInputName=L"Microphone Array (AMD Audio Device)";audio.defaultInputShortName = en ? L"Microphone" : L"Микрофон";
     audio.defaultInputId=L"mic";
-    audio.inputs={{L"mic",L"Microphone Array (AMD Audio Device)",true,true,L"Microphone Array",AudioFormFactor::Microphone,AudioBus::Internal},
-                  {L"headset-mic",L"Микрофон гарнитуры (G435 Wireless Gaming Headset)",false,false,L"G435",AudioFormFactor::Headset,AudioBus::Usb}};
+    audio.inputs={{L"mic", L"Microphone Array (AMD Audio Device)", true, true, en ? L"Microphone" : L"Микрофон", AudioFormFactor::Microphone, AudioBus::Internal},
+                  {L"headset-mic", en ? L"Headset Microphone (G435 Wireless Gaming Headset)" : L"Микрофон гарнитуры (G435 Wireless Gaming Headset)", false, false, L"G435", AudioFormFactor::Headset, AudioBus::Usb}};
     audio.sessions = {
-        {L"pid:101", L"Яндекс Музыка", 101, 0.72f, false, true},
+        {L"pid:101", en ? L"Spotify" : L"Яндекс Музыка", 101, 0.72f, false, true},
         {L"pid:202", L"Chrome", 202, 0.55f, false, true},
         {L"pid:303", L"Telegram", 303, 0.85f, true, false}
     };
-    MediaSnapshot media{playing,playing,L"однополярности",L"mzlff, STED.D"};
+    MediaSnapshot media{playing, playing, en ? L"Midnight City" : L"однополярности", en ? L"M83" : L"mzlff, STED.D"};
     if (playing) {
         // Synthesize a crisp gradient album cover (48x48 PBGRA) + warm violet-magenta glow for the review sheet.
         media.hasArt = true;
@@ -716,33 +760,36 @@ void PublishSheet(PopupWindow& popup,bool playing,int devices,bool laptopMode,in
     }
     BatterySnapshot battery;
     if (devicesMode == 2) {
-        // v1.1 Stage 2: 2.4 GHz receiver, passive DualSense and a known-but-untouched G435 rev.1 with a hint.
+        // v1.2 Stage 1: 2.4 GHz receiver, passive DualSense and an unsupported G435 (hidden from main panel, explained in Settings).
         BatteryDeviceView x6; x6.id=L"beken:47"; x6.name=L"Attack Shark X6"; x6.shortName=x6.name;
         x6.category=DeviceCategory::Mouse; x6.percent=76; x6.isConnected=true; x6.freshness=BatteryFreshness::Fresh;
-        x6.source=BatterySource::Receiver24; x6.updatedAtUnixSec=now-90; x6.forecastText=L"~4 дн."; x6.forecastSamples=6;
+        x6.source=BatterySource::Receiver24; x6.updatedAtUnixSec=now-90; x6.forecastText = en ? L"4d" : L"4 дн."; x6.forecastSamples=6;
         BatteryDeviceView ds; ds.id=L"ds"; ds.name=L"DualSense"; ds.shortName=ds.name; ds.category=DeviceCategory::Controller;
         ds.percent=45; ds.isCharging=true; ds.isConnected=true; ds.freshness=BatteryFreshness::Fresh;
         ds.source=BatterySource::Gamepad; ds.updatedAtUnixSec=now-30;
         BatteryDeviceView g4; g4.id=L"g435"; g4.name=L"Logitech G435"; g4.shortName=g4.name; g4.category=DeviceCategory::Headset;
         g4.percent=-1; g4.isConnected=true; g4.freshness=BatteryFreshness::NoData; g4.source=BatterySource::Receiver24;
-        g4.note=L"Ревизия 1: заряд только по Bluetooth";
+        g4.note = Tr("battery.note.g435_dongle");
         battery.devices = {x6, ds, g4};
     }
     if (devicesMode == 3) {
-        // v1.1 Stage 3: AirPods from their BLE advertisement, Wave 2 headsets, a HyperX mouse and an Omni keyboard.
+        // v1.2 Stage 1: AirPods mini-chips (with charging case & low right pod), Wave 2 headsets, mouse and keyboard.
         BatteryDeviceView pods; pods.id=L"airpods"; pods.name=L"AirPods Pro"; pods.shortName=pods.name;
-        pods.category=DeviceCategory::Headset; pods.percent=70; pods.isConnected=true; pods.freshness=BatteryFreshness::Fresh;
+        pods.category=DeviceCategory::Headset; pods.percent=18; pods.isLow=true; pods.isConnected=true; pods.freshness=BatteryFreshness::Fresh;
         pods.source=BatterySource::AppleBle; pods.accuracy=BatteryAccuracy::Coarse; pods.updatedAtUnixSec=now-40;
-        pods.parts=L"Л 80 · П 70 · Кейс 40";
+        pods.parts = en ? L"L 80 · R 18 · Case 85" : L"Л 80 · П 18 · Кейс 85";
+        pods.partList = en
+            ? std::vector<BatteryPart>{{L"L", 80, false}, {L"R", 18, false}, {L"Case", 85, true}}
+            : std::vector<BatteryPart>{{L"Л", 80, false}, {L"П", 18, false}, {L"Кейс", 85, true}};
         BatteryDeviceView nova; nova.id=L"nova7"; nova.name=L"SteelSeries Arctis Nova 7"; nova.shortName=L"Arctis Nova 7";
         nova.category=DeviceCategory::Headset; nova.percent=62; nova.isCharging=true; nova.isConnected=true;
         nova.freshness=BatteryFreshness::Fresh; nova.source=BatterySource::Receiver24; nova.updatedAtUnixSec=now-75;
         BatteryDeviceView haste; haste.id=L"haste2"; haste.name=L"HyperX Pulsefire Haste 2"; haste.shortName=L"Pulsefire Haste 2";
         haste.category=DeviceCategory::Mouse; haste.percent=48; haste.isConnected=true; haste.freshness=BatteryFreshness::Fresh;
-        haste.source=BatterySource::Receiver24; haste.updatedAtUnixSec=now-110; haste.forecastText=L"~3 дн."; haste.forecastSamples=5;
+        haste.source=BatterySource::Receiver24; haste.updatedAtUnixSec=now-110; haste.forecastText = en ? L"3d" : L"3 дн."; haste.forecastSamples=5;
         BatteryDeviceView azoth; azoth.id=L"azoth"; azoth.name=L"ROG Azoth"; azoth.shortName=azoth.name;
         azoth.category=DeviceCategory::Keyboard; azoth.percent=77; azoth.isConnected=true; azoth.freshness=BatteryFreshness::Fresh;
-        azoth.source=BatterySource::Receiver24; azoth.updatedAtUnixSec=now-150; azoth.forecastText=L"~9 дн."; azoth.forecastSamples=4;
+        azoth.source=BatterySource::Receiver24; azoth.updatedAtUnixSec=now-150; azoth.forecastText = en ? L"9d" : L"9 дн."; azoth.forecastSamples=4;
         BatteryDeviceView voidH; voidH.id=L"void"; voidH.name=L"Corsair Void Elite Wireless"; voidH.shortName=L"Void Elite";
         voidH.category=DeviceCategory::Headset; voidH.percent=15; voidH.isLow=true; voidH.isConnected=true;
         voidH.freshness=BatteryFreshness::Fresh; voidH.source=BatterySource::Receiver24; voidH.updatedAtUnixSec=now-60;
@@ -752,16 +799,16 @@ void PublishSheet(PopupWindow& popup,bool playing,int devices,bool laptopMode,in
         BatteryDeviceView d;d.id=item.id;d.name=item.name;d.shortName=item.name;d.percent=item.percent;
         d.category=item.category;d.isConnected=true;d.isCharging=item.isCharging;d.isLow=item.isLow;
         d.freshness=BatteryFreshness::Fresh;d.source=BatterySource::BluetoothLe;d.updatedAtUnixSec=now-120;
-        if (!d.isCharging && d.category == DeviceCategory::Mouse) { d.forecastText = L"~5 дн."; d.forecastSamples = 14; }
-        if (!d.isCharging && d.category == DeviceCategory::Keyboard) { d.forecastText = L"~12 дн."; d.forecastSamples = 9; }
+        if (!d.isCharging && d.category == DeviceCategory::Mouse) { d.forecastText = en ? L"5d" : L"5 дн."; d.forecastSamples = 14; }
+        if (!d.isCharging && d.category == DeviceCategory::Keyboard) { d.forecastText = en ? L"12d" : L"12 дн."; d.forecastSamples = 9; }
         battery.devices.push_back(d);
     }
     AiQuotaSnapshot ai;
     struct Q{const char* id;const wchar_t* label;const wchar_t* plan;double used5;int reset5;double usedWeek;int resetWeek;};
-    for(const Q& q:{Q{"codex",L"Codex",L"Plus",37,2*3600+15*60,6,4*86400+3600},Q{"antigravity",L"Gemini",L"Antigravity",88,3600+28*60,59,5*86400}}) {
-        AiProviderSnapshot p;p.providerId=q.id;p.label=q.label;p.plan=q.plan;p.status=AiQuotaStatus::Ok;p.asOfUnixSec=now-60;
-        p.windows={{AiWindowKind::Session5h,L"5 часов",q.used5,now+q.reset5,300,L""},
-                   {AiWindowKind::Weekly,L"Неделя",q.usedWeek,now+q.resetWeek,10080,L""}};
+    for(const Q& q:{Q{"codex",L"Codex",L"Plus",37,2*3600+15*60,6,4*86400+3600},Q{"antigravity",L"Gemini",L"",88,3600+28*60,59,5*86400}}) {
+        AiProviderSnapshot p;p.providerId=q.id;p.label=q.label;p.plan=q.plan;p.status=AiQuotaStatus::Ok;p.asOfUnixSec=now-20;
+        p.windows={{AiWindowKind::Session5h, en ? L"5 hours" : L"5 часов", q.used5, now+q.reset5, 300, L""},
+                   {AiWindowKind::Weekly, en ? L"Weekly" : L"Неделя", q.usedWeek, now+q.resetWeek, 10080, L""}};
         ai.providers.push_back(p);
     }
     CameraSnapshot cam{true, true, true, L"Chrome"};
@@ -776,7 +823,10 @@ void PublishSheet(PopupWindow& popup,bool playing,int devices,bool laptopMode,in
     const int64_t sleepExp = laptopMode ? (now + 42 * 60) : 0;
     popup.UpdateState(sensors,audio,media,battery,true,ai,true,laptopMode?KeepAwakeMode::SystemOnly:KeepAwakeMode::Off,cam,laptop,sleepExp);
 }
-void RenderSheet(const std::filesystem::path& directory) {
+void RenderSheet(const std::filesystem::path& directory, const std::string& lang = "ru") {
+    const std::string prevLang = ActiveLanguageCode();
+    SetLanguage(lang);
+    const bool en = (ActiveLanguageCode() == "en");
     std::filesystem::create_directories(directory);
     Gdiplus::GdiplusStartupInput input;ULONG_PTR token=0;
     Expect(Gdiplus::GdiplusStartup(&token,&input,nullptr)==Gdiplus::Ok,"Sheet encoder initialization");
@@ -850,7 +900,7 @@ void RenderSheet(const std::filesystem::path& directory) {
                 sm.focusText = L"24:15";
                 sm.keepAwakeVisible = true;
                 sm.keepAwakeDisplay = true;
-                sm.keepAwakeText = L"1ч 20м";
+                sm.keepAwakeText = en ? L"1h 20m" : L"1ч 20м";
             }
             capsule.UpdateMetrics(sm);
             const auto density = cv.widthDip >= 240 ? CapsuleDensity::Full : CapsuleDensity::Compact;
@@ -869,7 +919,8 @@ void RenderSheet(const std::filesystem::path& directory) {
             tip.Create(GetModuleHandleW(nullptr));
             tip.Configure(ThemeStyle::LiquidGlassLite, dark, false,
                           ResolveAccent(AccentPreset::Graphite, dark), UiFontFamily::Inter, false);
-            tip.ShowImmediate({200, 200, 240, 240}, L"Микрофон включён\nНажмите, чтобы выключить", dpi, true);
+            tip.ShowImmediate({200, 200, 240, 240},
+                              en ? L"Microphone on\nClick to mute" : L"Микрофон включён\nНажмите, чтобы выключить", dpi, true);
             std::vector<uint8_t> tpx; int tw = 0, th = 0;
             Expect(tip.CaptureCanvas(tpx, tw, th) &&
                    SavePixels(tpx, tw, th, directory / (L"tooltip-" + theme + L".png")),
@@ -926,7 +977,7 @@ void RenderSheet(const std::filesystem::path& directory) {
             PublishSheet(popup, view.playing, 3, view.laptop);
             // Show the quiet update badge dot on liquid (compact footer), win11 (expanded footer) and solid.
             if (wcscmp(view.name, L"liquid") == 0 || wcscmp(view.name, L"win11") == 0 || wcscmp(view.name, L"solid") == 0) {
-                popup.SetAvailableUpdateVersion(L"1.2.0");
+                popup.SetAvailableUpdateVersion(L"1.3.0");
             }
             const RectI vMon{0, 0, DipToPx(1600, view.viewDpi), DipToPx(1000, view.viewDpi)};
             const RectI vAnc{vMon.right - DipToPx(260, view.viewDpi), vMon.bottom - DipToPx(44, view.viewDpi),
@@ -1086,6 +1137,85 @@ void RenderSheet(const std::filesystem::path& directory) {
                        "Sheet update ToastWindow CleanSolid capture");
                 updToast.Destroy();
                 Drain();
+
+                Expect(updToast.Show(GetModuleHandleW(nullptr), ThemeStyle::LiquidGlassLite, ovCfg.appearance,
+                                     CapsuleIconPack::Lucide, dark, false, acc,
+                                     BuildCrashToastContent({}, {}, 0),
+                                     anchor, monitor, dpi),
+                       "Sheet crash ToastWindow glass show");
+                Drain();
+                px.clear(); w = 0; h = 0;
+                Expect(updToast.CaptureCanvas(px, w, h) &&
+                       SavePixels(px, w, h, directory / (L"overlay-" + theme + L"-crash_toast.png")),
+                       "Sheet crash ToastWindow glass capture");
+                updToast.Destroy();
+                Drain();
+
+                // Unified notification toasts (Step 4): low battery, critical battery, charged 100%, AI low, AI restored.
+                Expect(updToast.Show(GetModuleHandleW(nullptr), ThemeStyle::LiquidGlassLite, ovCfg.appearance,
+                                     CapsuleIconPack::Lucide, dark, false, acc,
+                                     BuildBatteryLowToastContent(L"MX Master 3S", 15, false, en ? L"2d" : L"2 дн.", {}, {}, 0),
+                                     anchor, monitor, dpi),
+                       "Sheet battery low ToastWindow show");
+                Drain();
+                px.clear(); w = 0; h = 0;
+                Expect(updToast.CaptureCanvas(px, w, h) &&
+                       SavePixels(px, w, h, directory / (L"overlay-" + theme + L"-battery_low_toast.png")),
+                       "Sheet battery low ToastWindow capture");
+                updToast.Destroy();
+                Drain();
+
+                Expect(updToast.Show(GetModuleHandleW(nullptr), ThemeStyle::LiquidGlassLite, ovCfg.appearance,
+                                     CapsuleIconPack::Lucide, dark, false, acc,
+                                     BuildBatteryLowToastContent(L"MX Master 3S", 5, true, en ? L"3h" : L"3 ч", {}, {}, 0),
+                                     anchor, monitor, dpi),
+                       "Sheet battery critical ToastWindow show");
+                Drain();
+                px.clear(); w = 0; h = 0;
+                Expect(updToast.CaptureCanvas(px, w, h) &&
+                       SavePixels(px, w, h, directory / (L"overlay-" + theme + L"-battery_crit_toast.png")),
+                       "Sheet battery critical ToastWindow capture");
+                updToast.Destroy();
+                Drain();
+
+                Expect(updToast.Show(GetModuleHandleW(nullptr), ThemeStyle::LiquidGlassLite, ovCfg.appearance,
+                                     CapsuleIconPack::Lucide, dark, false, acc,
+                                     BuildBatteryFullToastContent(L"MX Keys Mini", {}, {}, 0),
+                                     anchor, monitor, dpi),
+                       "Sheet battery full ToastWindow show");
+                Drain();
+                px.clear(); w = 0; h = 0;
+                Expect(updToast.CaptureCanvas(px, w, h) &&
+                       SavePixels(px, w, h, directory / (L"overlay-" + theme + L"-battery_full_toast.png")),
+                       "Sheet battery full ToastWindow capture");
+                updToast.Destroy();
+                Drain();
+
+                Expect(updToast.Show(GetModuleHandleW(nullptr), ThemeStyle::LiquidGlassLite, ovCfg.appearance,
+                                     CapsuleIconPack::Lucide, dark, false, acc,
+                                     BuildAiQuotaToastContent(false, L"Codex", en ? L"5h" : L"5ч", 8, en ? L"1h 20m" : L"1ч 20м", {}, {}, 0),
+                                     anchor, monitor, dpi),
+                       "Sheet AI low ToastWindow show");
+                Drain();
+                px.clear(); w = 0; h = 0;
+                Expect(updToast.CaptureCanvas(px, w, h) &&
+                       SavePixels(px, w, h, directory / (L"overlay-" + theme + L"-ai_low_toast.png")),
+                       "Sheet AI low ToastWindow capture");
+                updToast.Destroy();
+                Drain();
+
+                Expect(updToast.Show(GetModuleHandleW(nullptr), ThemeStyle::LiquidGlassLite, ovCfg.appearance,
+                                     CapsuleIconPack::Lucide, dark, false, acc,
+                                     BuildAiQuotaToastContent(true, L"Codex", en ? L"5h" : L"5ч", 100, L"", {}, {}, 0),
+                                     anchor, monitor, dpi),
+                       "Sheet AI restored ToastWindow show");
+                Drain();
+                px.clear(); w = 0; h = 0;
+                Expect(updToast.CaptureCanvas(px, w, h) &&
+                       SavePixels(px, w, h, directory / (L"overlay-" + theme + L"-ai_recovered_toast.png")),
+                       "Sheet AI restored ToastWindow capture");
+                updToast.Destroy();
+                Drain();
             }
             popup.Hide(); popup.Destroy(); Drain();
         }
@@ -1097,6 +1227,17 @@ void RenderSheet(const std::filesystem::path& directory) {
             d.category = item.category; d.percent = item.percent; d.isConnected = true;
             battery.devices.push_back(d);
         }
+        {
+            BatteryDeviceView g4; g4.id = L"g435"; g4.name = L"Logitech G435"; g4.shortName = g4.name;
+            g4.category = DeviceCategory::Headset; g4.percent = -1; g4.isConnected = true;
+            g4.note = Tr("battery.note.g435_dongle");
+            battery.devices.push_back(g4);
+        }
+        {
+            BatteryDeviceView guest; guest.id = L"guest-mouse"; guest.name = en ? L"Guest mouse" : L"Чужая мышь"; guest.shortName = guest.name;
+            guest.category = DeviceCategory::Mouse; guest.percent = 64; guest.isConnected = false;
+            battery.devices.push_back(guest);
+        }
         CapsuleWindow capsule;
         capsule.Create(GetModuleHandleW(nullptr), RendererMode::GdiOnly, config.themeStyle, [](const PanelTarget&){}, []{});
         capsule.ApplySettings(config); capsule.UpdateMetrics(SheetMetrics(4));
@@ -1104,8 +1245,21 @@ void RenderSheet(const std::filesystem::path& directory) {
         SettingsUpdateHooks sheetUpd;
         sheetUpd.onCheckNow = []{};
         sheetUpd.onExportDiagnostics = []{};
-        if (settings.Show(GetModuleHandleW(nullptr), capsule.Hwnd(), config, battery,
-                          [](const UserConfig&){ return true; }, false, {}, &capsule, {}, {}, true, std::move(sheetUpd))) {
+        SettingsHotkeyHooks sheetHk;
+        sheetHk.initialStatuses = {
+            HotkeyRegStatus::Registered,
+            HotkeyRegStatus::ConflictOther,
+            HotkeyRegStatus::Unbound,
+            HotkeyRegStatus::Registered
+        };
+        UserConfig settingsCfg = config;
+        settingsCfg.language = lang;
+        settingsCfg.hotkeys.togglePopup = "Ctrl+Alt+T";
+        settingsCfg.hotkeys.toggleMic = "Ctrl+Alt+M";
+        settingsCfg.hotkeys.toggleFocus = "Ctrl+Shift+F";
+        if (settings.Show(GetModuleHandleW(nullptr), capsule.Hwnd(), settingsCfg, battery,
+                          [](const UserConfig&){ return true; }, false, {}, &capsule, {}, {}, true,
+                          std::move(sheetUpd), {}, std::move(sheetHk))) {
             Drain();
             const wchar_t* slugs[] = {L"appearance", L"capsule", L"popup",  L"devices",    L"quotas",    L"general"};
             for (int i = 0; i < 6; ++i) {
@@ -1115,15 +1269,37 @@ void RenderSheet(const std::filesystem::path& directory) {
                 Expect(SaveWindow(settings.Hwnd(), directory / (L"settings-" + theme + L"-" + slugs[i] + L".png")),
                        "Sheet settings page");
             }
+            // Capture scrolled General tab showing the Hotkeys card (with bound, conflict, and empty rows).
+            settings.SelectPage(5);
+            Drain();
+            SendMessageW(settings.Hwnd(), WM_KEYDOWN, VK_NEXT, 0);
+            Drain(); Sleep(20); Drain();
+            Expect(settings.VerifyLayoutIntegrity(), "Sheet settings hotkeys layout valid");
+            Expect(SaveWindow(settings.Hwnd(), directory / (L"settings-" + theme + L"-hotkeys.png")),
+                   "Sheet settings hotkeys");
+
             if (dark) {
+                // Verify live search finds all 4 hotkey rows cleanly in both RU and EN.
+                settings.SetSearchQuery(en ? L"hotkeys" : L"горячие клавиши");
+                Drain(); Sleep(20); Drain();
+                Expect(settings.SearchResultCount() >= 4, "Live search finds all 4 hotkey rows");
+                Expect(settings.VerifyLayoutIntegrity(), "Sheet settings hotkeys search layout valid");
+
                 // Edge-case audit shots: (1) live search, (2) scrolled custom quick slot with 18 icons, (3) 760x540 Large 110% + reset pills.
-                settings.SetSearchQuery(L"микрофон");
+                settings.SetSearchQuery(en ? L"microphone" : L"микрофон");
                 Drain(); Sleep(20); Drain();
                 Expect(settings.VerifyLayoutIntegrity(), "Sheet settings live search layout valid");
                 Expect(SaveWindow(settings.Hwnd(), directory / L"settings-extra-search.png"), "Sheet settings live search");
 
                 settings.SetSearchQuery(L"");
-                UserConfig customCfg = config;
+                settings.SelectPage(3);
+                Drain();
+                SendMessageW(settings.Hwnd(), WM_KEYDOWN, VK_END, 0);
+                Drain(); Sleep(20); Drain();
+                Expect(settings.VerifyLayoutIntegrity(), "Sheet settings devices bottom layout valid");
+                Expect(SaveWindow(settings.Hwnd(), directory / L"settings-extra-devices-bottom.png"), "Sheet settings devices bottom");
+
+                UserConfig customCfg = settingsCfg;
                 customCfg.quickSlots = DefaultPopupQuickSlots();
                 customCfg.quickSlots[4] = {QuickActionType::CustomApp, L"Telegram", L"C:\\Apps\\Telegram.exe", L"--minimized", "app_chat", false};
                 settings.Refresh(customCfg);
@@ -1134,7 +1310,7 @@ void RenderSheet(const std::filesystem::path& directory) {
                 Expect(settings.VerifyLayoutIntegrity(), "Sheet settings custom slot layout valid");
                 Expect(SaveWindow(settings.Hwnd(), directory / L"settings-extra-customslot.png"), "Sheet settings custom slot");
 
-                UserConfig narrowCfg = config;
+                UserConfig narrowCfg = settingsCfg;
                 narrowCfg.appearance.textScale = UiTextScale::Large;
                 narrowCfg.appearance.tintPercent = 45;
                 narrowCfg.appearance.capsuleTintPercent = 55;
@@ -1152,6 +1328,7 @@ void RenderSheet(const std::filesystem::path& directory) {
         }
         capsule.Destroy(); Drain();
     }
+    SetLanguage(prevLang);
     Gdiplus::GdiplusShutdown(token);
 }
 void TestPass4Features() {
@@ -1626,6 +1803,15 @@ void TestStage8Pass2UiMechanics() {
             Drain();
             updToast.Destroy();
             Drain();
+
+            Expect(updToast.Show(GetModuleHandleW(nullptr), ThemeStyle::LiquidGlassLite, rCfg.appearance,
+                                 CapsuleIconPack::Lucide, true, false, RGB(64, 134, 245),
+                                 BuildCrashToastContent({}, {}, 0),
+                                 {1500, 1020, 1760, 1064}, {0, 0, 1920, 1080}, 96),
+                   "ToastWindow crash notice card renders cleanly");
+            Drain();
+            updToast.Destroy();
+            Drain();
             const DWORD toastGdi1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
             const DWORD toastUser1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
             Expect(toastGdi1 <= toastGdi0 && toastUser1 <= toastUser0,
@@ -1764,7 +1950,13 @@ int wmain(int argc,wchar_t** argv) {
         TestMultiMonitorCapsulesLifetime();
         TestCapsuleNumberAnimationBudget();
         if(argc==3&&std::wstring(argv[1])==L"--capture") CaptureMatrix(argv[2]);
-        if(argc==3&&std::wstring(argv[1])==L"--sheet") RenderSheet(argv[2]);
+        if(argc>=3&&std::wstring(argv[1])==L"--sheet") {
+            std::string lang = "ru";
+            if (argc>=5 && std::wstring(argv[3])==L"--lang") {
+                lang = (std::wstring(argv[4]) == L"en") ? "en" : "ru";
+            }
+            RenderSheet(argv[2], lang);
+        }
     }
     CoUninitialize();
     if(failures) return 1;

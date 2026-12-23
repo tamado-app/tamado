@@ -2,10 +2,12 @@
 
 101 ICON "@TAMADO_ICON_PATH@"
 1001 RCDATA "@TAMADO_PAYLOAD_PATH@"
+1002 RCDATA "@TAMADO_SETUP_LOCALE_RU@"
+1003 RCDATA "@TAMADO_SETUP_LOCALE_EN@"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,1,0,0
- PRODUCTVERSION 1,1,0,0
+ FILEVERSION 1,2,0,0
+ PRODUCTVERSION 1,2,0,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS VOS_NT_WINDOWS32
@@ -18,12 +20,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Tamado"
             VALUE "FileDescription", "Tamado Setup (User-level Installer)"
-            VALUE "FileVersion", "1.1.0"
+            VALUE "FileVersion", "1.2.0"
             VALUE "InternalName", "TamadoSetup"
             VALUE "LegalCopyright", "Copyright (C) 2026 Tamado Contributors (GPL-3.0)"
-            VALUE "OriginalFilename", "Tamado-1.1.0-win64-setup.exe"
+            VALUE "OriginalFilename", "Tamado-1.2.0-win64-setup.exe"
             VALUE "ProductName", "Tamado"
-            VALUE "ProductVersion", "1.1.0"
+            VALUE "ProductVersion", "1.2.0"
         END
     END
     BLOCK "VarFileInfo"

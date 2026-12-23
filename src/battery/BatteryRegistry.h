@@ -18,6 +18,11 @@ bool ParseBleBatteryLevelStatus2BED(const uint8_t* data, size_t len, bool& outIs
 std::wstring ShortenBatteryDeviceName(const std::wstring& rawName);
 std::wstring FormatBatteryAge(int64_t updatedAtUnixSec, int64_t nowUnixSec);
 std::wstring FormatBatterySource(BatterySource src);
+std::wstring FormatBatteryTransport(BatterySource src);
+std::vector<BatteryPart> ParseBatteryPartsString(const std::wstring& parts);
+void ApplyCustomBatteryNames(
+    BatterySnapshot& snapshot,
+    const std::map<std::wstring, std::wstring>& customNames);
 std::vector<BatteryDeviceView> PickCapsuleBatteries(
     const std::vector<BatteryDeviceView>& devices,
     int maxCount = 4,
@@ -31,6 +36,7 @@ public:
         int64_t nowUnixSec);
 
     void UpsertReading(const BatteryReading& reading, int64_t nowUnixSec);
+    bool ForgetDevice(const std::wstring& id);
 
     BatterySnapshot BuildSnapshot(
         int64_t nowUnixSec,

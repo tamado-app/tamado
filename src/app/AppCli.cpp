@@ -15,6 +15,7 @@
 #include "ai/MiniJson.h"
 #include "app/AppInfo.h"
 #include "app/ConfigStore.h"
+#include "app/I18n.h"
 #include "app/InstallLogic.h"
 #include "app/SystemPaths.h"
 #include "app/MemoryStats.h"
@@ -248,12 +249,12 @@ int RunBatteriesProbe(const AppOptions& opts) {
                       L" | " + wireless::FamilyLabel(s.family) + L" | " + s.result);
     }
     if (snap.devices.empty()) {
-        PrintLineUtf8(L"[Batteries] Подключённые беспроводные устройства не найдены.");
+        PrintLineUtf8(L"[Batteries] No connected wireless devices found.");
         return 0;
     }
 
     std::wostringstream oss;
-    oss << L"[Batteries] Найдено устройств: " << snap.devices.size();
+    oss << L"[Batteries] Devices found: " << snap.devices.size();
     auto catName = [](DeviceCategory c) -> const wchar_t* {
         switch (c) {
         case DeviceCategory::Mouse: return L"Mouse";
@@ -279,7 +280,7 @@ int RunBatteriesProbe(const AppOptions& opts) {
 
 int RunExportDiagnostics(const AppOptions& opts) {
     EnsureConsoleForCli();
-    PrintLineUtf8(L"[Diag] Собираем диагностику (без личных данных)…");
+    PrintLineUtf8(L"[Diag] Collecting diagnostics (no personal data)...");
     diag::DiagAppState state;
     state.batteriesEnabled = opts.batteriesEnabled;
     state.logitechHidppEnabled = opts.logitechHidppEnabled;
@@ -290,11 +291,11 @@ int RunExportDiagnostics(const AppOptions& opts) {
     state.batteryPollSec = BatteryPollIntervalSec(opts.batteryPollPreset);
     const diag::DiagExportResult r = diag::ExportDiagnostics(state);
     if (!r.ok) {
-        PrintLineUtf8(L"[Diag] Ошибка: " + r.error);
+        PrintLineUtf8(L"[Diag] Error: " + r.error);
         return 1;
     }
-    PrintLineUtf8(L"[Diag] Отчёт: " + r.summaryPath);
-    PrintLineUtf8(L"[Diag] Архив для GitHub: " + r.zipPath);
+    PrintLineUtf8(L"[Diag] Report: " + r.summaryPath);
+    PrintLineUtf8(L"[Diag] GitHub archive: " + r.zipPath);
     return 0;
 }
 
@@ -302,19 +303,19 @@ int RunListenHid(const AppOptions& opts) {
     EnsureConsoleForCli();
     uint16_t vid = 0, pid = 0;
     if (!diag::ParseVidPid(opts.listenHid, vid, pid)) {
-        PrintLineUtf8(L"[Listen] Укажите устройство: Tamado.exe --listen-hid VID:PID [--seconds 5..30], например 1D57:FA60");
+        PrintLineUtf8(L"[Listen] Specify a device: Tamado.exe --listen-hid VID:PID [--seconds 5..30], e.g. 1D57:FA60");
         return 2;
     }
-    PrintLineUtf8(L"[Listen] Пассивная проба " + wireless::FormatVidPid(vid, pid) + L": в устройство не отправляется ни одного байта.");
-    PrintLineUtf8(L"[Listen] Не печатайте на клавиатуре во время пробы. Подвигайте мышью или включите / выключите устройство.");
+    PrintLineUtf8(L"[Listen] Passive probe " + wireless::FormatVidPid(vid, pid) + L": zero bytes sent to the device.");
+    PrintLineUtf8(L"[Listen] Do not type on the keyboard during the probe. Move the mouse or power-cycle the device.");
     const diag::ListenResult r = diag::ListenHid(vid, pid, opts.listenSeconds,
                                                  [](const std::wstring& line) { PrintLineUtf8(L"[Listen] " + line); });
     if (!r.ok) {
         PrintLineUtf8(L"[Listen] " + r.message);
         return 1;
     }
-    PrintLineUtf8(L"[Listen] Коллекций: " + std::to_wstring(r.collections) + L", кадров: " + std::to_wstring(r.frames));
-    PrintLineUtf8(L"[Listen] Файл: " + r.path);
+    PrintLineUtf8(L"[Listen] Collections: " + std::to_wstring(r.collections) + L", frames: " + std::to_wstring(r.frames));
+    PrintLineUtf8(L"[Listen] File: " + r.path);
     return 0;
 }
 
@@ -377,7 +378,7 @@ int RunAiProbe(const AppOptions& opts) {
     const int64_t nowSec = static_cast<int64_t>(std::time(nullptr));
 
     std::wostringstream oss;
-    oss << L"[AiQuota] Провайдеров: " << snap.providers.size();
+    oss << L"[AiQuota] Providers: " << snap.providers.size();
     for (const auto& p : snap.providers) {
         oss << L"\n  - " << (p.label.empty() ? Utf8ToWide(p.providerId) : p.label)
             << L" | status=" << FormatQuotaStatus(p.status);
@@ -388,9 +389,9 @@ int RunAiProbe(const AppOptions& opts) {
         for (const auto& w : p.windows) {
             oss << L"\n      * " << w.label << L": ";
             if (w.RemainingPercent() >= 0) {
-                oss << w.RemainingPercent() << L"% осталось";
+                oss << w.RemainingPercent() << L"% remaining";
                 const std::wstring cd = FormatResetCountdown(w.resetAtUnixSec, nowSec);
-                if (!cd.empty()) oss << L" (сброс через " << cd << L")";
+                if (!cd.empty()) oss << L" (resets in " << cd << L")";
             } else {
                 oss << w.valueText;
             }
@@ -519,14 +520,18 @@ int RunUninstall() {
 
     BOOL deleteUserData = FALSE;
     int pressedButton = IDCANCEL;
+    const std::wstring unTitle = Tr("uninstall.title");
+    const std::wstring unInstr = Tr("uninstall.instruction");
+    const std::wstring unContent = Tr("uninstall.content");
+    const std::wstring unDelData = Tr("uninstall.delete_data");
     TASKDIALOGCONFIG tdc{};
     tdc.cbSize = sizeof(tdc);
     tdc.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION;
     tdc.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON;
-    tdc.pszWindowTitle = L"Удаление Tamado";
-    tdc.pszMainInstruction = L"Удалить Tamado с этого компьютера?";
-    tdc.pszContent = L"Будут удалены программа, автозапуск и ярлык в меню «Пуск».";
-    tdc.pszVerificationText = L"Также удалить сохранённые настройки и модель прогноза заряда";
+    tdc.pszWindowTitle = unTitle.c_str();
+    tdc.pszMainInstruction = unInstr.c_str();
+    tdc.pszContent = unContent.c_str();
+    tdc.pszVerificationText = unDelData.c_str();
     tdc.nDefaultButton = IDNO;
     if (FAILED(TaskDialogIndirect(&tdc, &pressedButton, nullptr, &deleteUserData)) || pressedButton != IDYES) {
         return 0;
@@ -552,7 +557,7 @@ int RunUninstall() {
     }
 
     // Before the clean-up: this very exe stays locked for as long as the message is open.
-    MessageBoxW(nullptr, L"Tamado удалён.", L"Tamado", MB_OK | MB_ICONINFORMATION);
+    MessageBoxW(nullptr, Tr("uninstall.done").c_str(), L"Tamado", MB_OK | MB_ICONINFORMATION);
 
     std::wstring exePath(32768, L'\0');
     const DWORD len = GetModuleFileNameW(nullptr, exePath.data(), static_cast<DWORD>(exePath.size()));

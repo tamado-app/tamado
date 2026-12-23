@@ -73,6 +73,8 @@ private:
 
 // Plays a calm, non-intrusive completion sound on demand (lazy-loads winmm.dll, 0 KB idle RAM).
 void PlayFocusCompletionSound(FocusSoundMode mode);
+// Plays the optional gentle notification chime (separate from Focus timer sound).
+void PlayNotificationSound(NotificationSoundMode mode);
 // Releases any in-memory synthesized chime buffer when idle.
 void ReleaseFocusSoundBuffer();
 

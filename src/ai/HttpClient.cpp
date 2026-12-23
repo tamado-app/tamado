@@ -8,6 +8,7 @@
 
 #include "ai/AiQuotaLogic.h"
 #include "app/AppInfo.h"
+#include "app/I18n.h"
 
 namespace tamado {
 
@@ -65,7 +66,7 @@ HttpResponse HttpGetJson(
     int timeoutMs) {
     HttpResponse resp;
     if (stop.load()) {
-        resp.errorMessage = L"Остановлено";
+        resp.errorMessage = Tr("ai.http.stopped");
         return resp;
     }
 
@@ -79,12 +80,12 @@ HttpResponse HttpGetJson(
     uc.dwUrlPathLength = static_cast<DWORD>(std::size(pathBuf));
 
     if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) {
-        resp.errorMessage = L"Некорректный URL";
+        resp.errorMessage = Tr("ai.http.invalid_url");
         return resp;
     }
 
     if (IsBlockedAiHost(hostBuf)) {
-        resp.errorMessage = L"Домен заблокирован политикой безопасности";
+        resp.errorMessage = Tr("ai.http.blocked_domain");
         return resp;
     }
 
@@ -95,7 +96,7 @@ HttpResponse HttpGetJson(
         WINHTTP_NO_PROXY_BYPASS,
         0)};
     if (!session.h) {
-        resp.errorMessage = L"Ошибка WinHttpOpen";
+        resp.errorMessage = Tr("ai.http.open_error");
         return resp;
     }
 
@@ -103,7 +104,7 @@ HttpResponse HttpGetJson(
 
     ScopedInternet conn{WinHttpConnect(session.h, hostBuf, uc.nPort, 0)};
     if (!conn.h) {
-        resp.errorMessage = L"Не удалось подключиться";
+        resp.errorMessage = Tr("ai.http.connect_error");
         return resp;
     }
 
@@ -113,7 +114,7 @@ HttpResponse HttpGetJson(
         stop);
     const HINTERNET req = static_cast<HINTERNET>(request.Get());
     if (!req) {
-        resp.errorMessage = L"Ошибка создания запроса";
+        resp.errorMessage = Tr("ai.http.request_error");
         return resp;
     }
 
@@ -135,12 +136,12 @@ HttpResponse HttpGetJson(
     }
 
     if (!WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
-        resp.errorMessage = L"Ошибка отправки запроса";
+        resp.errorMessage = Tr("ai.http.send_error");
         return resp;
     }
 
     if (!WinHttpReceiveResponse(req, nullptr)) {
-        resp.errorMessage = stop.load() ? L"Остановлено" : L"Нет ответа от сервера";
+        resp.errorMessage = stop.load() ? Tr("ai.http.stopped") : Tr("ai.http.no_response");
         return resp;
     }
 
@@ -154,7 +155,7 @@ HttpResponse HttpGetJson(
             fc.lpszHostName = finalHost;
             fc.dwHostNameLength = static_cast<DWORD>(std::size(finalHost));
             if (!WinHttpCrackUrl(finalUrl, 0, 0, &fc) || IsBlockedAiHost(finalHost)) {
-                resp.errorMessage = L"Перенаправление на заблокированный домен";
+                resp.errorMessage = Tr("ai.http.blocked_redirect");
                 return resp;
             }
         }
@@ -208,7 +209,7 @@ HttpResponse HttpGetJson(
     resp.ok = (resp.statusCode >= 200 && resp.statusCode < 300);
     if (stop.load()) {  // the handle was closed under us: the body may be cut short
         resp.ok = false;
-        resp.errorMessage = L"Остановлено";
+        resp.errorMessage = Tr("ai.http.stopped");
     }
     return resp;
 }

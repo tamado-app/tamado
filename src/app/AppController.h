@@ -13,6 +13,8 @@
 
 #include "ai/AiQuotaManager.h"
 #include "app/AppConfig.h"
+#include "app/HotkeyManager.h"
+#include "app/NotificationManager.h"
 #include "app/SystemActivity.h"
 #include "app/UpdateClient.h"
 #include "app/WinTheme.h"
@@ -52,9 +54,13 @@ private:
     bool RefreshAiCliPresence();   // true when the "CLI installed" answer changed
     bool AiBlockVisible() const;   // decision 2A: no AI block on a clean PC
     void ConfigureModules(const UserConfig* previous);
+    static bool AudioWanted(const UserConfig& c);
     static bool SensorsWanted(const UserConfig& c);
     static bool CameraWanted(const UserConfig& c);
     static bool RadioWanted(const UserConfig& c);
+    void HandleHotkey(HotkeyAction action);
+    void CycleAudioOutput();
+    void ToggleFocusByHotkey();
     bool ApplySettings(const UserConfig& config);
     void SetThemeStyle(ThemeStyle style);
     void SetPlacementMode(PlacementMode mode);
@@ -62,9 +68,14 @@ private:
     bool HasAvailableUpdate() const;
     std::wstring AvailableUpdateVersionW() const;
     bool IsPrimaryFullscreenActive() const;
-    bool ShowToast(ToastContent content);
+    BatterySnapshot BuildVisibleBatteries() const;
+    bool ShowToast(ToastContent content, bool playNotificationSound = false);
+    void DrainNotificationQueue();
+    void ScheduleNotificationDrain();
     void MaybeShowUpdateToast();
+    void MaybeShowCrashToast();
     void StartDiagnosticsExport();   // tray / Settings / empty Devices block: report on a worker thread
+    void ForgetBatteryDevice(const std::wstring& id);
     void RegisterHidNotifications(); // WM_DEVICECHANGE for HID arrivals (2.4 GHz receivers)
     void ShowContextMenu();
     void HandleMenuCommand(UINT cmd);
@@ -124,6 +135,7 @@ private:
     void CheckWatchdog();
     bool IsTaskbarAboveCapsule(const CapsuleSlot& slot) const;
     void TogglePopup(const PanelTarget& target = {}, CapsuleWindow* sourceCapsule = nullptr);
+    void OpenPopupTo(const PanelTarget& target);
     void TriggerUpdateCheckAsync(bool manual);
     void TriggerUpdateInstallAsync();
     void StopUpdateWorker();
@@ -188,7 +200,10 @@ private:
 
     mutable std::mutex updateMutex_;
     UpdateState updateState_;
-    bool pendingUpdateToast_ = false;
+    std::wstring pendingCrashLogPath_;
+    NotificationManager notifications_;
+    HotkeyManager hotkeys_;
+    bool activeToastIsFocus_ = false;
     std::atomic<bool> updateStop_{false};
     std::atomic<bool> updateBusy_{false};
     std::thread updateThread_;

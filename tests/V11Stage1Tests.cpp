@@ -304,8 +304,14 @@ void TestAudioShortNames() {
     Expect(Short(L"Динамики", L"Senary Audio", L"Динамики (Senary Audio)", AudioBus::Internal) == L"Динамики",
            "Audio: internal Senary speakers stay Динамики");
     Expect(Short(L"Microphone Array", L"AMD Audio Device", L"Microphone Array (AMD Audio Device)", AudioBus::Internal) ==
-               L"Microphone Array",
-           "Audio: built-in AMD microphone keeps the driver category");
+               L"Микрофон",
+           "Audio: built-in Microphone Array is shortened cleanly without clipping");
+    Expect(Short(L"Internal Microphone", L"Intel(R) Smart Sound Technology", L"", AudioBus::Internal) == L"Микрофон",
+           "Audio: Internal Microphone -> Микрофон");
+    Expect(Short(L"Микрофонный массив", L"Realtek(R) Audio", L"", AudioBus::Internal) == L"Микрофон",
+           "Audio: Микрофонный массив -> Микрофон");
+    Expect(Short(L"Digital Audio (S/PDIF)", L"Realtek(R) Audio", L"", AudioBus::Internal) == L"S/PDIF",
+           "Audio: Digital Audio (S/PDIF) -> S/PDIF");
     Expect(Short(L"Динамики (2)", L"Realtek(R) Audio", L"", AudioBus::Internal) == L"Динамики",
            "Audio: Windows duplicate counter (2) is removed");
     // An external card with a Realtek chip (unknown bus): product name.

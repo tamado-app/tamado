@@ -9,6 +9,7 @@
 
 #include "ai/AiQuotaLogic.h"
 #include "ai/MiniJson.h"
+#include "app/I18n.h"
 
 namespace tamado {
 
@@ -34,22 +35,22 @@ bool IsDeviceActive(DeviceCategory category, const BatteryActivityContext& activ
 
 std::wstring FormatTrackedDuration(int minutes) {
     if (minutes < 60) {
-        return std::to_wstring(minutes) + L" мин";
+        return std::to_wstring(minutes) + L" " + Tr("unit.min");
     }
     const int hours = minutes / 60;
     const int remMin = minutes % 60;
     if (hours < 48) {
         if (remMin >= 10) {
-            return std::to_wstring(hours) + L" ч " + std::to_wstring(remMin) + L" м";
+            return std::to_wstring(hours) + L" " + Tr("unit.hour") + L" " + std::to_wstring(remMin) + L" " + Tr("unit.min_short");
         }
-        return std::to_wstring(hours) + L" ч";
+        return std::to_wstring(hours) + L" " + Tr("unit.hour");
     }
     const int days = hours / 24;
     const int remHrs = hours % 24;
     if (remHrs >= 4) {
-        return std::to_wstring(days) + L" дн. " + std::to_wstring(remHrs) + L" ч";
+        return std::to_wstring(days) + L" " + Tr("unit.day_dot") + L" " + std::to_wstring(remHrs) + L" " + Tr("unit.hour");
     }
-    return std::to_wstring(days) + L" дн.";
+    return std::to_wstring(days) + L" " + Tr("unit.day_dot");
 }
 
 } // namespace
@@ -66,28 +67,30 @@ std::string BatteryForecastModel::MakeDeviceKey(const BatteryDeviceView& device)
 
 std::wstring BatteryForecastModel::FormatForecastMinutes(int minutes, DeviceCategory category, bool audioContext) {
     if (minutes <= 0) return L"";
-    const std::wstring suffix = (category == DeviceCategory::Headset && audioContext) ? L" звука" : L"";
+    const std::wstring suffix = (category == DeviceCategory::Headset && audioContext) ? Tr("battery.forecast.audio_suffix") : L"";
     if (minutes < 60) {
         const int rounded = std::max(5, ((minutes + 2) / 5) * 5);
-        return L"~" + std::to_wstring(rounded) + L" мин" + suffix;
+        return std::to_wstring(rounded) + L" " + Tr("unit.min") + suffix;
     }
     const double hours = static_cast<double>(minutes) / 60.0;
+    const std::wstring hrUnit = Tr("unit.hour");
     if (hours < 4.0) {
         const double halfHours = std::round(hours * 2.0) / 2.0;
         if (std::abs(halfHours - std::round(halfHours)) < 0.05) {
-            return L"~" + std::to_wstring(static_cast<int>(std::lround(halfHours))) + L" ч" + suffix;
+            return std::to_wstring(static_cast<int>(std::lround(halfHours))) + L" " + hrUnit + suffix;
         }
         wchar_t buf[32]{};
-        swprintf_s(buf, L"~%.1f ч", halfHours);
+        swprintf_s(buf, L"%.1f", halfHours);
         std::wstring res(buf);
-        std::replace(res.begin(), res.end(), L'.', L',');
-        return res + suffix;
+        const wchar_t dec = LocaleDecimalSeparator();
+        if (dec != L'.') std::replace(res.begin(), res.end(), L'.', dec);
+        return res + L" " + hrUnit + suffix;
     }
     if (hours < 48.0) {
-        return L"~" + std::to_wstring(static_cast<int>(std::lround(hours))) + L" ч" + suffix;
+        return std::to_wstring(static_cast<int>(std::lround(hours))) + L" " + hrUnit + suffix;
     }
     const int days = std::max(2, static_cast<int>(std::lround(hours / 24.0)));
-    return L"~" + std::to_wstring(days) + L" дн." + suffix;
+    return std::to_wstring(days) + L" " + Tr("unit.day_dot") + suffix;
 }
 
 bool BatteryForecastModel::ObserveSnapshot(
@@ -421,22 +424,14 @@ void BatteryForecastModel::AnnotateSnapshot(
         if (!est.available) {
             if (device.isConnected && !device.isCharging && device.percent > 0 && device.percent <= 100) {
                 if (est.sampleCount > 0) {
-                    device.forecastStatusText =
-                        L"обучение (" + std::to_wstring(est.sampleCount) + L"/" +
-                        std::to_wstring(BatteryDeviceModel::kMinSamplesForForecast) + L" перех.)";
+                    device.forecastStatusText = Tr("battery.forecast.refining");
                 } else if (const auto lit = live_.find(key); lit != live_.end() && lit->second.stepStartPercent >= 0) {
                     const int trackedMin = static_cast<int>(lit->second.accumulatedSec / 60.0);
-                    if (!lit->second.isFirstStepAfterConnect) {
-                        device.forecastStatusText = trackedMin >= 5
-                            ? (L"обучение · собрано " + FormatTrackedDuration(trackedMin))
-                            : L"обучение · ждём след. шаг разряда";
-                    } else {
-                        device.forecastStatusText = trackedMin >= 5
-                            ? (L"сбор данных (" + FormatTrackedDuration(trackedMin) + L"), ждём разряд")
-                            : L"сбор данных · ждём первый разряд";
-                    }
+                    device.forecastStatusText = trackedMin >= 5
+                        ? TrFmt("battery.forecast.refining_tracked", {{"duration", FormatTrackedDuration(trackedMin)}})
+                        : Tr("battery.forecast.refining");
                 } else {
-                    device.forecastStatusText = L"сбор данных · ждём первый разряд";
+                    device.forecastStatusText = Tr("battery.forecast.refining");
                 }
             }
             continue;

@@ -7,17 +7,19 @@
 param(
     [switch]$NoRender,
     [ValidateSet('All','Popup','Capsule','Overlays','Settings')]
-    [string]$Only = 'All'
+    [string]$Only = 'All',
+    [ValidateSet('ru','en')]
+    [string]$Lang = 'ru'
 )
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$reviewDir = Join-Path $repoRoot 'build/review'
+$reviewDir = if ($Lang -eq 'en') { Join-Path $repoRoot 'build/review/en' } else { Join-Path $repoRoot 'build/review' }
 $parts = Join-Path $reviewDir 'parts'
 
 if (!$NoRender) {
     if (Test-Path $parts) { Remove-Item -Recurse -Force $parts }
     New-Item -ItemType Directory -Force $reviewDir | Out-Null
-    & (Join-Path $PSScriptRoot 'run-hidden-ui.ps1') -Mode Sheet -OutputLog (Join-Path $reviewDir 'sheet.log') | Out-Null
+    & (Join-Path $PSScriptRoot 'run-hidden-ui.ps1') -Mode Sheet -Lang $Lang -OutputLog (Join-Path $reviewDir 'sheet.log') | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Get-Content (Join-Path $reviewDir 'sheet.log') -Tail 30
         exit $LASTEXITCODE
@@ -309,7 +311,13 @@ if ($Only -eq 'All' -or $Only -eq 'Overlays') {
         @('system',             'Клик: сводка «Система»'),
         @('focus_toast',        'Уведомление: фокус завершён'),
         @('update_toast',       'Уведомление: новая версия (стекло)'),
-        @('update_toast_solid', 'Уведомление: новая версия (CleanSolid)')
+        @('update_toast_solid', 'Уведомление: новая версия (CleanSolid)'),
+        @('crash_toast',        'Уведомление: журнал после сбоя'),
+        @('battery_low_toast',  'Уведомление: низкий заряд + прогноз'),
+        @('battery_crit_toast', 'Уведомление: критический заряд 5%'),
+        @('battery_full_toast', 'Уведомление: заряжено 100%'),
+        @('ai_low_toast',       'Уведомление: ИИ-лимит почти исчерпан'),
+        @('ai_recovered_toast', 'Уведомление: ИИ-лимит восстановился')
     )
     $ovImgs = @{}
     $maxW = 0; $maxH = 0
@@ -379,6 +387,8 @@ if ($Only -eq 'All' -or $Only -eq 'Settings') {
         }
     }
     $extras = @(
+        @('settings-dark-hotkeys.png',     'Общее · Горячие клавиши (тёмная)'),
+        @('settings-light-hotkeys.png',    'Общее · Горячие клавиши (светлая)'),
         @('settings-extra-search.png',     'Живой поиск («микрофон»)'),
         @('settings-extra-customslot.png', 'Панель · Своя программа и 18 иконок'),
         @('settings-extra-narrow110.png',  'Узкое окно 760×540 · Текст 110% + сброс')
@@ -394,7 +404,8 @@ if ($Only -eq 'All' -or $Only -eq 'Settings') {
         $cols = 3; $gapX = 36; $gapY = 64; $pad = 36; $headerH = 54
         $W = $pad * 2 + $cols * $maxW + ($cols - 1) * $gapX
         $blockH = $headerH + 2 * ($maxH + $gapY) + 20
-        $extraBlockH = if ($extraMaxH -gt 0) { $headerH + $extraMaxH + $gapY + 20 } else { 0 }
+        $extraRows = [int][Math]::Ceiling($extraLoaded.Count / $cols)
+        $extraBlockH = if ($extraMaxH -gt 0) { $headerH + $extraRows * ($extraMaxH + $gapY) + 20 } else { 0 }
         $bmp = [Drawing.Bitmap]::new($W, $blockH * 2 + $extraBlockH)
         $g = [Drawing.Graphics]::FromImage($bmp)
         $g.SmoothingMode = 'AntiAlias'; $g.InterpolationMode = 'HighQualityBicubic'; $g.TextRenderingHint = 'AntiAliasGridFit'
@@ -418,11 +429,12 @@ if ($Only -eq 'All' -or $Only -eq 'Settings') {
             $top = $blockH * 2
             $bg = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(255, 16, 18, 24))
             $g.FillRectangle($bg, 0, $top, $W, $extraBlockH); $bg.Dispose()
-            DrawLabel $g 'Настройки · проверка краевых состояний (поиск, слот программы, 760×540 + 110%)' $pad ($top + 18) $true 16
+            DrawLabel $g 'Настройки · горячие клавиши и краевые состояния (поиск, слот программы, 760×540 + 110%)' $pad ($top + 18) $true 16
             for ($i = 0; $i -lt $extraLoaded.Count; $i++) {
                 $im = $extraLoaded[$i][0]; $lbl = $extraLoaded[$i][1]
-                $x = $pad + $i * ($maxW + $gapX)
-                $y = $top + $headerH + 32
+                $col = $i % $cols; $row = [int][Math]::Floor($i / $cols)
+                $x = $pad + $col * ($maxW + $gapX)
+                $y = $top + $headerH + $row * ($extraMaxH + $gapY) + 32
                 DrawLabel $g $lbl $x ($y - 28) $true 13
                 if ($im) { $g.DrawImage($im, $x, $y, $im.Width, $im.Height) }
             }

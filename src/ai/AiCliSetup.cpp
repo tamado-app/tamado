@@ -5,6 +5,7 @@
 #include <wincrypt.h>
 
 #include "ai/AiQuotaLogic.h"
+#include "app/I18n.h"
 #include "app/SystemPaths.h"
 
 namespace tamado {
@@ -228,13 +229,9 @@ bool LaunchAiCliSetupInteractive(
 
     if (installMode) {
         const bool isAgy = (providerId == "antigravity");
-        const wchar_t* title = isAgy ? L"Установка модуля Gemini (agy)" : L"Установка модуля Codex";
-        const wchar_t* body = isAgy
-            ? L"Откроется окно PowerShell, которое установит официальный модуль agy с сайта antigravity.google (без прав администратора) и запустит вход в аккаунт Google.\n\n"
-              L"Работать в консоли не придётся — после входа просто закройте окно, и Tamado сразу обновит лимиты.\n\nПродолжить?"
-            : L"Откроется окно PowerShell, которое установит официальный модуль Codex с сайта chatgpt.com (без прав администратора) и запустит вход в аккаунт ChatGPT.\n\n"
-              L"Работать в консоли не придётся — после входа Tamado сразу обновит лимиты.\n\nПродолжить?";
-        if (MessageBoxW(parentHwnd, body, title, MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND) != IDYES) {
+        const std::wstring title = Tr(isAgy ? "ai.setup.agy_title" : "ai.setup.codex_title");
+        const std::wstring body = Tr(isAgy ? "ai.setup.agy_body" : "ai.setup.codex_body");
+        if (MessageBoxW(parentHwnd, body.c_str(), title.c_str(), MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND) != IDYES) {
             return false;
         }
     }

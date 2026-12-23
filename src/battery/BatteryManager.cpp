@@ -163,6 +163,23 @@ void BatteryManager::SetSystemPaused(bool paused) {
     cv_.notify_all();
 }
 
+void BatteryManager::ForgetDevice(const std::wstring& id) {
+    if (id.empty()) return;
+    bool removed = false;
+    {
+        std::lock_guard<std::mutex> lk(snapshotMutex_);
+        removed = registry_.ForgetDevice(id);
+        if (removed) {
+            const int64_t nowSec = static_cast<int64_t>(std::time(nullptr));
+            snapshot_ = registry_.BuildSnapshot(
+                nowSec, cfg_.staleAfterSec, cfg_.lowThresholdPercent, snapshot_.isRefreshing);
+        }
+    }
+    if (removed && onUpdated_) {
+        onUpdated_();
+    }
+}
+
 BatterySnapshot BatteryManager::GetSnapshot() const {
     std::lock_guard<std::mutex> lk(snapshotMutex_);
     return snapshot_;

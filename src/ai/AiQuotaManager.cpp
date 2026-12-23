@@ -10,6 +10,7 @@
 #include "ai/providers/CodexProvider.h"
 #include "ai/providers/OpenCodeProvider.h"
 #include "app/ConfigStore.h"
+#include "app/I18n.h"
 
 namespace tamado {
 
@@ -251,13 +252,13 @@ void AiQuotaManager::RunRefreshCycle(bool manual) {
         ProviderFetchResult res;
         if (!prov) {
             res.status = AiQuotaStatus::Unavailable;
-            res.errorMessage = L"Провайдер не поддерживается";
+            res.errorMessage = Tr("ai.err.provider_unsupported");
         } else {
             try {
                 res = prov->Fetch(pCfg, stopRequested_);
             } catch (...) {
                 res.status = AiQuotaStatus::Error;
-                res.errorMessage = L"Внутренняя ошибка провайдера";
+                res.errorMessage = Tr("ai.err.provider_internal");
             }
         }
 
@@ -310,11 +311,11 @@ AiQuotaSnapshot AiQuotaManager::ProbeOnce(const AiQuotaModuleConfig& cfg, bool p
                 res = found->Fetch(pCfg, stop);
             } catch (...) {
                 res.status = AiQuotaStatus::Error;
-                res.errorMessage = L"Исключение при опросе";
+                res.errorMessage = Tr("ai.err.provider_exception");
             }
         } else {
             res.status = AiQuotaStatus::Unavailable;
-            res.errorMessage = L"Провайдер не найден";
+            res.errorMessage = Tr("ai.err.provider_not_found");
         }
         reg.ApplyFetchResult(pCfg, res, static_cast<int64_t>(std::time(nullptr)));
     }

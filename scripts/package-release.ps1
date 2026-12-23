@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = '1.1.0',
+    [string]$Version = '1.2.0',
     [switch]$SkipBuild
 )
 $ErrorActionPreference = 'Stop'
@@ -12,9 +12,25 @@ if (-not $SkipBuild) {
 
 $buildDir = Join-Path $repoRoot 'build\release'
 $tamadoExe = Join-Path $buildDir 'Tamado.exe'
+$tamadoPdb = Join-Path $buildDir 'Tamado.pdb'
 $setupExe = Join-Path $buildDir 'TamadoSetup.exe'
 if (-not (Test-Path $tamadoExe)) { throw "Не найден $tamadoExe" }
+if (-not (Test-Path $tamadoPdb)) { throw "Не найден файл символов $tamadoPdb" }
 if (-not (Test-Path $setupExe)) { throw "Не найден $setupExe" }
+
+# Verify Tamado.exe does not embed the local build path to its PDB.
+$exeBytes = [IO.File]::ReadAllBytes($tamadoExe)
+$exeAscii = [Text.Encoding]::ASCII.GetString($exeBytes)
+if ($exeAscii.IndexOf('build\release\Tamado.pdb', [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+    throw "В Tamado.exe найден локальный путь сборки к Tamado.pdb!"
+}
+
+# Archive matching PDB symbols locally (never shipped in release-dist or public assets).
+$symbolsDir = Join-Path $repoRoot "build\symbols\$Version"
+New-Item -ItemType Directory -Force $symbolsDir | Out-Null
+Copy-Item -LiteralPath $tamadoPdb -Destination (Join-Path $symbolsDir 'Tamado.pdb') -Force
+$exeHash = (Get-FileHash -LiteralPath $tamadoExe -Algorithm SHA256).Hash.ToLowerInvariant()
+[IO.File]::WriteAllText((Join-Path $symbolsDir 'Tamado.exe.sha256'), "$exeHash  Tamado.exe`n", [Text.UTF8Encoding]::new($false))
 
 $distDir = Join-Path $repoRoot 'build\release-dist'
 if (Test-Path $distDir) { Remove-Item -Recurse -Force $distDir }
@@ -77,6 +93,13 @@ if ($installedHash -ne $builtHash) {
 }
 Remove-Item -Recurse -Force $smokeDir
 
+# 5. Guard: never ship any .pdb inside public dist folder
+$leakedPdb = Get-ChildItem -LiteralPath $distDir -Recurse -Filter '*.pdb' -ErrorAction SilentlyContinue
+if ($leakedPdb) {
+    throw "Обнаружен .pdb в папке релиза $distDir!"
+}
+
 Write-Host "=== Release package ready in $distDir ==="
+Write-Host "Symbols archived locally in $symbolsDir"
 Get-ChildItem -LiteralPath $distDir | Select-Object Name, Length | Format-Table -AutoSize
 Get-Content -LiteralPath $sumsPath

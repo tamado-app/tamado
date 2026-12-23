@@ -1,9 +1,11 @@
 cmake_minimum_required(VERSION 3.24)
 if(POLICY CMP0141)
     cmake_policy(SET CMP0141 NEW)
-    set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<IF:$<CONFIG:Debug>,Embedded,>")
+    # /Z7 puts debug records into .obj (safe for parallel Ninja builds) so Release Tamado can link
+    # a separate Tamado.pdb without shipping paths inside Tamado.exe.
+    set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "Embedded")
 endif()
-project(Tamado VERSION 1.1.0 LANGUAGES CXX RC)
+project(Tamado VERSION 1.2.0 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -25,6 +27,12 @@ add_library(tamado_core STATIC
     src/app/AppConfig.h
     src/app/ConfigStore.h
     src/app/ConfigStore.cpp
+    src/app/CrashHandler.h
+    src/app/CrashHandler.cpp
+    src/app/HotkeyManager.h
+    src/app/HotkeyManager.cpp
+    src/app/I18n.h
+    src/app/I18n.cpp
     src/app/QuickActions.h
     src/app/QuickActions.cpp
     src/app/SystemPaths.h
@@ -34,6 +42,8 @@ add_library(tamado_core STATIC
     src/app/UpdateLogic.cpp
     src/app/NotificationPolicy.h
     src/app/NotificationPolicy.cpp
+    src/app/NotificationManager.h
+    src/app/NotificationManager.cpp
     src/audio/AudioNaming.h
     src/audio/AudioNaming.cpp
     src/audio/FocusTimer.h
@@ -244,13 +254,18 @@ if(MSVC)
         /DELAYLOAD:dcomp.dll
         /DEPENDENTLOADFLAG:0x800  # imported DLLs only from System32, never from the program folder
         /MANIFEST:EMBED
-        $<$<CONFIG:Release>:/DEBUG:NONE>
+        $<$<CONFIG:Release>:/DEBUG:FULL>
+        $<$<CONFIG:Release>:/OPT:REF>
+        $<$<CONFIG:Release>:/OPT:ICF>
+        $<$<CONFIG:Release>:/PDBALTPATH:Tamado.pdb>
     )
 endif()
 
 # Native user-level installer (embeds Tamado.exe as RCDATA resource, zero UAC)
 set(TAMADO_ICON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/Tamado.ico")
 set(TAMADO_PAYLOAD_PATH "${CMAKE_CURRENT_BINARY_DIR}/Tamado.exe")
+set(TAMADO_SETUP_LOCALE_RU "${CMAKE_CURRENT_SOURCE_DIR}/src/installer/locales/setup-ru.json")
+set(TAMADO_SETUP_LOCALE_EN "${CMAKE_CURRENT_SOURCE_DIR}/src/installer/locales/setup-en.json")
 set(TAMADO_SETUP_RC "${CMAKE_CURRENT_BINARY_DIR}/TamadoSetup.rc")
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/src/installer/TamadoSetup.rc.in"
@@ -258,12 +273,13 @@ configure_file(
     @ONLY
 )
 set_source_files_properties("${TAMADO_SETUP_RC}" PROPERTIES
-    OBJECT_DEPENDS "${TAMADO_PAYLOAD_PATH};${TAMADO_ICON_PATH}"
+    OBJECT_DEPENDS "${TAMADO_PAYLOAD_PATH};${TAMADO_ICON_PATH};${TAMADO_SETUP_LOCALE_RU};${TAMADO_SETUP_LOCALE_EN}"
 )
 
 add_executable(TamadoSetup WIN32
     src/installer/TamadoSetup.cpp
     src/app/InstallLogic.cpp
+    src/ai/MiniJson.cpp
     "${TAMADO_SETUP_RC}"
     src/installer/TamadoSetup.manifest
 )
@@ -291,62 +307,110 @@ if(MSVC)
     )
 endif()
 
+set(TAMADO_LOCALE_FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/locales/ru.json"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/locales/en.json"
+)
+set_source_files_properties(
+    src/resources/Tamado.rc
+    src/resources/LocalesOnly.rc
+    PROPERTIES OBJECT_DEPENDS "${TAMADO_LOCALE_FILES}"
+)
+
 add_executable(Tamado_Tests
     tests/TaskbarLayoutTests.cpp
+    src/resources/LocalesOnly.rc
 )
 target_link_libraries(Tamado_Tests PRIVATE tamado_core)
 add_test(NAME TaskbarLayoutTests COMMAND Tamado_Tests)
 
 add_executable(Tamado_Stage2Tests
     tests/Stage2CoreTests.cpp
+    src/resources/LocalesOnly.rc
 )
 target_link_libraries(Tamado_Stage2Tests PRIVATE tamado_core)
 add_test(NAME Stage2CoreTests COMMAND Tamado_Stage2Tests)
 
 add_executable(Tamado_V11Stage1Tests
     tests/V11Stage1Tests.cpp
+    src/resources/LocalesOnly.rc
 )
 target_link_libraries(Tamado_V11Stage1Tests PRIVATE tamado_core)
 add_test(NAME V11Stage1Tests COMMAND Tamado_V11Stage1Tests)
 
 add_executable(Tamado_V11Stage2Tests
     tests/V11Stage2Tests.cpp
+    src/resources/LocalesOnly.rc
 )
 target_link_libraries(Tamado_V11Stage2Tests PRIVATE tamado_core)
 add_test(NAME V11Stage2Tests COMMAND Tamado_V11Stage2Tests)
 
 add_executable(Tamado_V11Stage3Tests
     tests/V11Stage3Tests.cpp
+    src/resources/LocalesOnly.rc
 )
 target_link_libraries(Tamado_V11Stage3Tests PRIVATE tamado_core)
 add_test(NAME V11Stage3Tests COMMAND Tamado_V11Stage3Tests)
 
 add_executable(Tamado_V11Stage4Tests
     tests/V11Stage4Tests.cpp
+    src/resources/LocalesOnly.rc
 )
 target_link_libraries(Tamado_V11Stage4Tests PRIVATE tamado_core)
 add_test(NAME V11Stage4Tests COMMAND Tamado_V11Stage4Tests)
 
 add_executable(Tamado_AuditFixTests
     tests/AuditFixTests.cpp
+    src/resources/LocalesOnly.rc
 )
 target_link_libraries(Tamado_AuditFixTests PRIVATE tamado_core)
 add_test(NAME AuditFixTests COMMAND Tamado_AuditFixTests)
 
 add_executable(Tamado_InstallLogicTests
     tests/InstallLogicTests.cpp
+    src/resources/LocalesOnly.rc
 )
 target_link_libraries(Tamado_InstallLogicTests PRIVATE tamado_core)
 add_test(NAME InstallLogicTests COMMAND Tamado_InstallLogicTests)
 
 add_executable(Tamado_NotificationPolicyTests
     tests/NotificationPolicyTests.cpp
+    src/resources/LocalesOnly.rc
 )
 target_link_libraries(Tamado_NotificationPolicyTests PRIVATE tamado_core)
 add_test(NAME NotificationPolicyTests COMMAND Tamado_NotificationPolicyTests)
 
+add_executable(Tamado_NotificationManagerTests
+    tests/NotificationManagerTests.cpp
+    src/resources/LocalesOnly.rc
+)
+target_link_libraries(Tamado_NotificationManagerTests PRIVATE tamado_core)
+add_test(NAME NotificationManagerTests COMMAND Tamado_NotificationManagerTests)
+
+add_executable(Tamado_HotkeyManagerTests
+    tests/HotkeyManagerTests.cpp
+    src/resources/LocalesOnly.rc
+)
+target_link_libraries(Tamado_HotkeyManagerTests PRIVATE tamado_core)
+add_test(NAME HotkeyManagerTests COMMAND Tamado_HotkeyManagerTests)
+
+add_executable(Tamado_CrashHandlerTests
+    tests/CrashHandlerTests.cpp
+    src/resources/LocalesOnly.rc
+)
+target_link_libraries(Tamado_CrashHandlerTests PRIVATE tamado_core)
+add_test(NAME CrashHandlerTests COMMAND Tamado_CrashHandlerTests)
+
+add_executable(Tamado_I18nTests
+    tests/I18nTests.cpp
+    src/resources/LocalesOnly.rc
+)
+target_link_libraries(Tamado_I18nTests PRIVATE tamado_core)
+add_test(NAME I18nTests COMMAND Tamado_I18nTests)
+
 add_executable(Tamado_Stage3Tests
     tests/Stage3BatteryTests.cpp
+    src/resources/LocalesOnly.rc
 )
 target_link_libraries(Tamado_Stage3Tests PRIVATE tamado_core)
 add_test(NAME Stage3BatteryTests COMMAND Tamado_Stage3Tests)
@@ -354,6 +418,7 @@ add_test(NAME Stage3BatteryTests COMMAND Tamado_Stage3Tests)
 add_executable(Tamado_Stage4Tests
     tests/Stage4AiQuotaTests.cpp
     src/ai/SubprocessRunner.cpp
+    src/resources/LocalesOnly.rc
 )
 target_link_libraries(Tamado_Stage4Tests PRIVATE tamado_core)
 add_test(NAME Stage4AiQuotaTests COMMAND Tamado_Stage4Tests)

@@ -620,6 +620,35 @@ void TestDiagnostics() {
                               static_cast<char>((helloCrc >> 16) & 0xFF), static_cast<char>((helloCrc >> 24) & 0xFF)};
     Expect(zip.compare(14, 4, std::string(crcBytes, 4)) == 0, "Zip: CRC of the stored entry");
     Expect(diag::JsonQuote(L"a\"b\\c") == "\"a\\\"b\\\\c\"", "Diag: JSON quoting");
+
+    // v1.2 Step 1: --listen-hid candidate filtering (includes non-standard MI_02 000A:0000 inLen>=4, blocks keyboard/mouse/consumer)
+    const auto builtIn = BuiltinDeviceProfiles();
+    Expect(diag::IsListenHidCandidate(Col(0x3554, 0xF5D5, 0xFF02, 0x0002, 17, 17), builtIn),
+           "ListenHid: vendor FF02 collection is eligible");
+    Expect(diag::IsListenHidCandidate(Col(0x1234, 0x5678, 0x000A, 0x0000, 8, 0), builtIn),
+           "ListenHid: non-standard MI_02 000A:0000 with inLen>=4 is eligible");
+    Expect(!diag::IsListenHidCandidate(Col(0x1234, 0x5678, 0x000A, 0x0000, 2, 0), builtIn),
+           "ListenHid: non-standard collection with inLen<4 is ignored");
+    Expect(!diag::IsListenHidCandidate(Col(0x1234, 0x5678, 0x0001, 0x0006, 8, 0), builtIn),
+           "ListenHid: standard keyboard is never captured");
+    Expect(!diag::IsListenHidCandidate(Col(0x1234, 0x5678, 0x0001, 0x0002, 8, 0), builtIn),
+           "ListenHid: standard mouse is never captured");
+    Expect(!diag::IsListenHidCandidate(Col(0x1234, 0x5678, 0x000C, 0x0001, 8, 0), builtIn),
+           "ListenHid: consumer media keys are never captured");
+    Expect(diag::IsListenHidCandidate(Col(0x054C, 0x0CE6, 0x0001, 0x0005, 64, 0), builtIn),
+           "ListenHid: gamepad collection is eligible");
+    Expect(!diag::IsListenHidCandidate(Col(0x3554, 0xF5D5, 0xFF04, 0x0002, 65, 65), builtIn),
+           "ListenHid: forbidden collection is never captured");
+
+    // v1.2 Step 1: compact BLE GATT UUID formatting
+    const uint8_t btBase[8] = {0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB};
+    Expect(diag::FormatBleUuid(0x0000180Fu, 0x0000u, 0x1000u, btBase) == L"0x180F",
+           "BLE GATT: standard Battery Service UUID formats compactly as 0x180F");
+    Expect(diag::FormatBleUuid(0x00002A19u, 0x0000u, 0x1000u, btBase) == L"0x2A19",
+           "BLE GATT: standard Battery Level UUID formats compactly as 0x2A19");
+    const uint8_t logiTail[8] = {0x9D, 0xA8, 0x00, 0x02, 0xA5, 0xD5, 0xC5, 0x1B};
+    Expect(diag::FormatBleUuid(0x00010000u, 0x0000u, 0x1000u, logiTail) == L"00010000-0000-1000-9da8-0002a5d5c51b",
+           "BLE GATT: custom vendor 128-bit UUID formats as lowercase canonical string");
 }
 
 } // namespace

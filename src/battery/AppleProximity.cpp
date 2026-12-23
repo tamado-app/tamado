@@ -1,5 +1,7 @@
 #include "battery/AppleProximity.h"
 
+#include "app/I18n.h"
+
 #include <algorithm>
 #include <cwctype>
 
@@ -131,9 +133,9 @@ std::wstring FormatApplePodsParts(const ApplePodsStatus& s) {
         out += label;
         out += std::to_wstring(pct);
     };
-    add(L"Л ", s.left);
-    add(L"П ", s.right);
-    add(L"Кейс ", s.casePercent);
+    add((Tr("battery.part.left") + L" ").c_str(), s.left);
+    add((Tr("battery.part.right") + L" ").c_str(), s.right);
+    add((Tr("battery.part.case") + L" ").c_str(), s.casePercent);
     return out;
 }
 

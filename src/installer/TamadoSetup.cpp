@@ -17,9 +17,12 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
+#include "ai/MiniJson.h"
 #include "app/AppInfo.h"
 #include "app/InstallLogic.h"
 
@@ -36,9 +39,95 @@
 namespace {
 
 constexpr int kPayloadResId = 1001;
+constexpr int kLocaleRuResId = 1002;
+constexpr int kLocaleEnResId = 1003;
 constexpr int kIconResId = 101;
 constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t kSetupClass[] = L"Tamado_SetupWindow_D2D";
+
+struct SetupStrings {
+    std::unordered_map<std::string, std::wstring> dict;
+    std::wstring localeTag = L"en-US";
+    std::wstring decimalSep = L".";
+
+    static std::wstring Utf8ToWide(const std::string& utf8) {
+        if (utf8.empty()) return {};
+        const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+        if (needed <= 0) return {};
+        std::wstring out(static_cast<size_t>(needed), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), needed);
+        return out;
+    }
+
+    bool LoadFromResource(HINSTANCE inst, int resId) {
+        HRSRC res = FindResourceW(inst, MAKEINTRESOURCEW(resId), RT_RCDATA);
+        if (!res) return false;
+        const DWORD sz = SizeofResource(inst, res);
+        HGLOBAL loaded = LoadResource(inst, res);
+        const char* data = loaded ? static_cast<const char*>(LockResource(loaded)) : nullptr;
+        if (!data || sz == 0) return false;
+        std::string json(data, data + sz);
+        if (json.size() >= 3 && static_cast<unsigned char>(json[0]) == 0xEF &&
+            static_cast<unsigned char>(json[1]) == 0xBB && static_cast<unsigned char>(json[2]) == 0xBF) {
+            json.erase(0, 3);
+        }
+        tamado::JsonValue root;
+        if (!tamado::ParseJson(json, root) || !root.IsObject()) return false;
+        for (const auto& [k, v] : root.ObjectItems()) {
+            if (v.IsString()) {
+                dict[k] = tamado::Utf8ToWide(v.AsString());
+            }
+        }
+        return true;
+    }
+
+    void Init(HINSTANCE inst, const std::wstring& requestedLang) {
+        dict.clear();
+        // Always load EN first as fallback, then overlay RU if selected.
+        LoadFromResource(inst, kLocaleEnResId);
+        bool useRu = false;
+        if (_wcsicmp(requestedLang.c_str(), L"ru") == 0) {
+            useRu = true;
+        } else if (_wcsicmp(requestedLang.c_str(), L"en") == 0) {
+            useRu = false;
+        } else {
+            useRu = (PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_RUSSIAN);
+        }
+        if (useRu) {
+            LoadFromResource(inst, kLocaleRuResId);
+        }
+        localeTag = Get("locale_tag");
+        if (localeTag.empty()) localeTag = useRu ? L"ru-RU" : L"en-US";
+        decimalSep = Get("decimal_sep");
+        if (decimalSep.empty()) decimalSep = useRu ? L"," : L".";
+    }
+
+    std::wstring Get(const char* key) const {
+        const auto it = dict.find(key);
+        if (it != dict.end()) return it->second;
+        return Utf8ToWide(key);
+    }
+
+    std::wstring Fmt(const char* key, const wchar_t* token, const std::wstring& value) const {
+        std::wstring s = Get(key);
+        const std::wstring needle = std::wstring(L"{") + token + L"}";
+        const size_t pos = s.find(needle);
+        if (pos != std::wstring::npos) {
+            s.replace(pos, needle.size(), value);
+        }
+        return s;
+    }
+};
+
+SetupStrings gStrings;
+
+std::wstring STr(const char* key) {
+    return gStrings.Get(key);
+}
+
+std::wstring STrFmt(const char* key, const wchar_t* token, const std::wstring& value) {
+    return gStrings.Fmt(key, token, value);
+}
 
 constexpr UINT WM_SETUP_PROGRESS = WM_APP + 1;
 constexpr UINT WM_SETUP_FINISHED = WM_APP + 2;
@@ -92,6 +181,7 @@ struct SetupOptions {
     bool explicitDir = false;
     DWORD waitPid = 0;
     std::wstring installDir;
+    std::wstring lang;
     std::wstring screenshotPath;
     PreviewStage screenshotStage = PreviewStage::Configure;
 };
@@ -188,7 +278,8 @@ bool BrowseInstallFolder(HWND owner, const std::wstring& currentDir, std::wstrin
     DWORD opts = 0;
     dlg->GetOptions(&opts);
     dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
-    dlg->SetTitle(L"Выберите папку установки Tamado");
+    const std::wstring browseTitle = STr("browse.title");
+    dlg->SetTitle(browseTitle.c_str());
 
     IShellItem* initial = nullptr;
     if (SUCCEEDED(SHCreateItemFromParsingName(currentDir.c_str(), nullptr, IID_IShellItem,
@@ -234,7 +325,8 @@ bool PerformInstall(
     std::wstring& outError,
     const std::function<void(float, const wchar_t*)>& onStep = nullptr) {
     outError.clear();
-    if (onStep) onStep(0.18f, L"Закрытие запущенной копии…");
+    const std::wstring stepClosing = STr("step.closing");
+    if (onStep) onStep(0.18f, stepClosing.c_str());
     updating.WaitOrTerminate(kExitWaitMs);
     {
         const tamado::TamadoProcess running = tamado::TamadoProcess::FromControllerWindow();
@@ -245,22 +337,23 @@ bool PerformInstall(
         }
     }
 
-    if (onStep) onStep(0.42f, L"Копирование файлов…");
+    const std::wstring stepCopying = STr("step.copying");
+    if (onStep) onStep(0.42f, stepCopying.c_str());
     if (!EnsureDirectoryRecursive(targetDir)) {
-        outError = L"Не удалось создать папку установки.";
+        outError = STr("error.mkdir");
         return false;
     }
 
     HRSRC res = FindResourceW(instance, MAKEINTRESOURCEW(kPayloadResId), RT_RCDATA);
     if (!res) {
-        outError = L"В установщике не найден встроенный файл Tamado.exe.";
+        outError = STr("error.no_payload");
         return false;
     }
     const DWORD payloadSize = SizeofResource(instance, res);
     HGLOBAL loaded = LoadResource(instance, res);
     const void* payloadData = loaded ? LockResource(loaded) : nullptr;
     if (!payloadData || payloadSize == 0) {
-        outError = L"Не удалось прочитать встроенный файл Tamado.exe.";
+        outError = STr("error.read_payload");
         return false;
     }
 
@@ -270,7 +363,7 @@ bool PerformInstall(
     HANDLE file = CreateFileW(tmpExe.c_str(), GENERIC_WRITE, 0, nullptr,
                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
-        outError = L"Нет доступа на запись в выбранную папку.";
+        outError = STr("error.no_write");
         return false;
     }
     DWORD written = 0;
@@ -279,17 +372,18 @@ bool PerformInstall(
     CloseHandle(file);
     if (!wroteOk) {
         DeleteFileW(tmpExe.c_str());
-        outError = L"Ошибка записи Tamado.exe на диск.";
+        outError = STr("error.write_failed");
         return false;
     }
 
     if (!tamado::ReplaceExe(tmpExe, destExe)) {
         DeleteFileW(tmpExe.c_str());
-        outError = L"Tamado.exe занят другим процессом. Закройте программу и повторите.";
+        outError = STr("error.in_use");
         return false;
     }
 
-    if (onStep) onStep(0.84f, L"Настройка ярлыка и автозапуска…");
+    const std::wstring stepShortcuts = STr("step.shortcuts");
+    if (onStep) onStep(0.84f, stepShortcuts.c_str());
     if (createShortcut) {
         CreateStartMenuShortcut(destExe, targetDir);
     }
@@ -318,7 +412,8 @@ bool PerformInstall(
     if (launchAfter) {
         ShellExecuteW(nullptr, L"open", destExe.c_str(), nullptr, targetDir.c_str(), SW_SHOWNORMAL);
     }
-    if (onStep) onStep(1.0f, L"Завершение…");
+    const std::wstring stepFinishing = STr("step.finishing");
+    if (onStep) onStep(1.0f, stepFinishing.c_str());
     return true;
 }
 
@@ -434,8 +529,9 @@ public:
         const int sx = GetSystemMetrics(SM_CXSCREEN);
         const int sy = GetSystemMetrics(SM_CYSCREEN);
 
+        const std::wstring winTitle = STr("window.title");
         hwnd_ = CreateWindowExW(
-            0, kSetupClass, L"Установка Tamado", style,
+            0, kSetupClass, winTitle.c_str(), style,
             (sx - winW) / 2, (sy - winH) / 2, winW, winH,
             nullptr, nullptr, instance_, this);
         if (!hwnd_) return 1;
@@ -501,7 +597,7 @@ private:
             stage_ = Stage::Installing;
             visualProgress_ = 0.64f;
             targetProgress_ = 0.64f;
-            stepText_ = L"Копирование файлов…";
+            stepText_ = STr("step.copying");
             shimmerPhase_ = 0.42f;
             stageEnterMs_ = 0;
             break;
@@ -511,7 +607,7 @@ private:
             break;
         case PreviewStage::Error:
             stage_ = Stage::Error;
-            errorText_ = L"Tamado.exe занят другим процессом. Закройте программу и повторите.";
+            errorText_ = STr("error.in_use");
             break;
         }
     }
@@ -680,7 +776,7 @@ private:
         IDWriteTextFormat* fmt = nullptr;
         if (FAILED(dwriteFactory_->CreateTextFormat(
                 fontFamily_.c_str(), nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL, Pf(sizeDip * optScale), L"ru-RU", &fmt)) || !fmt) {
+                DWRITE_FONT_STRETCH_NORMAL, Pf(sizeDip * optScale), gStrings.localeTag.c_str(), &fmt)) || !fmt) {
             return;
         }
         fmt->SetTextAlignment(align);
@@ -709,7 +805,7 @@ private:
         IDWriteTextFormat* fmt = nullptr;
         if (FAILED(dwriteFactory_->CreateTextFormat(
                 fontFamily_.c_str(), nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL, Pf(sizeDip * optScale), L"ru-RU", &fmt)) || !fmt) {
+                DWRITE_FONT_STRETCH_NORMAL, Pf(sizeDip * optScale), gStrings.localeTag.c_str(), &fmt)) || !fmt) {
             return 0.0f;
         }
         IDWriteTextLayout* lay = nullptr;
@@ -890,16 +986,16 @@ private:
 
     std::wstring PayloadSizeHint() const {
         if (updatingExisting_) {
-            return L"Обновление поверх текущей копии · ваши настройки и данные сохранятся";
+            return STr("hint.updating");
         }
-        std::wstring hint = L"Без прав администратора · займёт около 4 МБ на диске";
+        std::wstring hint = STr("hint.size_default");
         if (HRSRC payRes = FindResourceW(instance_, MAKEINTRESOURCEW(kPayloadResId), RT_RCDATA)) {
             const DWORD sz = SizeofResource(instance_, payRes);
             if (sz > 0) {
                 const int tenths = static_cast<int>((static_cast<double>(sz) / (1024.0 * 1024.0)) * 10.0 + 0.5);
-                hint = L"Без прав администратора · займёт около " +
-                       std::to_wstring(tenths / 10) + L"," + std::to_wstring(tenths % 10) +
-                       L" МБ на диске";
+                const std::wstring sizeStr =
+                    std::to_wstring(tenths / 10) + gStrings.decimalSep + std::to_wstring(tenths % 10);
+                hint = STrFmt("hint.size", L"size", sizeStr);
             }
         }
         return hint;
@@ -928,16 +1024,16 @@ private:
         DrawTextEx(verStr, pillR, 11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, Rgba(29, 78, 216, 1.0f),
                    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 
-        DrawTextEx(L"Нативная мини-панель для панели задач Windows 11",
+        DrawTextEx(STr("header.subtitle"),
                    D2D1::RectF(titleX, Pf(49.0f), w - padX, Pf(70.0f)),
                    12.5f, DWRITE_FONT_WEIGHT_NORMAL, Rgba(92, 102, 120, 1.0f));
 
-        // Card 1: Папка установки
+        // Card 1: Install folder
         const D2D1_RECT_F card1 = D2D1::RectF(padX, Pf(90.0f), w - padX, Pf(194.0f));
         DrawCard(card1);
         const float c1L = card1.left + Pf(16.0f);
         const float c1R = card1.right - Pf(16.0f);
-        DrawTextEx(L"ПАПКА УСТАНОВКИ", D2D1::RectF(c1L, card1.top + Pf(12.0f), c1R, card1.top + Pf(28.0f)),
+        DrawTextEx(STr("card.folder"), D2D1::RectF(c1L, card1.top + Pf(12.0f), c1R, card1.top + Pf(28.0f)),
                    10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, Rgba(100, 116, 139, 1.0f));
 
         const float browseW = Pf(88.0f);
@@ -950,26 +1046,26 @@ private:
                    12.5f, DWRITE_FONT_WEIGHT_NORMAL, Rgba(20, 25, 38, 1.0f),
                    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true);
 
-        DrawButton(D2D1::RectF(c1R - browseW, wellY, c1R, wellY + wellH), HitId::Browse, L"Обзор…", false, true);
+        DrawButton(D2D1::RectF(c1R - browseW, wellY, c1R, wellY + wellH), HitId::Browse, STr("btn.browse"), false, true);
 
         DrawTextEx(PayloadSizeHint(),
                    D2D1::RectF(c1L, wellY + wellH + Pf(8.0f), c1R, card1.bottom - Pf(8.0f)),
                    11.2f, DWRITE_FONT_WEIGHT_NORMAL, Rgba(100, 112, 132, 1.0f));
 
-        // Card 2: Параметры установки
+        // Card 2: Install options
         const D2D1_RECT_F card2 = D2D1::RectF(padX, Pf(206.0f), w - padX, Pf(322.0f));
         DrawCard(card2);
-        DrawTextEx(L"ПАРАМЕТРЫ УСТАНОВКИ", D2D1::RectF(c1L, card2.top + Pf(12.0f), c1R, card2.top + Pf(28.0f)),
+        DrawTextEx(STr("card.options"), D2D1::RectF(c1L, card2.top + Pf(12.0f), c1R, card2.top + Pf(28.0f)),
                    10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, Rgba(100, 116, 139, 1.0f));
 
         const float rowY1 = card2.top + Pf(34.0f);
         const float rowH = Pf(38.0f);
         DrawCheckboxRow(D2D1::RectF(c1L - Pf(8.0f), rowY1, c1R + Pf(8.0f), rowY1 + rowH),
                         HitId::CheckShortcut, createShortcut_,
-                        L"Создать ярлык в меню «Пуск»", L"", !opts_.noShortcuts);
+                        STr("opt.shortcut"), L"", !opts_.noShortcuts);
         DrawCheckboxRow(D2D1::RectF(c1L - Pf(8.0f), rowY1 + rowH, c1R + Pf(8.0f), rowY1 + rowH * 2.0f),
                         HitId::CheckAutostart, enableAutostart_,
-                        L"Запускать Tamado вместе с Windows", L"", !opts_.noShortcuts);
+                        STr("opt.autostart"), L"", !opts_.noShortcuts);
 
         // Footer
         const float btnH = Pf(36.0f);
@@ -980,12 +1076,12 @@ private:
         const D2D1_RECT_F installR = D2D1::RectF(cancelR.left - Pf(10.0f) - installW, btnY,
                                                  cancelR.left - Pf(10.0f), btnY + btnH);
 
-        DrawTextEx(updatingExisting_ ? L"Найдена установленная версия" : L"Готово к установке",
+        DrawTextEx(updatingExisting_ ? STr("footer.found_existing") : STr("footer.ready"),
                    D2D1::RectF(padX, footerTop, installR.left - Pf(12.0f), h),
                    11.8f, DWRITE_FONT_WEIGHT_NORMAL, Rgba(100, 112, 132, 1.0f));
 
-        DrawButton(installR, HitId::PrimaryBtn, updatingExisting_ ? L"Обновить" : L"Установить", true, true);
-        DrawButton(cancelR, HitId::SecondaryBtn, L"Отмена", false, true);
+        DrawButton(installR, HitId::PrimaryBtn, updatingExisting_ ? STr("btn.update") : STr("btn.install"), true, true);
+        DrawButton(cancelR, HitId::SecondaryBtn, STr("btn.cancel"), false, true);
     }
 
     void RenderInstallingStage(float w, float h, float footerTop) {
@@ -1010,7 +1106,7 @@ private:
                                 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         }
 
-        DrawTextEx(updatingExisting_ ? L"Обновление Tamado…" : L"Установка Tamado…",
+        DrawTextEx(updatingExisting_ ? STr("installing.title_update") : STr("installing.title_install"),
                    D2D1::RectF(card.left + Pf(24.0f), card.top + Pf(118.0f),
                                card.right - Pf(24.0f), card.top + Pf(148.0f)),
                    19.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, Rgba(20, 25, 38, 1.0f),
@@ -1021,7 +1117,7 @@ private:
             std::lock_guard<std::mutex> lk(workerMutex_);
             stepCopy = stepText_;
         }
-        DrawTextEx(stepCopy.empty() ? L"Подготовка файлов…" : stepCopy,
+        DrawTextEx(stepCopy.empty() ? STr("step.preparing") : stepCopy,
                    D2D1::RectF(card.left + Pf(24.0f), card.top + Pf(150.0f),
                                card.right - Pf(24.0f), card.top + Pf(172.0f)),
                    12.8f, DWRITE_FONT_WEIGHT_NORMAL, Rgba(92, 102, 120, 1.0f),
@@ -1098,7 +1194,7 @@ private:
                    DWRITE_TEXT_ALIGNMENT_CENTER);
 
         // Footer
-        DrawTextEx(L"Пожалуйста, подождите — это займёт секунду",
+        DrawTextEx(STr("installing.footer"),
                    D2D1::RectF(padX, footerTop, w - padX, h),
                    11.8f, DWRITE_FONT_WEIGHT_NORMAL, Rgba(100, 112, 132, 1.0f),
                    DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -1115,14 +1211,15 @@ private:
             : static_cast<float>(nowMs >= doneAnimMs_ ? (nowMs - doneAnimMs_) : 0) / 1000.0f;
         DrawAnimatedCheckmark(cx, card.top + Pf(82.0f), elapsedSec);
 
-        DrawTextEx(updatingExisting_ ? L"Tamado обновлён" : L"Tamado установлен",
+        DrawTextEx(updatingExisting_ ? STr("done.title_update") : STr("done.title_install"),
                    D2D1::RectF(card.left + Pf(24.0f), card.top + Pf(132.0f),
                                card.right - Pf(24.0f), card.top + Pf(164.0f)),
                    20.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, Rgba(20, 25, 38, 1.0f),
                    DWRITE_TEXT_ALIGNMENT_CENTER);
 
-        const std::wstring sub = std::wstring(L"Версия ") + tamado::kAppVersion +
-            (createShortcut_ ? L" · ярлык добавлен в меню «Пуск»" : L" · готово к запуску");
+        const std::wstring sub = STrFmt(
+            createShortcut_ ? "done.sub_shortcut" : "done.sub_ready",
+            L"version", tamado::kAppVersion);
         DrawTextEx(sub,
                    D2D1::RectF(card.left + Pf(24.0f), card.top + Pf(168.0f),
                                card.right - Pf(24.0f), card.top + Pf(190.0f)),
@@ -1138,7 +1235,7 @@ private:
                    11.6f, DWRITE_FONT_WEIGHT_NORMAL, Rgba(71, 85, 105, 1.0f),
                    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true);
 
-        // Footer: prominent "Запустить Tamado" + "Закрыть"
+        // Footer: prominent Launch + Close
         const float btnH = Pf(36.0f);
         const float btnY = footerTop + (h - footerTop - btnH) * 0.5f;
         const float closeW = Pf(96.0f);
@@ -1147,12 +1244,12 @@ private:
         const D2D1_RECT_F launchR = D2D1::RectF(closeR.left - Pf(10.0f) - launchW, btnY,
                                                 closeR.left - Pf(10.0f), btnY + btnH);
 
-        DrawTextEx(L"Установка завершена успешно",
+        DrawTextEx(STr("done.footer"),
                    D2D1::RectF(padX, footerTop, launchR.left - Pf(12.0f), h),
                    11.8f, DWRITE_FONT_WEIGHT_MEDIUM, Rgba(21, 128, 61, 1.0f));
 
-        DrawButton(launchR, HitId::PrimaryBtn, L"Запустить Tamado", true, true);
-        DrawButton(closeR, HitId::SecondaryBtn, L"Закрыть", false, true);
+        DrawButton(launchR, HitId::PrimaryBtn, STr("btn.launch"), true, true);
+        DrawButton(closeR, HitId::SecondaryBtn, STr("btn.close"), false, true);
     }
 
     void RenderErrorStage(float w, float h, float footerTop) {
@@ -1189,13 +1286,13 @@ private:
             }
         }
 
-        DrawTextEx(L"Не удалось установить Tamado",
+        DrawTextEx(STr("error.title"),
                    D2D1::RectF(card.left + Pf(24.0f), card.top + Pf(130.0f),
                                card.right - Pf(24.0f), card.top + Pf(162.0f)),
                    19.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, Rgba(20, 25, 38, 1.0f),
                    DWRITE_TEXT_ALIGNMENT_CENTER);
 
-        DrawTextEx(errorText_.empty() ? L"Произошла ошибка при записи файлов." : errorText_,
+        DrawTextEx(errorText_.empty() ? STr("error.fallback") : errorText_,
                    D2D1::RectF(card.left + Pf(32.0f), card.top + Pf(168.0f),
                                card.right - Pf(32.0f), card.bottom - Pf(20.0f)),
                    13.0f, DWRITE_FONT_WEIGHT_NORMAL, Rgba(153, 27, 27, 1.0f),
@@ -1208,8 +1305,8 @@ private:
         const D2D1_RECT_F closeR = D2D1::RectF(w - padX - closeW, btnY, w - padX, btnY + btnH);
         const D2D1_RECT_F retryR = D2D1::RectF(closeR.left - Pf(10.0f) - retryW, btnY,
                                                closeR.left - Pf(10.0f), btnY + btnH);
-        DrawButton(retryR, HitId::PrimaryBtn, L"Повторить", true, true);
-        DrawButton(closeR, HitId::SecondaryBtn, L"Закрыть", false, true);
+        DrawButton(retryR, HitId::PrimaryBtn, STr("btn.retry"), true, true);
+        DrawButton(closeR, HitId::SecondaryBtn, STr("btn.close"), false, true);
     }
 
     void RenderFrame(HDC paintDc) {
@@ -1333,7 +1430,7 @@ private:
         errorText_.clear();
         {
             std::lock_guard<std::mutex> lk(workerMutex_);
-            stepText_ = L"Закрытие запущенной копии…";
+            stepText_ = STr("step.closing");
         }
         stageEnterMs_ = GetTickCount64();
         lastTickMs_ = stageEnterMs_;
@@ -1370,7 +1467,7 @@ private:
                 workerFinished_ = true;
                 if (ok) {
                     targetProgress_ = 1.0f;
-                    stepText_ = L"Завершение…";
+                    stepText_ = STr("step.finishing");
                 }
             }
             CoUninitialize();
@@ -1680,6 +1777,8 @@ SetupOptions ParseSetupArgs() {
         } else if (a == L"--install-dir" && i + 1 < argc) {
             opts.installDir = argv[++i];
             opts.explicitDir = !opts.installDir.empty();
+        } else if (a == L"--lang" && i + 1 < argc) {
+            opts.lang = argv[++i];
         } else if (a == L"--screenshot" && i + 1 < argc) {
             opts.screenshotPath = argv[++i];
         } else if (a == L"--screenshot-stage" && i + 1 < argc) {
@@ -1701,6 +1800,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
     SetupOptions opts = ParseSetupArgs();
+    gStrings.Init(hInstance, opts.lang);
     int rc = 0;
     if (opts.silent) {
         std::wstring err;
@@ -1719,7 +1819,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         rc = ok ? 0 : 1;
         const std::wstring log = opts.noShortcuts ? std::wstring{} : tamado::UpdateLogPath(DefaultInstallDir());
         if (ok) {
-            tamado::AppendUpdateLog(log, false, std::wstring(L"установлена версия ") + tamado::kAppVersion);
+            tamado::AppendUpdateLog(log, false, STrFmt("log.installed_version", L"version", tamado::kAppVersion));
         } else {
             tamado::AppendUpdateLog(log, true, err);
             const std::wstring previous = opts.installDir + L"\\Tamado.exe";

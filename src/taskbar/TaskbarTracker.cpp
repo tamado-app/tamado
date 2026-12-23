@@ -385,44 +385,38 @@ void TaskbarTracker::HandleWinEvent(DWORD event, HWND hwnd) {
 
 namespace {
 
-bool IsIgnoredFullscreenWindow(HWND w, HWND taskbarHwnd, DWORD ownPid) {
-    if (!w || w == taskbarHwnd) return true;
-    DWORD pid = 0;
-    GetWindowThreadProcessId(w, &pid);
-    if (pid == ownPid) return true;
+bool VisibleWindowRect(HWND w, RECT& out) {
+    if (!w) return false;
+    if (SUCCEEDED(DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &out, sizeof(out))) &&
+        !IsRectEmpty(&out)) {
+        return true;
+    }
+    return GetWindowRect(w, &out) != FALSE && !IsRectEmpty(&out);
+}
 
-    wchar_t cls[64]{};
-    GetClassNameW(w, cls, 64);
-    if (wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0 ||
-        wcscmp(cls, L"Shell_TrayWnd") == 0 || wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
-        wcscmp(cls, L"Xaml_WindowedPopupClass") == 0 ||
-        wcscmp(cls, L"TopLevelWindowForOverflowXamlIsland") == 0 ||
-        wcscmp(cls, L"XamlExplorerHostIslandWindow") == 0 ||
-        wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0) {
-        return true;
-    }
-    if ((GetWindowLongPtrW(w, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0) {
-        return true;
-    }
-    BOOL cloaked = FALSE;
-    if (SUCCEEDED(DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) {
-        return true;
-    }
-    if (!IsWindowVisible(w) || IsIconic(w)) {
-        return true;
+bool RectsIntersect(const RECT& a, const RECT& b) {
+    return a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom;
+}
+
+bool IsDesktopShellWindow(HWND w, const wchar_t* cls) {
+    if (wcscmp(cls, L"Progman") == 0) return true;
+    if (wcscmp(cls, L"WorkerW") == 0) {
+        return FindWindowExW(w, nullptr, L"SHELLDLL_DefView", nullptr) != nullptr;
     }
     return false;
 }
 
-bool CoversMonitorFullscreen(HWND w, HMONITOR tbMon, const RECT& monitorRect) {
-    RECT wr{};
-    if (!GetWindowRect(w, &wr)) return false;
-    HMONITOR wMon = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
-    if (tbMon && wMon != tbMon) return false;
-    return wr.left <= monitorRect.left &&
-           wr.top <= monitorRect.top &&
-           wr.right >= monitorRect.right &&
-           wr.bottom >= monitorRect.bottom;
+bool IsIgnoredFullscreenClass(const wchar_t* cls) {
+    return wcscmp(cls, L"Shell_TrayWnd") == 0 ||
+           wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
+           wcscmp(cls, L"Xaml_WindowedPopupClass") == 0 ||
+           wcscmp(cls, L"TopLevelWindowForOverflowXamlIsland") == 0 ||
+           wcscmp(cls, L"XamlExplorerHostIslandWindow") == 0 ||
+           wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0 ||
+           wcscmp(cls, L"EdgeUiInputTopWndClass") == 0 ||
+           wcscmp(cls, L"Shell_InputSwitchTopLevelWindow") == 0 ||
+           wcscmp(cls, L"NarratorHelperWindow") == 0 ||
+           wcscmp(cls, L"WorkerW") == 0;
 }
 
 } // namespace
@@ -448,23 +442,53 @@ bool TaskbarTracker::IsFullscreenActive(HWND taskbarHwnd, const RECT& monitorRec
         }
     }
 
-    if (fg && !IsIgnoredFullscreenWindow(fg, taskbarHwnd, ownPid) &&
-        CoversMonitorFullscreen(fg, tbMon, monitorRect)) {
-        return true;
-    }
+    const RectI monRectI{monitorRect.left, monitorRect.top, monitorRect.right, monitorRect.bottom};
+    int inspected = 0;
+    for (HWND w = GetTopWindow(nullptr); w && inspected < 256; w = GetWindow(w, GW_HWNDNEXT), ++inspected) {
+        if (w == taskbarHwnd) continue;
+        if (!IsWindowVisible(w) || IsIconic(w)) continue;
 
-    // Check top-level windows sitting above this taskbar in Z-order (handles fullscreen video
-    // on a secondary monitor while focus is on another monitor).
-    if (taskbarHwnd) {
-        int checked = 0;
-        for (HWND above = GetWindow(taskbarHwnd, GW_HWNDPREV);
-             above && checked < 24;
-             above = GetWindow(above, GW_HWNDPREV), ++checked) {
-            if (!IsIgnoredFullscreenWindow(above, taskbarHwnd, ownPid) &&
-                CoversMonitorFullscreen(above, tbMon, monitorRect)) {
-                return true;
-            }
+        DWORD pid = 0;
+        GetWindowThreadProcessId(w, &pid);
+        if (pid == ownPid) continue;
+
+        BOOL cloaked = FALSE;
+        if (SUCCEEDED(DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) {
+            continue;
         }
+
+        wchar_t cls[64]{};
+        GetClassNameW(w, cls, 64);
+
+        RECT wr{};
+        if (!VisibleWindowRect(w, wr)) continue;
+
+        if (IsDesktopShellWindow(w, cls)) {
+            if (RectsIntersect(wr, monitorRect)) {
+                return false;
+            }
+            continue;
+        }
+
+        if (tbMon && MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) != tbMon) {
+            continue;
+        }
+
+        const LONG_PTR exStyle = GetWindowLongPtrW(w, GWL_EXSTYLE);
+        const bool isToolWindow = (exStyle & WS_EX_TOOLWINDOW) != 0;
+        const bool isClickThrough =
+            (exStyle & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) == (WS_EX_LAYERED | WS_EX_TRANSPARENT);
+        const bool isTiny = (wr.right - wr.left) <= 4 || (wr.bottom - wr.top) <= 4;
+
+        FullscreenZOrderWindow candidate;
+        candidate.visibleRect = RectI{wr.left, wr.top, wr.right, wr.bottom};
+        candidate.isDesktop = false;
+        candidate.isTopmost = (exStyle & WS_EX_TOPMOST) != 0;
+        candidate.ignored = IsIgnoredFullscreenClass(cls) || isToolWindow || isClickThrough || isTiny;
+
+        const FullscreenStepResult step = ClassifyFullscreenZOrderStep(candidate, monRectI);
+        if (step == FullscreenStepResult::Fullscreen) return true;
+        if (step == FullscreenStepResult::NotFullscreen) return false;
     }
 
     return false;

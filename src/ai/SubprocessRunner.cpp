@@ -10,6 +10,7 @@
 #include "ai/AiQuotaLogic.h"
 #include "ai/MiniJson.h"
 #include "app/AppInfo.h"
+#include "app/I18n.h"
 
 namespace tamado {
 
@@ -513,14 +514,14 @@ bool RunCodexAppServerRpc(
     outRateLimitsLine.clear();
     outError.clear();
     if (IsBlockedAiExecutable(codexExePath)) {
-        outError = L"Исполняемый файл заблокирован";
+        outError = Tr("ai.rpc.blocked_exe");
         return false;
     }
 
     const std::wstring cmd = L"\"" + codexExePath + L"\" app-server --listen stdio://";
     SpawnedProcess proc;
     if (!SpawnInvisibleProcess(cmd, proc)) {
-        outError = L"Не удалось запустить codex app-server";
+        outError = Tr("ai.rpc.start_failed");
         return false;
     }
 
@@ -531,7 +532,7 @@ bool RunCodexAppServerRpc(
         std::string("{\"method\":\"initialize\",\"id\":1,\"params\":{\"clientInfo\":{\"name\":\"tamado\",\"version\":\"") + kAppVersionUtf8 + "\"}}}" +
         lineEnd;
     if (!WriteAllToPipe(proc.hIn.h, initReq)) {
-        outError = L"Ошибка записи initialize";
+        outError = Tr("ai.rpc.write_init");
         proc.SafeTerminateAndClose();
         return false;
     }
@@ -563,7 +564,7 @@ bool RunCodexAppServerRpc(
             const std::string notif = std::string("{\"method\":\"initialized\"}") + lineEnd;
             const std::string readReq = std::string("{\"method\":\"account/rateLimits/read\",\"id\":2}") + lineEnd;
             if (!WriteAllToPipe(proc.hIn.h, notif) || !WriteAllToPipe(proc.hIn.h, readReq)) {
-                outError = L"Ошибка записи account/rateLimits/read";
+                outError = Tr("ai.rpc.write_read");
                 return true;
             }
             sentRead = true;
@@ -612,19 +613,19 @@ bool RunCodexAppServerRpc(
                 return !outRateLimitsLine.empty();
             }
             proc.SafeTerminateAndClose();
-            outError = L"codex app-server завершился раньше ответа";
+            outError = Tr("ai.rpc.exited_early");
             return false;
         }
 
         if (std::chrono::steady_clock::now() >= deadline) {
             proc.SafeTerminateAndClose();
-            outError = L"Тайм-аут codex app-server";
+            outError = Tr("ai.rpc.timeout");
             return false;
         }
     }
 
     proc.SafeTerminateAndClose();
-    outError = L"Прервано";
+    outError = Tr("ai.rpc.aborted");
     return false;
 }
 

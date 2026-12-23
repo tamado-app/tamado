@@ -1,4 +1,6 @@
 #include "ui/SoftD2DCanvas.h"
+
+#include "app/I18n.h"
 #include "ui/DesignTokens.h"
 
 #include <algorithm>
@@ -1389,6 +1391,7 @@ void SoftD2DCanvas::DrawTextBlock(
 
     const wchar_t* face = fontFace ? fontFace : CurrentFontFace();
     const float effectiveFontPx = fontFace ? fontPx : (fontPx * UiFontOpticalScale(fontFamily_));
+    const std::wstring localeTag = ActiveLocaleTag();
     IDWriteTextFormat* fmt = nullptr;
     HRESULT hr = dwriteFactory_->CreateTextFormat(
         face,
@@ -1397,7 +1400,7 @@ void SoftD2DCanvas::DrawTextBlock(
         DWRITE_FONT_STYLE_NORMAL,
         DWRITE_FONT_STRETCH_NORMAL,
         effectiveFontPx,
-        L"ru-ru",
+        localeTag.c_str(),
         &fmt);
     if (FAILED(hr) || !fmt) return;
 
@@ -1639,10 +1642,11 @@ void SoftD2DCanvas::DrawCrossfadeText(
 float SoftD2DCanvas::MeasureText(const wchar_t* text, float fontPx, DWRITE_FONT_WEIGHT weight, bool tabularNums) const {
     const wchar_t* face = CurrentFontFace();
     const float effectiveFontPx = fontPx * UiFontOpticalScale(fontFamily_);
+    const std::wstring localeTag = ActiveLocaleTag();
     IDWriteTextFormat* format = nullptr;
     if (!dwriteFactory_ || FAILED(dwriteFactory_->CreateTextFormat(
             face, IsEmbeddedUiFont(face) ? fonts_.Get() : nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL, effectiveFontPx, L"ru-ru", &format))) return 0.0f;
+            DWRITE_FONT_STRETCH_NORMAL, effectiveFontPx, localeTag.c_str(), &format))) return 0.0f;
     IDWriteTextLayout* layout = nullptr;
     DWRITE_TEXT_METRICS metrics{};
     const UINT32 len = static_cast<UINT32>(wcslen(text));
@@ -1672,10 +1676,11 @@ float SoftD2DCanvas::MeasureWrappedTextHeight(
     const wchar_t* face = CurrentFontFace();
     const float effectiveFontPx = fontPx * UiFontOpticalScale(fontFamily_);
     if (!dwriteFactory_) return effectiveFontPx * 1.4f;
+    const std::wstring localeTag = ActiveLocaleTag();
     IDWriteTextFormat* format = nullptr;
     if (FAILED(dwriteFactory_->CreateTextFormat(
             face, IsEmbeddedUiFont(face) ? fonts_.Get() : nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL, effectiveFontPx, L"ru-ru", &format)) || !format) {
+            DWRITE_FONT_STRETCH_NORMAL, effectiveFontPx, localeTag.c_str(), &format)) || !format) {
         return effectiveFontPx * 1.4f;
     }
     format->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
@@ -1700,10 +1705,11 @@ void SoftD2DCanvas::DrawWrappedText(
     if (!target_ || !dwriteFactory_ || !text || !*text || color.a <= 0.001f) return;
     const wchar_t* face = CurrentFontFace();
     const float effectiveFontPx = fontPx * UiFontOpticalScale(fontFamily_);
+    const std::wstring localeTag = ActiveLocaleTag();
     IDWriteTextFormat* fmt = nullptr;
     if (FAILED(dwriteFactory_->CreateTextFormat(
             face, IsEmbeddedUiFont(face) ? fonts_.Get() : nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL, effectiveFontPx, L"ru-ru", &fmt)) || !fmt) {
+            DWRITE_FONT_STRETCH_NORMAL, effectiveFontPx, localeTag.c_str(), &fmt)) || !fmt) {
         return;
     }
     fmt->SetTextAlignment(hAlign);

@@ -17,14 +17,18 @@ namespace tamado::icons {
 // Returns the IconSpec entry for a valid IconId.
 const IconSpec& GetIconSpec(IconId id);
 
+// Returns the localized human-readable label for an IconId.
+std::wstring GetIconLabel(IconId id);
+
 // Finds an IconId by its stable string key (e.g. "app_terminal"). Returns fallback if not found.
 IconId IconIdFromKey(const std::string& key, IconId fallback = IconId::PowerMax);
 
 // Curated 18 user-selectable icons for custom apps & quick action slots.
 std::span<const IconId> UserSelectableIcons();
 
-// Helper mappers for device categories and system metrics.
+// Helper mappers for device categories, battery links, and system metrics.
 IconId IconForDeviceCategory(DeviceCategory category);
+IconId IconForBatterySource(BatterySource source);
 IconId IconForSystemMetric(const wchar_t* metricId);
 
 // Parses an SVG path 'd' string into a Direct2D path geometry.

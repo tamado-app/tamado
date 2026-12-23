@@ -6,6 +6,8 @@
 #include "app/AppController.h"
 #include "app/AppInfo.h"
 #include "app/ConfigStore.h"
+#include "app/CrashHandler.h"
+#include "app/I18n.h"
 #include "app/SystemPaths.h"
 
 namespace {
@@ -33,14 +35,24 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     const tamado::AppOptions cliCheck = tamado::ParseCommandLine(tamado::UserConfig{});
     if (cliCheck.uninstall) {
+        const tamado::UserConfig savedCfg = tamado::LoadUserConfig();
+        tamado::InitI18n(savedCfg.language, tamado::GetAppDataDir(), hInstance);
         const int rc = tamado::RunUninstall();
         CoUninitialize();
         return rc;
     }
 
     const bool isFirstRun = !tamado::ConfigFileExists();
+    // Pre-initialize i18n with Windows UI language so any config-recovery notice is localized,
+    // then immediately switch to the user's saved language preference.
+    tamado::InitI18n("auto", tamado::GetAppDataDir(), hInstance);
     const tamado::UserConfig userCfg = tamado::LoadUserConfig();
+    tamado::SetLanguage(userCfg.language);
     const tamado::AppOptions opts = tamado::ParseCommandLine(userCfg);
+    tamado::InstallCrashHandler(
+        tamado::GetAppDataDir(),
+        tamado::IsPortableMode(),
+        tamado::BuildCrashModuleFlags(opts));
     int exitCode = 0;
 
     if (opts.probeTaskbar) {

@@ -13,6 +13,7 @@
 #include "ai/MiniJson.h"
 #include "app/AppInfo.h"
 #include "app/ConfigStore.h"
+#include "app/I18n.h"
 #include "app/InstallLogic.h"
 #include "app/SystemPaths.h"
 
@@ -84,14 +85,14 @@ UpdateState CheckForUpdatesOnline(bool portableMode, const std::atomic<bool>& st
 
     if (resp.statusCode == 404) {
         st.status = UpdateStatus::UpToDate;
-        st.message = std::wstring(L"Релизы ещё не опубликованы (установлена v") + kAppVersion + L")";
+        st.message = TrFmt("update.no_releases", {{"version", kAppVersion}});
         return st;
     }
 
     if (!resp.ok) {
         st.status = UpdateStatus::Error;
         st.message = resp.errorMessage.empty()
-            ? (L"Не удалось проверить обновления (HTTP " + std::to_wstring(resp.statusCode) + L")")
+            ? TrFmt("update.check_failed_http", {{"code", std::to_wstring(resp.statusCode)}})
             : resp.errorMessage;
         return st;
     }
@@ -99,17 +100,17 @@ UpdateState CheckForUpdatesOnline(bool portableMode, const std::atomic<bool>& st
     ReleaseInfo info;
     if (!ParseGitHubReleaseJson(resp.body, portableMode, info)) {
         st.status = UpdateStatus::Error;
-        st.message = L"Не удалось разобрать ответ GitHub Releases";
+        st.message = Tr("update.parse_failed");
         return st;
     }
 
     st.release = info;
     if (IsVersionNewer(info.version, kAppVersionUtf8)) {
         st.status = UpdateStatus::Available;
-        st.message = L"Доступна новая версия v" + Utf8ToWide(info.version);
+        st.message = TrFmt("update.available_msg", {{"version", Utf8ToWide(info.version)}});
     } else {
         st.status = UpdateStatus::UpToDate;
-        st.message = std::wstring(L"У вас актуальная версия (v") + kAppVersion + L")";
+        st.message = TrFmt("update.up_to_date", {{"version", kAppVersion}});
     }
     return st;
 }
@@ -122,7 +123,7 @@ bool DownloadFileWithProgress(
     std::wstring& outError) {
     outError.clear();
     if (!IsTrustedUpdateUrl(url)) {
-        outError = L"Недопустимый адрес загрузки обновления";
+        outError = Tr("update.invalid_url");
         return false;
     }
 
@@ -136,7 +137,7 @@ bool DownloadFileWithProgress(
     uc.dwUrlPathLength = static_cast<DWORD>(std::size(pathBuf));
 
     if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &uc)) {
-        outError = L"Некорректный URL загрузки";
+        outError = Tr("update.malformed_url");
         return false;
     }
 
@@ -147,14 +148,14 @@ bool DownloadFileWithProgress(
         WINHTTP_NO_PROXY_BYPASS,
         0)};
     if (!session.h) {
-        outError = L"Ошибка инициализации WinHTTP";
+        outError = Tr("update.winhttp_init");
         return false;
     }
     WinHttpSetTimeouts(session.h, 15000, 15000, 30000, 60000);
 
     ScopedWinHttp conn{WinHttpConnect(session.h, hostBuf, uc.nPort, 0)};
     if (!conn.h) {
-        outError = L"Не удалось подключиться к серверу загрузки";
+        outError = Tr("update.connect_failed");
         return false;
     }
 
@@ -164,7 +165,7 @@ bool DownloadFileWithProgress(
         stop);
     const HINTERNET req = static_cast<HINTERNET>(request.Get());
     if (!req) {
-        outError = L"Ошибка создания запроса загрузки";
+        outError = Tr("update.request_failed");
         return false;
     }
 
@@ -173,7 +174,7 @@ bool DownloadFileWithProgress(
 
     if (!WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(req, nullptr)) {
-        outError = L"Ошибка при скачивании файла обновления";
+        outError = Tr("update.download_error");
         return false;
     }
 
@@ -182,7 +183,7 @@ bool DownloadFileWithProgress(
     WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                         WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
     if (statusCode < 200 || statusCode >= 300) {
-        outError = L"Сервер вернул код " + std::to_wstring(statusCode);
+        outError = TrFmt("update.http_status", {{"code", std::to_wstring(statusCode)}});
         return false;
     }
 
@@ -191,7 +192,7 @@ bool DownloadFileWithProgress(
     DWORD finalUrlSize = sizeof(finalUrlBuf);
     if (WinHttpQueryOption(req, WINHTTP_OPTION_URL, finalUrlBuf, &finalUrlSize)) {
         if (!IsTrustedUpdateUrl(finalUrlBuf)) {
-            outError = L"Перенаправление на недоверенный адрес заблокировано";
+            outError = Tr("update.untrusted_redirect");
             return false;
         }
     }
@@ -203,7 +204,7 @@ bool DownloadFileWithProgress(
                             WINHTTP_HEADER_NAME_BY_INDEX, lenBuf, &lenSize, WINHTTP_NO_HEADER_INDEX)) {
         totalLength = _wcstoui64(lenBuf, nullptr, 10);
         if (totalLength > kMaxDownloadBytes) {
-            outError = L"Файл обновления превышает допустимый размер";
+            outError = Tr("update.too_large");
             return false;
         }
     }
@@ -212,7 +213,7 @@ bool DownloadFileWithProgress(
     HANDLE file = CreateFileW(tempPath.c_str(), GENERIC_WRITE, 0, nullptr,
                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
-        outError = L"Не удалось создать временный файл обновления";
+        outError = Tr("update.temp_create_failed");
         return false;
     }
 
@@ -224,7 +225,7 @@ bool DownloadFileWithProgress(
         DWORD avail = 0;
         if (!WinHttpQueryDataAvailable(req, &avail)) {
             ok = false;
-            outError = L"Обрыв соединения при скачивании";
+            outError = Tr("update.connection_lost");
             break;
         }
         if (avail == 0) break;
@@ -233,20 +234,20 @@ bool DownloadFileWithProgress(
         DWORD got = 0;
         if (!WinHttpReadData(req, buf.data(), toRead, &got)) {
             ok = false;
-            outError = L"Ошибка чтения данных обновления";
+            outError = Tr("update.read_error");
             break;
         }
         if (got == 0) break;
         if (downloaded + got > kMaxDownloadBytes) {
             ok = false;
-            outError = L"Превышен лимит размера обновления";
+            outError = Tr("update.size_limit");
             break;
         }
 
         DWORD written = 0;
         if (!WriteFile(file, buf.data(), got, &written, nullptr) || written != got) {
             ok = false;
-            outError = L"Ошибка записи файла на диск";
+            outError = Tr("update.write_error");
             break;
         }
         downloaded += got;
@@ -262,17 +263,17 @@ bool DownloadFileWithProgress(
     CloseHandle(file);
     if (stop.load()) {
         DeleteFileW(tempPath.c_str());
-        outError = L"Загрузка отменена";
+        outError = Tr("update.cancelled");
         return false;
     }
     if (!ok || downloaded == 0) {
         DeleteFileW(tempPath.c_str());
-        if (outError.empty()) outError = L"Пустой файл обновления";
+        if (outError.empty()) outError = Tr("update.empty_file");
         return false;
     }
     if (!MoveFileExW(tempPath.c_str(), destPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         DeleteFileW(tempPath.c_str());
-        outError = L"Не удалось сохранить файл обновления";
+        outError = Tr("update.save_failed");
         return false;
     }
     if (onProgress) onProgress(100);
@@ -289,36 +290,36 @@ bool DownloadVerifyAndApplyUpdate(
     std::wstring& outError) {
     outError.clear();
     if (info.assetDownloadUrl.empty() || info.assetName.empty()) {
-        outError = L"В релизе не найден подходящий файл для вашей версии";
+        outError = Tr("update.no_asset");
         return false;
     }
     if (info.checksumsUrl.empty() || !IsTrustedUpdateUrl(info.checksumsUrl)) {
-        outError = L"В релизе отсутствует файл контрольных сумм SHA256SUMS.txt";
+        outError = Tr("update.no_checksums");
         return false;
     }
 
-    if (onProgress) onProgress(5, L"Загрузка контрольных сумм SHA-256…");
+    if (onProgress) onProgress(5, Tr("update.loading_checksums"));
     const HttpResponse sumsResp = HttpGetJson(info.checksumsUrl, {}, stop, 15000);
     if (!sumsResp.ok || sumsResp.body.empty()) {
-        outError = L"Не удалось загрузить SHA256SUMS.txt";
+        outError = Tr("update.checksums_failed");
         return false;
     }
 
     std::string expectedSha;
     if (!FindSha256InSumsFile(sumsResp.body, WideToUtf8(info.assetName), expectedSha)) {
-        outError = L"Файл обновления не найден в SHA256SUMS.txt";
+        outError = Tr("update.asset_not_in_sums");
         return false;
     }
 
     const std::wstring tempDir = GetUpdateTempDir();
     const std::wstring safeName = SanitizeFileName(info.assetName);
     if (tempDir.empty() || safeName.empty()) {
-        outError = L"Не удалось подготовить временную папку";
+        outError = Tr("update.temp_dir_failed");
         return false;
     }
     const std::wstring destFile = tempDir + L"\\" + safeName;
 
-    if (onProgress) onProgress(10, L"Скачивание обновления…");
+    if (onProgress) onProgress(10, Tr("update.downloading"));
     if (!DownloadFileWithProgress(
             info.assetDownloadUrl,
             destFile,
@@ -326,22 +327,22 @@ bool DownloadVerifyAndApplyUpdate(
             [&](int pct) {
                 if (onProgress) {
                     const int mapped = 10 + (pct * 75) / 100;
-                    onProgress(mapped, L"Скачивание обновления (" + std::to_wstring(pct) + L"%)…");
+                    onProgress(mapped, TrFmt("update.downloading_pct", {{"percent", std::to_wstring(pct)}}));
                 }
             },
             outError)) {
         return false;
     }
 
-    if (onProgress) onProgress(90, L"Проверка контрольной суммы SHA-256…");
+    if (onProgress) onProgress(90, Tr("update.verifying_sha"));
     std::string actualSha;
     if (!ComputeFileSha256Hex(destFile, actualSha) || actualSha != expectedSha) {
         DeleteFileW(destFile.c_str());
-        outError = L"Ошибка проверки SHA-256: обновление отменено";
+        outError = Tr("update.sha_mismatch");
         return false;
     }
 
-    if (onProgress) onProgress(96, L"Подготовка перезапуска…");
+    if (onProgress) onProgress(96, Tr("update.preparing_restart"));
 
     if (info.assetIsInstaller && !portableMode) {
         // v1.1+: the updated copy names its own folder, so the installer never creates a second one.
@@ -352,7 +353,7 @@ bool DownloadVerifyAndApplyUpdate(
         PROCESS_INFORMATION pi{};
         if (!CreateProcessW(destFile.c_str(), cmdLine.data(), nullptr, nullptr, FALSE,
                             0, nullptr, tempDir.c_str(), &si, &pi)) {
-            outError = L"Не удалось запустить установщик обновления";
+            outError = Tr("update.installer_launch_failed");
             return false;
         }
         CloseHandle(pi.hThread);
@@ -377,7 +378,7 @@ bool DownloadVerifyAndApplyUpdate(
         const std::string utf8Script = "\xEF\xBB\xBF" + WideToUtf8(ps);
         std::ofstream ofs(scriptPath, std::ios::binary | std::ios::trunc);
         if (!ofs) {
-            outError = L"Не удалось создать сценарий обновления";
+            outError = Tr("update.script_create_failed");
             return false;
         }
         ofs.write(utf8Script.data(), static_cast<std::streamsize>(utf8Script.size()));
@@ -394,7 +395,7 @@ bool DownloadVerifyAndApplyUpdate(
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(psExe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE,
                         CREATE_NO_WINDOW, nullptr, tempDir.c_str(), &si, &pi)) {
-        outError = L"Не удалось запустить обновление портативной версии";
+        outError = Tr("update.portable_launch_failed");
         return false;
     }
     CloseHandle(pi.hThread);
@@ -402,7 +403,7 @@ bool DownloadVerifyAndApplyUpdate(
     if (!started) TerminateProcess(pi.hProcess, 1);  // a late start must not touch a running Tamado
     CloseHandle(pi.hProcess);
     if (!started) {
-        outError = L"Windows не разрешила запустить обновление портативной версии";
+        outError = Tr("update.portable_blocked");
         return false;
     }
     return true;

@@ -114,7 +114,9 @@ void TestConfigRoundTrip() {
     cfg.notifications.muteInFullscreen = false;
     cfg.notifications.updates = false;
     cfg.notifications.lowBattery = false;
+    cfg.notifications.fullBattery = false;
     cfg.notifications.aiQuotas = false;
+    cfg.notifications.soundMode = NotificationSoundMode::Chime;
     cfg.notifications.dismissedUpdateVersion = "1.2.0";
 
     const std::string json = SerializeConfigJson(cfg);
@@ -128,7 +130,8 @@ void TestConfigRoundTrip() {
     imported.notifications.dismissedUpdateVersion = "1.1.5";
     Expect(ImportConfigJson(backup, imported), "Backup JSON imports cleanly");
     Expect(!imported.notifications.enabled && !imported.notifications.updates &&
-           !imported.notifications.muteInFullscreen,
+           !imported.notifications.muteInFullscreen && !imported.notifications.fullBattery &&
+           imported.notifications.soundMode == NotificationSoundMode::Chime,
            "Backup preserves user notification toggles");
     Expect(imported.notifications.dismissedUpdateVersion == "1.1.5",
            "Import preserves local dismissedUpdateVersion instead of overwriting from backup");

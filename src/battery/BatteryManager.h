@@ -48,6 +48,7 @@ public:
     // Sleep / screen off / Win + L: no refresh cycles and no AirPods scanning until resumed. Resuming
     // re-enumerates HID collections (receivers re-appear after Modern Standby) and reads once after a pause.
     void SetSystemPaused(bool paused);
+    void ForgetDevice(const std::wstring& id);
     BatterySnapshot GetSnapshot() const;
     std::vector<wireless::WirelessJobStatus> GetWirelessStatus() const;
 

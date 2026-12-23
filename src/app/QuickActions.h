@@ -13,6 +13,7 @@ bool LaunchCapsuleAction(const CapsuleActionSlot& slot);
 bool LaunchHandyInstaller();
 
 std::wstring QuickActionDefaultLabel(QuickActionType type);
+bool IsFactoryQuickActionLabel(QuickActionType type, const std::wstring& label);
 std::wstring QuickSlotDisplayLabel(const PopupQuickSlot& slot);
 std::wstring QuickActionSystemTarget(QuickActionType type);
 QuickActionType QuickActionTypeFromLegacyTarget(const std::wstring& target);

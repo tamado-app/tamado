@@ -74,6 +74,32 @@ void TestHelpers() {
            "Shorten Hands-Free suffix");
     Expect(ShortenBatteryDeviceName(L"MX Master 3S LE") == L"MX Master 3S",
            "Shorten LE suffix");
+    Expect(ShortenBatteryDeviceName(L"AirPods(IK) - Find My") == L"AirPods(IK)",
+           "Shorten - Find My suffix");
+    Expect(ShortenBatteryDeviceName(L"AirPods Pro — Find My") == L"AirPods Pro",
+           "Shorten em-dash Find My suffix");
+    Expect(ShortenBatteryDeviceName(L"AirPods - Find My LE") == L"AirPods",
+           "Shorten combined Find My + LE suffix");
+    Expect(FormatBatteryTransport(BatterySource::BluetoothLe) == L"Bluetooth" &&
+               FormatBatteryTransport(BatterySource::AppleBle) == L"Bluetooth" &&
+               FormatBatteryTransport(BatterySource::LogitechHidpp) == L"2.4 ГГц" &&
+               FormatBatteryTransport(BatterySource::Receiver24) == L"2.4 ГГц" &&
+               FormatBatteryTransport(BatterySource::HidStandard) == L"USB",
+           "Human transport labels hide BLE / HID++ jargon");
+    const auto parsedParts = ParseBatteryPartsString(L"Л 80 · П 70 · Кейс 40");
+    Expect(parsedParts.size() == 3 && parsedParts[0].label == L"Л" && parsedParts[0].percent == 80 &&
+               parsedParts[1].label == L"П" && parsedParts[1].percent == 70 &&
+               parsedParts[2].label == L"Кейс" && parsedParts[2].percent == 40,
+           "ParseBatteryPartsString parses composite parts");
+    BatterySnapshot customSnap;
+    BatteryDeviceView d1; d1.id = L"dev1"; d1.name = L"F98Pro V3 Dongle"; d1.shortName = d1.name;
+    BatteryDeviceView d2; d2.id = L"dev2"; d2.containerId = L"{cid2}"; d2.name = L"MX Keys Mini B"; d2.shortName = d2.name;
+    customSnap.devices = {d1, d2};
+    ApplyCustomBatteryNames(customSnap, {{L"dev1", L"  Моя клавиатура  "}, {L"{cid2}", L"MX Keys"}});
+    Expect(customSnap.devices[0].shortName == L"Моя клавиатура" && customSnap.devices[0].isRenamed &&
+               customSnap.devices[0].name == L"F98Pro V3 Dongle" &&
+               customSnap.devices[1].shortName == L"MX Keys" && customSnap.devices[1].isRenamed,
+           "ApplyCustomBatteryNames sets display name while preserving raw hardware name");
 }
 
 void TestRegistryMergeAndFreshness() {
@@ -476,17 +502,17 @@ void TestBatteryForecastCoarseAndPersistence() {
 }
 
 void TestBatteryForecastHardening() {
-    // 1. Clean formatting at >= 48h (~N дн. and ~N дн. звука for active headset).
-    Expect(BatteryForecastModel::FormatForecastMinutes(47 * 60, DeviceCategory::Mouse, false) == L"~47 ч",
-           "Under 48h stays in hours");
-    Expect(BatteryForecastModel::FormatForecastMinutes(48 * 60, DeviceCategory::Mouse, false) == L"~2 дн.",
-           "48h mouse formats cleanly as days (~2 дн.)");
-    Expect(BatteryForecastModel::FormatForecastMinutes(10 * 24 * 60, DeviceCategory::Keyboard, false) == L"~10 дн.",
-           "Long keyboard forecast formats cleanly as days (~10 дн.)");
-    Expect(BatteryForecastModel::FormatForecastMinutes(72 * 60, DeviceCategory::Headset, true) == L"~3 дн. звука",
-           "Long active headset forecast keeps audio context (~3 дн. звука)");
-    Expect(BatteryForecastModel::FormatForecastMinutes(72 * 60, DeviceCategory::Headset, false) == L"~3 дн.",
-           "Long idle headset forecast formats cleanly as days (~3 дн.)");
+    // 1. Clean formatting at >= 48h without leading ~ (N дн. and N дн. звука for active headset).
+    Expect(BatteryForecastModel::FormatForecastMinutes(47 * 60, DeviceCategory::Mouse, false) == L"47 ч",
+           "Under 48h stays in hours without tilde");
+    Expect(BatteryForecastModel::FormatForecastMinutes(48 * 60, DeviceCategory::Mouse, false) == L"2 дн.",
+           "48h mouse formats cleanly as days (2 дн.)");
+    Expect(BatteryForecastModel::FormatForecastMinutes(10 * 24 * 60, DeviceCategory::Keyboard, false) == L"10 дн.",
+           "Long keyboard forecast formats cleanly as days (10 дн.)");
+    Expect(BatteryForecastModel::FormatForecastMinutes(72 * 60, DeviceCategory::Headset, true) == L"3 дн. звука",
+           "Long active headset forecast keeps audio context (3 дн. звука)");
+    Expect(BatteryForecastModel::FormatForecastMinutes(72 * 60, DeviceCategory::Headset, false) == L"3 дн.",
+           "Long idle headset forecast formats cleanly as days (3 дн.)");
 
     const BatteryActivityContext inputOn{false, true};
     int64_t t = 900000;
@@ -688,6 +714,46 @@ void TestBatteryForecastHardening() {
     }
 }
 
+void TestForgetDevice() {
+    BatteryRegistry reg;
+    const int64_t t0 = 1700000000;
+
+    BatteryReading mouse;
+    mouse.id = L"ble:guest-mouse";
+    mouse.containerId = L"{11111111-2222-3333-4444-555555555555}";
+    mouse.name = L"Guest Mouse";
+    mouse.category = DeviceCategory::Mouse;
+    mouse.source = BatterySource::BluetoothLe;
+    mouse.percent = 65;
+    mouse.hasBatteryReport = true;
+    mouse.isConnected = true;
+    mouse.updatedAtUnixSec = t0;
+
+    BatteryReading kb;
+    kb.id = L"ble:my-kb";
+    kb.containerId = L"{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}";
+    kb.name = L"My Keyboard";
+    kb.category = DeviceCategory::Keyboard;
+    kb.source = BatterySource::BluetoothLe;
+    kb.percent = 80;
+    kb.hasBatteryReport = true;
+    kb.isConnected = true;
+    kb.updatedAtUnixSec = t0;
+
+    reg.ReplaceSourceReadings(BatterySource::BluetoothLe, {mouse, kb}, t0);
+    // Guest mouse disconnects — still kept for 6 hours as disconnected in BuildSnapshot.
+    reg.ReplaceSourceReadings(BatterySource::BluetoothLe, {kb}, t0 + 60);
+    auto snapBefore = reg.BuildSnapshot(t0 + 60, 600, 20, false);
+    Expect(snapBefore.devices.size() == 2, "Disconnected guest device remains in snapshot until forgotten");
+
+    // Forget removes the disconnected guest mouse immediately while preserving other devices.
+    Expect(reg.ForgetDevice(L"{11111111-2222-3333-4444-555555555555}"), "ForgetDevice returns true when device existed");
+    Expect(!reg.ForgetDevice(L"{11111111-2222-3333-4444-555555555555}"), "Second ForgetDevice returns false");
+    auto snapAfter = reg.BuildSnapshot(t0 + 60, 600, 20, false);
+    Expect(snapAfter.devices.size() == 1 && snapAfter.devices[0].name == L"My Keyboard",
+           "Forgotten device vanishes immediately while active devices stay");
+}
+
 } // namespace
 
 int main() {
@@ -699,6 +765,7 @@ int main() {
     TestBatteryForecastModel();
     TestBatteryForecastCoarseAndPersistence();
     TestBatteryForecastHardening();
+    TestForgetDevice();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test(s) failed.\n";

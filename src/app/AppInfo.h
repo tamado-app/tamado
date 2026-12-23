@@ -4,8 +4,8 @@ namespace tamado {
 
 inline constexpr wchar_t kAppName[] = L"Tamado";
 inline constexpr wchar_t kAppDescription[] = L"Tamado — Windows 11 Taskbar Capsule";
-inline constexpr wchar_t kAppVersion[] = L"1.1.0";
-inline constexpr char kAppVersionUtf8[] = "1.1.0";
+inline constexpr wchar_t kAppVersion[] = L"1.2.0";
+inline constexpr char kAppVersionUtf8[] = "1.2.0";
 
 inline constexpr wchar_t kGitHubRepo[] = L"tamado-app/tamado";
 inline constexpr char kGitHubRepoUtf8[] = "tamado-app/tamado";

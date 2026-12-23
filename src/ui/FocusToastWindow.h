@@ -35,6 +35,40 @@ ToastContent BuildUpdateToastContent(
     std::function<void()> onLater = {},
     int autoDismissMs = 15000);
 
+// Builds ToastContent for the calm one-shot post-crash notification.
+ToastContent BuildCrashToastContent(
+    std::function<void()> onOpenLog,
+    std::function<void()> onDismiss = {},
+    int autoDismissMs = 15000);
+
+// Builds ToastContent for a wireless device low / critical battery notification.
+ToastContent BuildBatteryLowToastContent(
+    const std::wstring& deviceName,
+    int percent,
+    bool critical,
+    const std::wstring& forecastText,
+    std::function<void()> onOpenPanel,
+    std::function<void()> onDismiss = {},
+    int autoDismissMs = 11000);
+
+// Builds ToastContent for a wireless device reaching 100% charge.
+ToastContent BuildBatteryFullToastContent(
+    const std::wstring& deviceName,
+    std::function<void()> onOpenPanel,
+    std::function<void()> onDismiss = {},
+    int autoDismissMs = 11000);
+
+// Builds ToastContent for AI quota almost exhausted (<= 10%) or restored (>= 80%).
+ToastContent BuildAiQuotaToastContent(
+    bool recovered,
+    const std::wstring& providerName,
+    const std::wstring& windowLabel,
+    int remainingPercent,
+    const std::wstring& resetCountdown,
+    std::function<void()> onOpenPanel,
+    std::function<void()> onDismiss = {},
+    int autoDismissMs = 11000);
+
 // Compatibility facade over ToastWindow for Focus completion notifications.
 class FocusToastWindow {
 public:

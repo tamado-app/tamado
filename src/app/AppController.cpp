@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <ctime>
+#include <cwctype>
 
 #include <bluetoothapis.h>
 #include <dbt.h>
@@ -13,9 +14,12 @@
 
 #include "ai/AiCliSetup.h"
 #include "ai/AiQuotaLogic.h"
+#include "ai/MiniJson.h"
 #include "app/AppCli.h"
 #include "app/AppInfo.h"
 #include "app/ConfigStore.h"
+#include "app/CrashHandler.h"
+#include "app/I18n.h"
 #include "app/InstallLogic.h"
 #include "app/NotificationPolicy.h"
 #include "app/QuickActions.h"
@@ -55,6 +59,8 @@ constexpr UINT_PTR TIMER_AUDIO_LEVELS = 11;    // volume / mute only, without li
 constexpr UINT_PTR TIMER_DISPLAY_SETTLE = 10;  // resolution / monitor / scale change: relayout once stable
 constexpr UINT_PTR TIMER_ZORDER_BOOST = 12;    // re-lift capsule after Windows Quick Settings / flyout close animation
 constexpr UINT_PTR TIMER_AUTOHIDE_FAST = 13;   // fast GetWindowRect-only tracking while auto-hide taskbar is visible/sliding
+constexpr UINT_PTR TIMER_CRASH_TOAST = 14;     // one-shot post-crash notice once the capsule is placed
+constexpr UINT_PTR TIMER_NOTIFICATION_NEXT = 15; // short beat before showing the next queued notification toast
 
 // GUID_CONSOLE_DISPLAY_STATE (winnt.h), defined locally so no INITGUID is needed.
 constexpr GUID kGuidConsoleDisplayState = {0x6fe69556, 0x704a, 0x47a0, {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
@@ -105,6 +111,7 @@ bool AppController::Init(HINSTANCE hInstance, const AppOptions& opts, bool isFir
     if (!dataDir.empty()) {
         batteryModelPath_ = dataDir + L"\\battery_model.json";
         batteryForecast_.LoadFromFile(batteryModelPath_);
+        pendingCrashLogPath_ = TakePendingCrashLog(GetCrashLogsDir(dataDir));
     }
 
     WNDCLASSEXW wc{};
@@ -294,6 +301,31 @@ bool AppController::Init(HINSTANCE hInstance, const AppOptions& opts, bool isFir
         }
         ApplySettings(config);
     };
+    actions.onHideBattery = [this](const std::wstring& id) {
+        if (id.empty()) return;
+        UserConfig config = opts_;
+        if (std::find(config.hiddenBatteryIds.begin(), config.hiddenBatteryIds.end(), id) == config.hiddenBatteryIds.end()) {
+            config.hiddenBatteryIds.push_back(id);
+        }
+        ApplySettings(config);
+    };
+    actions.onForgetBattery = [this](const std::wstring& id) {
+        ForgetBatteryDevice(id);
+    };
+    actions.onRenameBattery = [this](const std::wstring& id, const std::wstring& customName) {
+        if (id.empty()) return;
+        UserConfig config = opts_;
+        std::wstring trimmed = customName;
+        while (!trimmed.empty() && std::iswspace(trimmed.front())) trimmed.erase(trimmed.begin());
+        while (!trimmed.empty() && std::iswspace(trimmed.back())) trimmed.pop_back();
+        if (trimmed.size() > 64) trimmed.resize(64);
+        if (trimmed.empty()) {
+            config.customBatteryNames.erase(id);
+        } else {
+            config.customBatteryNames[id] = std::move(trimmed);
+        }
+        ApplySettings(config);
+    };
     actions.onResetBatteryForecast = [this](const std::wstring& key) {
         batteryForecast_.ResetDevice(key);
         if (!batteryModelPath_.empty()) {
@@ -353,9 +385,9 @@ bool AppController::Init(HINSTANCE hInstance, const AppOptions& opts, bool isFir
 
     tray_.Create(hwnd_, WM_TRAY_CALLBACK);
     if (const std::wstring failed = TakePendingUpdateError(UpdateLogPath(dataDir)); !failed.empty()) {
-        tray_.ShowNotice(L"Обновление Tamado не удалось", failed + L"\nРаботает прежняя версия.");
+        tray_.ShowNotice(Tr("update.failed_title").c_str(), failed + L"\n" + Tr("update.failed_running_prev"));
     }
-    if (const std::wstring notice = TakeConfigNotice(); !notice.empty()) tray_.ShowNotice(L"Настройки Tamado", notice);
+    if (const std::wstring notice = TakeConfigNotice(); !notice.empty()) tray_.ShowNotice(Tr("config.notice_title").c_str(), notice);
     RegisterHidNotifications();
 
     RefreshLaptopPower(true);
@@ -371,7 +403,11 @@ bool AppController::Init(HINSTANCE hInstance, const AppOptions& opts, bool isFir
 
     SetTimer(hwnd_, TIMER_WATCHDOG, 300, nullptr);
     SetTimer(hwnd_, TIMER_DAILY_UPDATE_CHECK, 15000, nullptr);
+    if (!pendingCrashLogPath_.empty()) {
+        SetTimer(hwnd_, TIMER_CRASH_TOAST, 1200, nullptr);
+    }
     RegisterSystemNotifications();
+    hotkeys_.Apply(hwnd_, opts_.hotkeys);
     return true;
 }
 
@@ -420,6 +456,7 @@ void AppController::Shutdown() {
     }
     ArmExitWatchdog();
     HideEverything();
+    hotkeys_.UnregisterAll();
     UnregisterSystemNotifications();
     if (hidNotify_) {
         UnregisterDeviceNotification(hidNotify_);
@@ -446,6 +483,7 @@ void AppController::Shutdown() {
         KillTimer(hwnd_, TIMER_DISPLAY_SETTLE);
         KillTimer(hwnd_, TIMER_ZORDER_BOOST);
         KillTimer(hwnd_, TIMER_AUTOHIDE_FAST);
+        KillTimer(hwnd_, TIMER_CRASH_TOAST);
     }
     autoHideFastTimerActive_ = false;
     countdownTimerActive_ = false;
@@ -507,12 +545,12 @@ LRESULT AppController::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     }
 
     case WM_AUDIO_UPDATED:
-        if (opts_.popup.audio) SetTimer(hwnd_, TIMER_DEBOUNCE_AUDIO, 120, nullptr);
+        if (AudioWanted(opts_)) SetTimer(hwnd_, TIMER_DEBOUNCE_AUDIO, 120, nullptr);
         return 0;
 
     case WM_AUDIO_LEVELS:
         // The timer is not restarted by every event: a call app that never stops adjusting still gets updates.
-        if (opts_.popup.audio && !audioLevelsPending_) {
+        if (AudioWanted(opts_) && !audioLevelsPending_) {
             audioLevelsPending_ = SetTimer(hwnd_, TIMER_AUDIO_LEVELS, 120, nullptr) != 0;
         }
         return 0;
@@ -552,6 +590,9 @@ LRESULT AppController::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 diag::LogEvent(L"battery", L"devices=" + std::to_wstring(cnt));
             }
         }
+        const BatterySnapshot visibleBatteries = BuildVisibleBatteries();
+        notifications_.ObserveBatteries(visibleBatteries, opts_.batteryLowThreshold, opts_.notifications, nowSec);
+        DrainNotificationQueue();
         PushStateToUi();
         return 0;
     }
@@ -574,7 +615,13 @@ LRESULT AppController::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             diag::LogEvent(L"ai", aiIssues.empty() ? L"ok" : aiIssues);
         }
         settings_.SetAiQuotaState(aiQuotaSnap_);
-        if (wasVisible != AiBlockVisible()) UpdateLayoutNow();  // the capsule reserves width for AI items
+        const bool aiBlockVisible = AiBlockVisible();
+        if (wasVisible != aiBlockVisible) UpdateLayoutNow();  // the capsule reserves width for AI items
+        const bool aiNotifVisible =
+            opts_.aiQuotasEnabled && (opts_.aiQuotasShowInPopup || opts_.aiQuotasShowInCapsule) && aiBlockVisible;
+        notifications_.ObserveAiQuotas(
+            aiQuotaSnap_, aiNotifVisible, opts_.notifications, static_cast<int64_t>(std::time(nullptr)));
+        DrainNotificationQueue();
         PushStateToUi();
         return 0;
     }
@@ -670,7 +717,7 @@ LRESULT AppController::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         if (wParam == TIMER_AUDIO_LEVELS) {
             KillTimer(hwnd_, TIMER_AUDIO_LEVELS);
             audioLevelsPending_ = false;
-            if (!opts_.popup.audio) return 0;
+            if (!AudioWanted(opts_)) return 0;
             if (popup_.IsMixerExpanded()) RefreshAudioState(true);  // the app sliders are visible
             else if (audio_.UpdateLevels(audioSnap_)) PushStateToUi();
             return 0;
@@ -714,6 +761,16 @@ LRESULT AppController::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             KillTimer(hwnd_, TIMER_DAILY_UPDATE_CHECK);
             MaybeScheduleDailyUpdateCheck();
             SetTimer(hwnd_, TIMER_DAILY_UPDATE_CHECK, 3600000, nullptr);
+            return 0;
+        }
+        if (wParam == TIMER_CRASH_TOAST) {
+            KillTimer(hwnd_, TIMER_CRASH_TOAST);
+            MaybeShowCrashToast();
+            return 0;
+        }
+        if (wParam == TIMER_NOTIFICATION_NEXT) {
+            KillTimer(hwnd_, TIMER_NOTIFICATION_NEXT);
+            DrainNotificationQueue();
             return 0;
         }
         break;
@@ -789,7 +846,7 @@ LRESULT AppController::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 ShellExecuteW(nullptr, L"open", res->folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             }
         } else {
-            const std::wstring text = L"Не удалось собрать диагностику" +
+            const std::wstring text = Tr("diag.export_failed") +
                 (!res->error.empty() ? (L": " + res->error) : std::wstring(L"."));
             MessageBoxW(nullptr, text.c_str(), L"Tamado", MB_OK | MB_ICONWARNING);
         }
@@ -803,6 +860,15 @@ LRESULT AppController::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             TogglePopup();
         }
         return 0;
+
+    case WM_HOTKEY: {
+        if (activity_.IsPaused()) return 0;
+        HotkeyAction action = HotkeyAction::TogglePopup;
+        if (HotkeyManager::ActionFromHotkeyId(wParam, action)) {
+            HandleHotkey(action);
+        }
+        return 0;
+    }
 
     case WM_COMMAND:
         HandleMenuCommand(LOWORD(wParam));
@@ -825,14 +891,16 @@ LRESULT AppController::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
 
 void AppController::ConfigureModules(const UserConfig* previous) {
     const HWND owner = hwnd_;
-    if (!previous || previous->popup.audio != opts_.popup.audio) {
-        if (opts_.popup.audio) {
+    if (!previous || AudioWanted(*previous) != AudioWanted(opts_)) {
+        if (AudioWanted(opts_)) {
             audio_.Initialize([owner]() { PostMessageW(owner, WM_AUDIO_UPDATED, 0, 0); },
                               [owner]() { PostMessageW(owner, WM_AUDIO_DEVICE_ARRIVED, 0, 0); },
                               [owner]() { PostMessageW(owner, WM_AUDIO_LEVELS, 0, 0); });
             audioSnap_ = audio_.QuerySnapshot(false);
         } else {
             KillTimer(owner, TIMER_DEBOUNCE_AUDIO);
+            KillTimer(owner, TIMER_AUDIO_LEVELS);
+            audioLevelsPending_ = false;
             audio_.Shutdown();
             audioSnap_ = {};
         }
@@ -926,6 +994,7 @@ void AppController::ConfigureModules(const UserConfig* previous) {
         }
     }
     if (!opts_.popup.quickActions) keepAwake_.SetMode(KeepAwakeMode::Off);
+    UpdateCrashModuleFlags(BuildCrashModuleFlags(opts_));
     PushStateToUi();
 }
 
@@ -940,8 +1009,65 @@ bool AppController::AiBlockVisible() const {
     return ShouldShowAiQuotaBlock(aiQuotaSnap_, aiCliInstalled_, opts_.aiQuotasManualOptIn);
 }
 
+bool AppController::AudioWanted(const UserConfig& c) {
+    return c.popup.audio || !c.hotkeys.toggleMic.empty() || !c.hotkeys.cycleAudioOutput.empty();
+}
+
 bool AppController::SensorsWanted(const UserConfig& c) {
     return c.popup.sensors || c.capsule.cpu || c.capsule.ram || c.capsule.vram || c.capsule.gpuTemp;
+}
+
+void AppController::HandleHotkey(HotkeyAction action) {
+    switch (action) {
+    case HotkeyAction::TogglePopup:
+        TogglePopup({}, nullptr);
+        break;
+    case HotkeyAction::ToggleMic:
+        audio_.ToggleMicMute();
+        RefreshAudioState();
+        break;
+    case HotkeyAction::CycleAudioOutput:
+        CycleAudioOutput();
+        break;
+    case HotkeyAction::ToggleFocus:
+        ToggleFocusByHotkey();
+        break;
+    default:
+        break;
+    }
+}
+
+void AppController::CycleAudioOutput() {
+    const AudioSnapshot snap = audio_.QuerySnapshot(false);
+    std::vector<std::wstring> ids;
+    ids.reserve(snap.outputs.size());
+    for (const auto& dev : snap.outputs) {
+        if (!dev.id.empty()) ids.push_back(dev.id);
+    }
+    const std::wstring nextId = PickNextAudioOutputId(ids, snap.defaultOutputId);
+    if (nextId.empty()) return;
+    audio_.SetDefaultOutput(nextId);
+    RefreshAudioState(popup_.IsMixerExpanded());
+}
+
+void AppController::ToggleFocusByHotkey() {
+    if (focusTimer_.IsActive()) {
+        if (activeToastIsFocus_) {
+            toast_.Destroy();
+            activeToastIsFocus_ = false;
+        }
+        focusTimer_.Stop();
+    } else {
+        const int64_t nowSec = static_cast<int64_t>(std::time(nullptr));
+        const int mins = std::clamp(focusTimer_.Snapshot(nowSec).lastWorkMinutes, 5, 180);
+        if (activeToastIsFocus_) {
+            toast_.Destroy();
+            activeToastIsFocus_ = false;
+        }
+        focusTimer_.StartWork(mins, nowSec);
+    }
+    SyncCountdownTimer();
+    PushStateToUi();
 }
 
 bool AppController::CameraWanted(const UserConfig& c) {
@@ -964,13 +1090,34 @@ bool AppController::ApplySettings(const UserConfig& config) {
         return false;
     }
     static_cast<UserConfig&>(opts_) = config;
+    const bool languageChanged = previous.language != config.language;
+    if (languageChanged) {
+        SetLanguage(config.language);
+        if (AudioWanted(opts_)) RefreshAudioState(popup_.IsMixerExpanded());
+        batteryForecast_.AnnotateSnapshot(batterySnap_, QueryBatteryActivityContext(), opts_.batteryForecastEnabled);
+        {
+            std::lock_guard<std::mutex> lock(updateMutex_);
+            if (updateState_.status == UpdateStatus::Available && !updateState_.release.version.empty()) {
+                updateState_.message = TrFmt("update.available_msg", {{"version", Utf8ToWide(updateState_.release.version)}});
+            } else if (updateState_.status == UpdateStatus::UpToDate) {
+                updateState_.message = TrFmt("update.up_to_date", {{"version", kAppVersion}});
+            }
+        }
+        UpdateState updSnap;
+        {
+            std::lock_guard<std::mutex> lock(updateMutex_);
+            updSnap = updateState_;
+        }
+        settings_.SetUpdateState(updSnap);
+    }
     RefreshQuickActionAvailability();
     for (auto& slot : capsules_) {
         if (slot.window) slot.window->ApplySettings(config);
     }
     popup_.ApplySettings(config);
     ConfigureModules(&previous);
-    if (previous.placement != config.placement ||
+    if (languageChanged ||
+        previous.placement != config.placement ||
         previous.capsule.monitorsMode != config.capsule.monitorsMode ||
         previous.capsule.singleRow != config.capsule.singleRow ||
         previous.capsule.micToggleButton != config.capsule.micToggleButton ||
@@ -983,6 +1130,18 @@ bool AppController::ApplySettings(const UserConfig& config) {
         UpdateLayoutNow();
     }
     settings_.Refresh(config);
+    if (previous.hotkeys != opts_.hotkeys) {
+        const HotkeyStatusArray statuses = hotkeys_.Apply(hwnd_, opts_.hotkeys);
+        settings_.SetHotkeyStatuses(statuses);
+    }
+    notifications_.PruneDisabled(opts_.notifications);
+    if (!opts_.notifications.enabled && toast_.IsVisible() && !activeToastIsFocus_) {
+        toast_.Destroy();
+        ReleaseFocusSoundBuffer();
+    }
+    if (previous.notifications != opts_.notifications) {
+        DrainNotificationQueue();
+    }
     RefreshLaptopPower(laptopPower_.hasBattery);
     PushStateToUi();
     return true;
@@ -1013,10 +1172,21 @@ void AppController::OpenSettings(bool focusUpdates) {
     updateHooks.onCheckNow = [this]() { TriggerUpdateCheckAsync(true); };
     updateHooks.onInstallUpdate = [this]() { TriggerUpdateInstallAsync(); };
     updateHooks.onExportDiagnostics = [this]() { StartDiagnosticsExport(); };
+    updateHooks.onForgetDevice = [this](const std::wstring& id) { ForgetBatteryDevice(id); };
     SettingsAiHooks aiHooks;
     aiHooks.initialSnapshot = aiQuotaSnap_;
     aiHooks.onSetupProvider = [this](const std::string& pid) { TriggerAiProviderSetup(pid); };
     aiHooks.onRefreshQuotas = [this]() { aiQuota_.RequestRefresh(true); };
+    SettingsHotkeyHooks hotkeyHooks;
+    hotkeyHooks.initialStatuses = hotkeys_.Statuses();
+    hotkeyHooks.onSuspendHotkeys = [this](bool suspend) {
+        if (suspend) {
+            hotkeys_.Suspend();
+        } else {
+            const HotkeyStatusArray statuses = hotkeys_.Resume();
+            settings_.SetHotkeyStatuses(statuses);
+        }
+    };
     const bool shown = settings_.Show(hInstance_, owner, opts_, batterySnap_,
                    [this](const UserConfig& config) { return ApplySettings(config); }, true,
                    [this](int percent) { popup_.PreviewTint(percent); }, previewCap,
@@ -1028,7 +1198,8 @@ void AppController::OpenSettings(bool focusUpdates) {
                    [this](int widthDip) { popup_.PreviewWidth(widthDip); },
                    brightnessSupported_,
                    std::move(updateHooks),
-                   std::move(aiHooks));
+                   std::move(aiHooks),
+                   std::move(hotkeyHooks));
     if (shown && focusUpdates) {
         settings_.FocusUpdatesSection();
     }
@@ -1123,7 +1294,7 @@ void AppController::TriggerUpdateCheckAsync(bool manual) {
     {
         std::lock_guard<std::mutex> lock(updateMutex_);
         updateState_.status = UpdateStatus::Checking;
-        updateState_.message = L"Проверка обновлений на GitHub…";
+        updateState_.message = Tr("update.checking_github");
         updateState_.progressPercent = 0;
     }
     if (manual && hwnd_) PostMessageW(hwnd_, WM_UPDATE_STATE_CHANGED, 0, 0);
@@ -1160,7 +1331,7 @@ void AppController::TriggerUpdateInstallAsync() {
         }
         releaseToInstall = updateState_.release;
         updateState_.status = UpdateStatus::Downloading;
-        updateState_.message = L"Подготовка загрузки обновления…";
+        updateState_.message = Tr("update.preparing_download");
         updateState_.progressPercent = 0;
     }
     if (updateThread_.joinable()) updateThread_.join();
@@ -1202,10 +1373,10 @@ void AppController::TriggerUpdateInstallAsync() {
             if (ok) {
                 updateState_.status = UpdateStatus::ReadyToRestart;
                 updateState_.progressPercent = 100;
-                updateState_.message = L"Обновление проверено. Перезапуск Tamado…";
+                updateState_.message = Tr("update.verified_restarting");
             } else {
                 updateState_.status = UpdateStatus::Error;
-                updateState_.message = err.empty() ? L"Не удалось установить обновление" : err;
+                updateState_.message = err.empty() ? Tr("update.install_failed") : err;
             }
         }
         updateBusy_.store(false);
@@ -1225,6 +1396,65 @@ void AppController::RegisterHidNotifications() {
     filter.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
     HidD_GetHidGuid(&filter.dbcc_classguid);
     hidNotify_ = RegisterDeviceNotificationW(hwnd_, &filter, DEVICE_NOTIFY_WINDOW_HANDLE);
+}
+
+void AppController::ForgetBatteryDevice(const std::wstring& id) {
+    if (id.empty()) return;
+    std::wstring containerId;
+    std::wstring forecastKey;
+    for (const auto& d : batterySnap_.devices) {
+        if (d.id == id || (!d.containerId.empty() && d.containerId == id)) {
+            containerId = d.containerId;
+            const std::string keyUtf8 = BatteryForecastModel::MakeDeviceKey(d);
+            if (!keyUtf8.empty()) {
+                const int need = MultiByteToWideChar(CP_UTF8, 0, keyUtf8.data(), static_cast<int>(keyUtf8.size()), nullptr, 0);
+                if (need > 0) {
+                    forecastKey.resize(static_cast<size_t>(need));
+                    MultiByteToWideChar(CP_UTF8, 0, keyUtf8.data(), static_cast<int>(keyUtf8.size()), forecastKey.data(), need);
+                }
+            }
+            break;
+        }
+    }
+
+    battery_.ForgetDevice(id);
+    if (!containerId.empty() && containerId != id) {
+        battery_.ForgetDevice(containerId);
+    }
+    batterySnap_ = battery_.GetSnapshot();
+
+    batteryForecast_.ResetDevice(id);
+    notifications_.ForgetDevice(id);
+    if (!containerId.empty() && containerId != id) {
+        batteryForecast_.ResetDevice(containerId);
+        notifications_.ForgetDevice(containerId);
+    }
+    if (!forecastKey.empty() && forecastKey != id && forecastKey != containerId) {
+        batteryForecast_.ResetDevice(forecastKey);
+    }
+    if (!batteryModelPath_.empty()) {
+        batteryForecast_.SaveIfDirty(batteryModelPath_);
+    }
+
+    UserConfig config = opts_;
+    const auto eraseId = [&](std::vector<std::wstring>& vec) -> bool {
+        const size_t before = vec.size();
+        std::erase(vec, id);
+        if (!containerId.empty() && containerId != id) std::erase(vec, containerId);
+        return vec.size() != before;
+    };
+    bool cfgChanged = false;
+    cfgChanged = eraseId(config.hiddenBatteryIds) || cfgChanged;
+    cfgChanged = eraseId(config.hiddenCapsuleBatteryIds) || cfgChanged;
+    cfgChanged = eraseId(config.batteryPriorityIds) || cfgChanged;
+    if (config.customBatteryNames.erase(id) > 0) cfgChanged = true;
+    if (!containerId.empty() && containerId != id && config.customBatteryNames.erase(containerId) > 0) cfgChanged = true;
+
+    if (cfgChanged) {
+        ApplySettings(config);
+    } else {
+        PushStateToUi();
+    }
 }
 
 void AppController::StartDiagnosticsExport() {
@@ -1400,18 +1630,7 @@ void AppController::PushStateToUi() {
     cm.mediaHasSession = mediaSnap_.hasSession;
     cm.mediaTitle = mediaSnap_.title;
     cm.mediaArtist = mediaSnap_.artist;
-    BatterySnapshot visibleBatteries = batterySnap_;
-    std::erase_if(visibleBatteries.devices, [this](const auto& device) {
-        return std::find(opts_.hiddenBatteryIds.begin(), opts_.hiddenBatteryIds.end(), device.id)
-               != opts_.hiddenBatteryIds.end();
-    });
-    for (auto& device : visibleBatteries.devices) {
-        device.isLow = device.percent >= 0 && device.percent <= opts_.batteryLowThreshold && !device.isCharging;
-    }
-    if (opts_.batteryForecastEnabled && !visibleBatteries.devices.empty()) {
-        const BatteryActivityContext act = QueryBatteryActivityContext();
-        batteryForecast_.AnnotateSnapshot(visibleBatteries, act, true);
-    }
+    BatterySnapshot visibleBatteries = BuildVisibleBatteries();
     if (opts_.batteriesEnabled && opts_.batteriesShowInCapsule && opts_.capsule.batteryCount > 0) {
         auto capsuleBatteries = visibleBatteries.devices;
         std::erase_if(capsuleBatteries, [this](const auto& device) {
@@ -1423,7 +1642,8 @@ void AppController::PushStateToUi() {
         }
         const auto picked = PickCapsuleBatteries(capsuleBatteries, opts_.capsule.batteryCount, opts_.batteryPriorityIds);
         for (const auto& d : picked) {
-            cm.batteries.push_back(CapsuleBatteryItem{d.category, d.percent, d.isCharging, d.isLow, d.id, d.name});
+            const std::wstring capName = d.shortName.empty() ? d.name : d.shortName;
+            cm.batteries.push_back(CapsuleBatteryItem{d.category, d.percent, d.isCharging, d.isLow, d.id, capName});
         }
     }
     if (opts_.aiQuotasEnabled && opts_.aiQuotasShowInCapsule && AiBlockVisible()) {
@@ -1528,8 +1748,44 @@ bool AppController::IsPrimaryFullscreenActive() const {
     return false;
 }
 
-bool AppController::ShowToast(ToastContent content) {
+BatterySnapshot AppController::BuildVisibleBatteries() const {
+    BatterySnapshot visibleBatteries = batterySnap_;
+    ApplyCustomBatteryNames(visibleBatteries, opts_.customBatteryNames);
+    std::erase_if(visibleBatteries.devices, [this](const auto& device) {
+        return std::find(opts_.hiddenBatteryIds.begin(), opts_.hiddenBatteryIds.end(), device.id)
+               != opts_.hiddenBatteryIds.end();
+    });
+    for (auto& device : visibleBatteries.devices) {
+        device.isLow = device.percent >= 0 && device.percent <= opts_.batteryLowThreshold && !device.isCharging;
+    }
+    if (opts_.batteryForecastEnabled && !visibleBatteries.devices.empty()) {
+        const BatteryActivityContext act = const_cast<AppController*>(this)->QueryBatteryActivityContext();
+        const_cast<BatteryForecastModel&>(batteryForecast_).AnnotateSnapshot(visibleBatteries, act, true);
+    }
+    return visibleBatteries;
+}
+
+bool AppController::ShowToast(ToastContent content, bool playNotificationSound) {
     if (!hInstance_) return false;
+
+    activeToastIsFocus_ = (!playNotificationSound && content.windowTitle == L"Tamado Focus");
+
+    // Advance the notification queue cleanly after any user click or auto-dismiss.
+    auto wrapAfterDismiss = [this](std::function<void()> inner) -> std::function<void()> {
+        return [this, inner = std::move(inner)]() {
+            activeToastIsFocus_ = false;
+            if (inner) inner();
+            if (!notifications_.HasPending()) {
+                ReleaseFocusSoundBuffer();
+            } else {
+                ScheduleNotificationDrain();
+            }
+        };
+    };
+    content.onClose = wrapAfterDismiss(std::move(content.onClose));
+    for (auto& act : content.actions) {
+        act.onClick = wrapAfterDismiss(std::move(act.onClick));
+    }
 
     CapsuleSlot* primary = PrimaryCapsuleSlot();
     RectI anchor{};
@@ -1552,7 +1808,7 @@ bool AppController::ShowToast(ToastContent content) {
     const bool dark = ResolveDarkMode(opts_.appearance.theme);
     const COLORREF accent = ResolveAccent(opts_.appearance.accent, dark, opts_.appearance.customAccentRgb);
 
-    return toast_.Show(
+    const bool shown = toast_.Show(
         hInstance_,
         opts_.themeStyle,
         opts_.appearance,
@@ -1564,6 +1820,114 @@ bool AppController::ShowToast(ToastContent content) {
         anchor,
         monRect,
         dpi);
+    if (shown && playNotificationSound) {
+        PlayNotificationSound(opts_.notifications.soundMode);
+    }
+    return shown;
+}
+
+void AppController::ScheduleNotificationDrain() {
+    if (!hwnd_ || !notifications_.HasPending()) return;
+    SetTimer(hwnd_, TIMER_NOTIFICATION_NEXT, 280, nullptr);
+}
+
+void AppController::DrainNotificationQueue() {
+    if (!notifications_.HasPending()) return;
+
+    NotificationDeliveryContext ctx;
+    ctx.activityPaused = activity_.IsPaused();
+    ctx.fullscreenActive = IsPrimaryFullscreenActive();
+    ctx.toastCurrentlyVisible = toast_.IsVisible();
+    ctx.settingsOpenOnUpdates =
+        settings_.Hwnd() != nullptr && IsWindowVisible(settings_.Hwnd()) && settings_.CurrentPage() == 5;
+
+    NotificationItem item;
+    if (!notifications_.TryPopNext(opts_.notifications, ctx, item)) {
+        return;
+    }
+
+    switch (item.kind) {
+    case NotificationKind::BatteryLow:
+    case NotificationKind::BatteryCritical: {
+        const std::wstring devId = item.targetId;
+        ShowToast(
+            BuildBatteryLowToastContent(
+                item.subjectName,
+                item.percent,
+                item.kind == NotificationKind::BatteryCritical,
+                item.detailText,
+                [this, devId]() { OpenPopupTo({PanelSection::Devices, devId}); },
+                {},
+                item.autoDismissMs),
+            true);
+        break;
+    }
+    case NotificationKind::BatteryFull: {
+        const std::wstring devId = item.targetId;
+        ShowToast(
+            BuildBatteryFullToastContent(
+                item.subjectName,
+                [this, devId]() { OpenPopupTo({PanelSection::Devices, devId}); },
+                {},
+                item.autoDismissMs),
+            true);
+        break;
+    }
+    case NotificationKind::AiQuotaLow:
+    case NotificationKind::AiQuotaRecovered: {
+        const std::wstring provId = item.targetId;
+        const int64_t nowSec = static_cast<int64_t>(std::time(nullptr));
+        const std::wstring resetText = item.resetAtUnixSec > 0
+            ? FormatResetCountdown(item.resetAtUnixSec, nowSec)
+            : L"";
+        ShowToast(
+            BuildAiQuotaToastContent(
+                item.kind == NotificationKind::AiQuotaRecovered,
+                item.subjectName,
+                item.detailText,
+                item.percent,
+                resetText,
+                [this, provId]() { OpenPopupTo({PanelSection::AiQuotas, provId}); },
+                {},
+                item.autoDismissMs),
+            true);
+        break;
+    }
+    case NotificationKind::UpdateAvailable: {
+        const std::wstring verW = Utf8ToWide(item.version);
+        opts_.notifications.dismissedUpdateVersion = item.version;
+        SaveUserConfig(opts_);
+        ShowToast(
+            BuildUpdateToastContent(
+                verW,
+                [this]() { OpenSettings(true); },
+                {},
+                item.autoDismissMs),
+            true);
+        break;
+    }
+    case NotificationKind::CrashDetected: {
+        const std::wstring logPath = item.crashLogPath;
+        diag::LogEvent(L"crash", L"showing post-crash notice");
+        ShowToast(
+            BuildCrashToastContent(
+                [logPath]() {
+                    if (PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(logPath.c_str())) {
+                        SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+                        ILFree(pidl);
+                    } else {
+                        const std::wstring dir = DirOf(logPath);
+                        if (!dir.empty()) {
+                            ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                        }
+                    }
+                },
+                {},
+                item.autoDismissMs),
+            false);
+        break;
+    }
+    }
 }
 
 void AppController::MaybeShowUpdateToast() {
@@ -1581,27 +1945,16 @@ void AppController::MaybeShowUpdateToast() {
     ctx.settingsOpenOnUpdates =
         settings_.Hwnd() != nullptr && IsWindowVisible(settings_.Hwnd()) && settings_.CurrentPage() == 5;
 
-    const UpdateToastDecision decision = EvaluateUpdateToast(opts_.notifications, ctx);
-    if (decision == UpdateToastDecision::Suppress) {
-        pendingUpdateToast_ = false;
-        return;
-    }
-    if (decision == UpdateToastDecision::Defer) {
-        pendingUpdateToast_ = true;
-        return;
-    }
+    notifications_.ObserveUpdate(ctx, opts_.notifications);
+    DrainNotificationQueue();
+}
 
-    pendingUpdateToast_ = false;
-    const std::string normVer = NormalizeNotificationVersion(snap.release.version);
-    const std::wstring verW(normVer.begin(), normVer.end());
-    opts_.notifications.dismissedUpdateVersion = normVer;
-    SaveUserConfig(opts_);
-
-    ShowToast(BuildUpdateToastContent(
-        verW,
-        [this]() { OpenSettings(true); },
-        {},
-        15000));
+void AppController::MaybeShowCrashToast() {
+    if (pendingCrashLogPath_.empty()) return;
+    const std::wstring logPath = std::move(pendingCrashLogPath_);
+    pendingCrashLogPath_.clear();
+    notifications_.NotifyCrash(logPath);
+    DrainNotificationQueue();
 }
 
 void AppController::ShowFocusCompletedToast(FocusPhase completedPhase, int completedMinutes) {
@@ -2054,12 +2407,16 @@ void AppController::EnterSystemPause() {
         KillTimer(hwnd_, TIMER_DISPLAY_SETTLE);
         KillTimer(hwnd_, TIMER_ZORDER_BOOST);
         KillTimer(hwnd_, TIMER_AUTOHIDE_FAST);
+        KillTimer(hwnd_, TIMER_CRASH_TOAST);
+        KillTimer(hwnd_, TIMER_NOTIFICATION_NEXT);
     }
     autoHideFastTimerActive_ = false;
     displaySettleUntilMs_ = 0;
     recoveryStep_ = 0;
     HidePopupNow();
+    activeToastIsFocus_ = false;
     toast_.Destroy();
+    ReleaseFocusSoundBuffer();
     for (auto& slot : capsules_) {
         if (slot.window) slot.window->SetSystemPaused(true);
     }
@@ -2101,8 +2458,10 @@ void AppController::RunRecoveryStep() {
     popup_.RefreshTheme();
     // Monitors often re-attach right after resume: then the display-settle timer does the layout.
     if (!DisplaySettling()) UpdateLayoutNow();
-    if (recoveryStep_ == 0 && pendingUpdateToast_) {
-        MaybeShowUpdateToast();
+    if (recoveryStep_ == 0 && !pendingCrashLogPath_.empty()) {
+        MaybeShowCrashToast();
+    } else if (recoveryStep_ == 0 && notifications_.HasPending()) {
+        DrainNotificationQueue();
     }
     ++recoveryStep_;
     if (recoveryStep_ < kRecoverySteps && hwnd_) {
@@ -2440,8 +2799,10 @@ void AppController::CheckWatchdog() {
     }
     // A fullscreen game pauses active HID requests (4K / 8K mice stay smooth); leaving it reads once.
     battery_.SetGameMode(anyFullscreen && opts_.batteryPauseInFullscreen);
-    if (pendingUpdateToast_ && !anyFullscreen && !activity_.IsPaused()) {
-        MaybeShowUpdateToast();
+    if (!pendingCrashLogPath_.empty() && !anyFullscreen && !activity_.IsPaused()) {
+        MaybeShowCrashToast();
+    } else if (notifications_.HasPending() && !anyFullscreen && !activity_.IsPaused() && !toast_.IsVisible()) {
+        DrainNotificationQueue();
     }
     if (needRelayout) {
         UpdateLayoutNow();
@@ -2495,19 +2856,25 @@ bool AppController::IsTaskbarAboveCapsule(const CapsuleSlot& slot) const {
 
 void AppController::TogglePopup(const PanelTarget& target, CapsuleWindow* sourceCapsule) {
     CapsuleSlot* slot = FindCapsuleSlotByWindow(sourceCapsule);
+    HMONITOR cursorMon = nullptr;
     if (!slot) {
-        // Tray icon or keyboard invocation: pick capsule on cursor's monitor, or fall back to primary.
+        // Tray icon or keyboard invocation: pick capsule on cursor's monitor, or anchor on cursor's monitor.
         POINT cursor{};
         if (GetCursorPos(&cursor)) {
-            HMONITOR mon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+            cursorMon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
             for (auto& s : capsules_) {
-                if (s.monitor == mon && s.window && s.window->IsVisible()) {
+                if (s.monitor == cursorMon && s.window && s.window->IsVisible()) {
                     slot = &s;
                     break;
                 }
             }
         }
-        if (!slot) slot = PrimaryCapsuleSlot();
+        if (!slot) {
+            CapsuleSlot* primary = PrimaryCapsuleSlot();
+            if (!cursorMon || (primary && primary->monitor == cursorMon)) {
+                slot = primary;
+            }
+        }
     }
 
     HWND targetTaskbar = slot ? slot->taskbarHwnd : nullptr;
@@ -2531,7 +2898,10 @@ void AppController::TogglePopup(const PanelTarget& target, CapsuleWindow* source
         UpdateLayoutNow();  // may rebuild capsules_: `slot` is not valid any more
         PushStateToUi();
         slot = window ? FindCapsuleSlotByWindow(window) : nullptr;
-        if (!slot) slot = PrimaryCapsuleSlot();
+        if (!slot) {
+            CapsuleSlot* primary = PrimaryCapsuleSlot();
+            if (!cursorMon || (primary && primary->monitor == cursorMon)) slot = primary;
+        }
         targetTaskbar = slot ? slot->taskbarHwnd : nullptr;
     }
     if (opts_.batteriesEnabled) battery_.NotifyPanelOpened();
@@ -2541,19 +2911,39 @@ void AppController::TogglePopup(const PanelTarget& target, CapsuleWindow* source
         MONITORINFO mi{sizeof(mi)};
         POINT cursor{};
         GetCursorPos(&cursor);
-        if (GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mi)) {
+        HMONITOR mon = cursorMon ? cursorMon : MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        if (GetMonitorInfoW(mon, &mi)) {
             geom.monitorRect = RectI{mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom};
+            for (const auto& tb : tracker_.TaskbarTargets()) {
+                if (tb.monitor == mon && tb.hwnd && IsWindow(tb.hwnd)) {
+                    const UINT tbDpi = GetDpiForWindow(tb.hwnd);
+                    if (tbDpi > 0) geom.dpi = static_cast<int>(tbDpi);
+                    break;
+                }
+            }
+            if (geom.dpi <= 0 && hwnd_) {
+                const UINT d = GetDpiForWindow(hwnd_);
+                geom.dpi = d > 0 ? static_cast<int>(d) : 96;
+            }
         }
     }
     RectI capRect = (slot && slot->window) ? slot->window->CurrentRect() : RectI{};
     if (capRect.IsEmpty()) {
+        MONITORINFO mi{sizeof(mi)};
+        const HMONITOR mon = cursorMon ? cursorMon : MonitorFromPoint(POINT{geom.monitorRect.left + 1, geom.monitorRect.top + 1}, MONITOR_DEFAULTTONEAREST);
+        RECT wa{geom.monitorRect.left, geom.monitorRect.top, geom.monitorRect.right, geom.monitorRect.bottom};
+        if (GetMonitorInfoW(mon, &mi)) {
+            wa = mi.rcWork;
+        }
         const int w = DipToPx(220, geom.dpi);
         const int h = DipToPx(40, geom.dpi);
+        const int margin = DipToPx(16, geom.dpi);
+        const int bottomEdge = wa.bottom;
         capRect = RectI{
-            geom.monitorRect.right - w - 16,
-            geom.monitorRect.bottom - h - 8,
-            geom.monitorRect.right - 16,
-            geom.monitorRect.bottom - 8};
+            wa.right - w - margin,
+            bottomEdge,
+            wa.right - margin,
+            bottomEdge + h};
     }
 
     activePopupTaskbar_ = targetTaskbar;
@@ -2588,6 +2978,15 @@ void AppController::TogglePopup(const PanelTarget& target, CapsuleWindow* source
     if (target.section != PanelSection::Summary) {
         popup_.NavigateTo(target);
     }
+}
+
+void AppController::OpenPopupTo(const PanelTarget& target) {
+    if (popup_.IsVisible()) {
+        popup_.NavigateTo(target);
+        if (popup_.Hwnd()) SetForegroundWindow(popup_.Hwnd());
+        return;
+    }
+    TogglePopup(target, nullptr);
 }
 
 } // namespace tamado

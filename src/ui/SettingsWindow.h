@@ -5,6 +5,7 @@
 
 #include "ai/AiQuotaTypes.h"
 #include "app/AppConfig.h"
+#include "app/HotkeyManager.h"
 #include "app/UpdateClient.h"
 #include "battery/BatteryTypes.h"
 
@@ -17,12 +18,18 @@ struct SettingsUpdateHooks {
     std::function<void()> onCheckNow;
     std::function<void()> onInstallUpdate;
     std::function<void()> onExportDiagnostics;  // "Общее → Диагностика" and the empty Devices list
+    std::function<void(const std::wstring&)> onForgetDevice;
 };
 
 struct SettingsAiHooks {
     AiQuotaSnapshot initialSnapshot;
     std::function<void(const std::string&)> onSetupProvider;
     std::function<void()> onRefreshQuotas;
+};
+
+struct SettingsHotkeyHooks {
+    HotkeyStatusArray initialStatuses{};
+    std::function<void(bool suspend)> onSuspendHotkeys; // temporarily unregister Tamado hotkeys while recording
 };
 
 class SettingsWindow {
@@ -40,12 +47,14 @@ public:
               const CapsuleWindow* capsulePreview = nullptr, PreviewTint previewCapsuleTint = {},
               PreviewTint previewWidth = {}, bool brightnessSupported = false,
               SettingsUpdateHooks updateHooks = {},
-              SettingsAiHooks aiHooks = {});
+              SettingsAiHooks aiHooks = {},
+              SettingsHotkeyHooks hotkeyHooks = {});
     void Close();
     bool Translate(MSG& message) const;
     void Refresh(const UserConfig& config);
     void SetUpdateState(const UpdateState& state);
     void SetAiQuotaState(const AiQuotaSnapshot& snapshot);
+    void SetHotkeyStatuses(const HotkeyStatusArray& statuses);
     void SelectPage(int pageIndex);
     void FocusUpdatesSection();
     int CurrentPage() const;

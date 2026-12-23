@@ -59,6 +59,9 @@ struct PopoverCallbacks {
     std::function<void(uint32_t)> onToggleAppMute;
     std::function<void(const std::wstring&)> onPinBatteryFirst;
     std::function<void(const std::wstring&)> onToggleBatteryInCapsule;
+    std::function<void(const std::wstring&)> onHideBattery;
+    std::function<void(const std::wstring&)> onForgetBattery;
+    std::function<void(const std::wstring&, const std::wstring&)> onRenameBattery;
     std::function<void(const std::wstring&)> onResetBatteryForecast;
     std::function<void()> onRefreshBatteries;
     std::function<void(const std::string&)> onPinAiInCapsule;
@@ -154,6 +157,11 @@ private:
         AppVolumeSlider,
         PinBatteryFirst,
         ToggleBatteryInCapsule,
+        StartRenameBattery,
+        CommitRenameBattery,
+        CancelRenameBattery,
+        HideBattery,
+        ForgetBattery,
         RefreshBatteries,
         ResetBatteryForecast,
         PinAiInCapsule,
@@ -189,7 +197,12 @@ private:
     };
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    static LRESULT CALLBACK RenameEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam);
+
+    void BeginRenameDevice(const std::wstring& deviceId, const std::wstring& currentName);
+    void EndRenameDevice(bool commit);
+    void PositionRenameEdit();
 
     SIZE MeasureContentSize(int maxW, int maxH);
     int LayoutContent(bool draw);
@@ -260,6 +273,14 @@ private:
     int backdropW_ = 0;
     int backdropH_ = 0;
     bool backdropValid_ = false;
+
+    bool renamingDevice_ = false;
+    std::wstring renameDeviceId_;
+    RECT renameFieldRect_{};
+    HWND renameEdit_ = nullptr;
+    WNDPROC renameEditPrevProc_ = nullptr;
+    HFONT renameEditFont_ = nullptr;
+    HBRUSH renameEditBrush_ = nullptr;
 
     SoftD2DCanvas canvas_;
 };

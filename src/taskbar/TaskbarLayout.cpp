@@ -425,4 +425,41 @@ bool IsShellFlyoutClassName(std::wstring_view className) {
            className == L"XamlExplorerHostIslandWindow";
 }
 
+FullscreenStepResult ClassifyFullscreenZOrderStep(
+    const FullscreenZOrderWindow& win,
+    const RectI& monitorRect) {
+    if (win.isDesktop) {
+        return FullscreenStepResult::NotFullscreen;
+    }
+    if (win.ignored || win.visibleRect.IsEmpty() || monitorRect.IsEmpty()) {
+        return FullscreenStepResult::Continue;
+    }
+    const bool covers =
+        win.visibleRect.left <= monitorRect.left &&
+        win.visibleRect.top <= monitorRect.top &&
+        win.visibleRect.right >= monitorRect.right &&
+        win.visibleRect.bottom >= monitorRect.bottom;
+    if (covers) {
+        return FullscreenStepResult::Fullscreen;
+    }
+    // Small floating always-on-top windows (e.g. Snipping Tool capture bar, PiP) must not mask
+    // an F11 / borderless fullscreen app directly underneath them.
+    if (win.isTopmost) {
+        return FullscreenStepResult::Continue;
+    }
+    // A normal non-topmost non-fullscreen window is visible in front (e.g. Alt+Tab to Notepad).
+    return FullscreenStepResult::NotFullscreen;
+}
+
+bool EvaluateFullscreenZOrder(
+    const std::vector<FullscreenZOrderWindow>& topDownWindows,
+    const RectI& monitorRect) {
+    for (const auto& win : topDownWindows) {
+        const FullscreenStepResult step = ClassifyFullscreenZOrderStep(win, monitorRect);
+        if (step == FullscreenStepResult::Fullscreen) return true;
+        if (step == FullscreenStepResult::NotFullscreen) return false;
+    }
+    return false;
+}
+
 } // namespace tamado

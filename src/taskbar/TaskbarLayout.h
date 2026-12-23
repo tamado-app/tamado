@@ -139,4 +139,27 @@ bool ShouldClosePopupOnLayout(
 // that can re-assert Shell_TrayWnd above the capsule during their close animation.
 bool IsShellFlyoutClassName(std::wstring_view className);
 
+struct FullscreenZOrderWindow {
+    RectI visibleRect{};
+    bool isDesktop = false;   // Progman or WorkerW hosting SHELLDLL_DefView (handles Win+D)
+    bool isTopmost = false;   // WS_EX_TOPMOST (e.g. small floating toolbar / PiP vs fullscreen game)
+    bool ignored = false;     // taskbar, own process, toolwindow, shell popup, click-through overlay, tiny
+};
+
+enum class FullscreenStepResult {
+    Continue,
+    Fullscreen,
+    NotFullscreen
+};
+
+// Pure single-window step in top-down Z-order evaluation for a single monitor.
+FullscreenStepResult ClassifyFullscreenZOrderStep(
+    const FullscreenZOrderWindow& win,
+    const RectI& monitorRect);
+
+// Evaluates a monitor's top-down Z-order window list for fullscreen (F11, video, borderless game).
+bool EvaluateFullscreenZOrder(
+    const std::vector<FullscreenZOrderWindow>& topDownWindows,
+    const RectI& monitorRect);
+
 } // namespace tamado

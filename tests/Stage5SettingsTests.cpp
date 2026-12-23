@@ -67,14 +67,15 @@ void TestConfigRoundTrip() {
         {"opencode", L"OpenCode", "default", "local-sqlite", true},
         {"antigravity", L"Antigravity", "default", "cli", false}
     };
+    original.language = "en";
     original.customButtons = {
         {L"Звук [Windows]", L"ms-settings:sound"}, {L"Микрофон", L"ms-settings:privacy-microphone"}
     };
     original.quickSlots = {
-        {QuickActionType::KeepAwake, L"Не спать", L"", L"", "", false, true},
-        {QuickActionType::FocusTimer, L"Фокус", L"", L"", "", false, true},
-        {QuickActionType::ScreenRecord, L"Запись экрана", L"", L"", "", false, false},
-        {QuickActionType::BluetoothToggle, L"Bluetooth вкл/выкл", L"", L"", "", false, true},
+        {QuickActionType::KeepAwake, L"", L"", L"", "", false, true},
+        {QuickActionType::FocusTimer, L"", L"", L"", "", false, true},
+        {QuickActionType::ScreenRecord, L"", L"", L"", "", false, false},
+        {QuickActionType::BluetoothToggle, L"", L"", L"", "", false, true},
         {QuickActionType::CustomApp, L"Блокнот", L"notepad.exe", L"--new", "app_notes", true, true}
     };
     original.keepAwakeShowInCapsule = false;
@@ -82,8 +83,12 @@ void TestConfigRoundTrip() {
     original.focusShowInCapsule = false;
     original.focusCustomMinutes = 40;
     original.focusSoundMode = FocusSoundMode::System;
+    original.customBatteryNames = {{L"ble:mx3s", L"Рабочая мышь"}, {L"hid:f98", L"AULA F98"}};
     UserConfig restored;
     Expect(ParseConfigJson(SerializeConfigJson(original), restored) && restored == original &&
+               restored.customBatteryNames.size() == 2 &&
+               restored.customBatteryNames[L"ble:mx3s"] == L"Рабочая мышь" &&
+               restored.customBatteryNames[L"hid:f98"] == L"AULA F98" &&
                restored.quickSlots.size() == 5 &&
                restored.quickSlots[1].type == QuickActionType::FocusTimer &&
                !restored.quickSlots[2].enabled &&

@@ -6,6 +6,7 @@
 #include <shellapi.h>
 
 #include "ai/AiQuotaLogic.h"
+#include "app/I18n.h"
 #include "app/SystemPaths.h"
 
 namespace tamado {
@@ -64,12 +65,12 @@ bool IsCapsuleActionAvailable(const CapsuleActionSlot& slot) {
 
 std::wstring CapsuleActionDisplayLabel(const CapsuleActionSlot& slot) {
     if (!slot.label.empty()) return slot.label;
-    if (slot.kind == CapsuleActionKind::Handy) return L"Handy · диктовка";
+    if (slot.kind == CapsuleActionKind::Handy) return Tr("quick.capsule_handy");
     if (slot.kind == CapsuleActionKind::CustomCommand && !slot.command.empty()) {
         const size_t slash = slot.command.find_last_of(L"\\/");
         return slash == std::wstring::npos ? slot.command : slot.command.substr(slash + 1);
     }
-    return L"Быстрое действие";
+    return Tr("quick.capsule_default");
 }
 
 bool LaunchCapsuleAction(const CapsuleActionSlot& slot) {
@@ -106,27 +107,78 @@ bool LaunchHandyInstaller() {
 
 std::wstring QuickActionDefaultLabel(QuickActionType type) {
     switch (type) {
-    case QuickActionType::KeepDisplay:     return L"Экран вкл";
-    case QuickActionType::KeepAwake:       return L"Не спать";
-    case QuickActionType::PowerMode:       return L"Режим питания";
-    case QuickActionType::MicToggle:       return L"Микрофон вкл/выкл";
-    case QuickActionType::MuteToggle:      return L"Звук вкл/выкл";
-    case QuickActionType::WinSound:        return L"Настройки звука";
-    case QuickActionType::WinBluetooth:    return L"Настройки Bluetooth";
-    case QuickActionType::WinDisplay:      return L"Настройки экрана";
-    case QuickActionType::WinNetwork:      return L"Настройки сети";
-    case QuickActionType::WinPower:        return L"Настройки питания";
-    case QuickActionType::WinCamera:       return L"Настройки камеры";
-    case QuickActionType::TaskManager:     return L"Диспетчер задач";
-    case QuickActionType::Screenshot:      return L"Скриншот";
-    case QuickActionType::ScreenRecord:    return L"Запись экрана";
-    case QuickActionType::BluetoothToggle: return L"Bluetooth вкл/выкл";
-    case QuickActionType::WifiToggle:      return L"Wi-Fi вкл/выкл";
-    case QuickActionType::FocusTimer:      return L"Фокус";
-    case QuickActionType::CustomApp:       return L"Своя программа";
+    case QuickActionType::KeepDisplay:     return Tr("quick.keep_display");
+    case QuickActionType::KeepAwake:       return Tr("quick.keep_awake");
+    case QuickActionType::PowerMode:       return Tr("quick.power_mode");
+    case QuickActionType::MicToggle:       return Tr("quick.mic_toggle");
+    case QuickActionType::MuteToggle:      return Tr("quick.mute_toggle");
+    case QuickActionType::WinSound:        return Tr("quick.win_sound");
+    case QuickActionType::WinBluetooth:    return Tr("quick.win_bluetooth");
+    case QuickActionType::WinDisplay:      return Tr("quick.win_display");
+    case QuickActionType::WinNetwork:      return Tr("quick.win_network");
+    case QuickActionType::WinPower:        return Tr("quick.win_power");
+    case QuickActionType::WinCamera:       return Tr("quick.win_camera");
+    case QuickActionType::TaskManager:     return Tr("quick.task_manager");
+    case QuickActionType::Screenshot:      return Tr("quick.screenshot");
+    case QuickActionType::ScreenRecord:    return Tr("quick.screen_record");
+    case QuickActionType::BluetoothToggle: return Tr("quick.bluetooth_toggle");
+    case QuickActionType::WifiToggle:      return Tr("quick.wifi_toggle");
+    case QuickActionType::FocusTimer:      return Tr("quick.focus_timer");
+    case QuickActionType::CustomApp:       return Tr("quick.custom_app");
     case QuickActionType::None:
-    default:                               return L"Не задано";
+    default:                               return Tr("quick.none");
     }
+}
+
+bool IsFactoryQuickActionLabel(QuickActionType type, const std::wstring& label) {
+    if (label.empty()) return true;
+    if (type == QuickActionType::CustomApp) return false;
+    if (label == QuickActionDefaultLabel(type)) return true;
+
+    // Known built-in labels from RU/EN configs so legacy configs switch language cleanly.
+    static constexpr std::pair<QuickActionType, const wchar_t*> kKnownFactory[] = {
+        {QuickActionType::KeepDisplay, L"Экран вкл"},
+        {QuickActionType::KeepDisplay, L"Keep Display"},
+        {QuickActionType::KeepAwake, L"Не спать"},
+        {QuickActionType::KeepAwake, L"Keep Awake"},
+        {QuickActionType::PowerMode, L"Режим питания"},
+        {QuickActionType::PowerMode, L"Power Mode"},
+        {QuickActionType::MicToggle, L"Микрофон вкл/выкл"},
+        {QuickActionType::MicToggle, L"Toggle Mic"},
+        {QuickActionType::MuteToggle, L"Звук вкл/выкл"},
+        {QuickActionType::MuteToggle, L"Toggle Mute"},
+        {QuickActionType::WinSound, L"Настройки звука"},
+        {QuickActionType::WinSound, L"Звук Windows"},
+        {QuickActionType::WinSound, L"Sound Settings"},
+        {QuickActionType::WinBluetooth, L"Настройки Bluetooth"},
+        {QuickActionType::WinBluetooth, L"Bluetooth Settings"},
+        {QuickActionType::WinDisplay, L"Настройки экрана"},
+        {QuickActionType::WinDisplay, L"Display Settings"},
+        {QuickActionType::WinNetwork, L"Настройки сети"},
+        {QuickActionType::WinNetwork, L"Network Settings"},
+        {QuickActionType::WinPower, L"Настройки питания"},
+        {QuickActionType::WinPower, L"Power Settings"},
+        {QuickActionType::WinCamera, L"Настройки камеры"},
+        {QuickActionType::WinCamera, L"Camera Settings"},
+        {QuickActionType::TaskManager, L"Диспетчер задач"},
+        {QuickActionType::TaskManager, L"Task Manager"},
+        {QuickActionType::Screenshot, L"Скриншот"},
+        {QuickActionType::Screenshot, L"Screenshot"},
+        {QuickActionType::ScreenRecord, L"Запись экрана"},
+        {QuickActionType::ScreenRecord, L"Screen Record"},
+        {QuickActionType::BluetoothToggle, L"Bluetooth вкл/выкл"},
+        {QuickActionType::BluetoothToggle, L"Toggle Bluetooth"},
+        {QuickActionType::WifiToggle, L"Wi-Fi вкл/выкл"},
+        {QuickActionType::WifiToggle, L"Toggle Wi-Fi"},
+        {QuickActionType::FocusTimer, L"Фокус"},
+        {QuickActionType::FocusTimer, L"Focus"},
+        {QuickActionType::None, L"Не задано"},
+        {QuickActionType::None, L"None"},
+    };
+    for (const auto& [knownType, knownLabel] : kKnownFactory) {
+        if (knownType == type && label == knownLabel) return true;
+    }
+    return false;
 }
 
 std::wstring QuickSlotDisplayLabel(const PopupQuickSlot& slot) {
@@ -173,14 +225,14 @@ QuickActionType QuickActionTypeFromLegacyTarget(const std::wstring& target) {
 std::vector<PopupQuickSlot> MigrateLegacyQuickButtons(const std::vector<QuickButtonConfig>& legacyButtons) {
     std::vector<PopupQuickSlot> slots;
     slots.reserve(5);
-    slots.push_back({QuickActionType::KeepAwake, L"Не спать", L"", L"", "", false, true});
+    slots.push_back({QuickActionType::KeepAwake, L"", L"", L"", "", false, true});
     for (const auto& btn : legacyButtons) {
         if (slots.size() >= 5) break;
         const QuickActionType t = QuickActionTypeFromLegacyTarget(btn.target);
         if (t == QuickActionType::None) continue;
         PopupQuickSlot s{};
         s.type = t;
-        s.label = btn.label;
+        s.label = (t == QuickActionType::CustomApp || !IsFactoryQuickActionLabel(t, btn.label)) ? btn.label : L"";
         if (t == QuickActionType::CustomApp) {
             s.target = btn.target;
         }

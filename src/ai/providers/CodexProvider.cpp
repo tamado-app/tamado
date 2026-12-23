@@ -6,6 +6,7 @@
 #include "ai/AiCliSetup.h"
 #include "ai/AiQuotaLogic.h"
 #include "ai/SubprocessRunner.h"
+#include "app/I18n.h"
 
 namespace tamado {
 
@@ -30,7 +31,7 @@ ProviderFetchResult CodexProvider::Fetch(const AiProviderConfig& cfg, const std:
     const std::wstring codexExe = FindCodexCliPath();
     if (codexExe.empty()) {
         res.status = AiQuotaStatus::Unavailable;
-        res.errorMessage = L"Нужен официальный модуль Codex (или расширение VS Code)";
+        res.errorMessage = Tr("ai.err.codex_missing");
         return res;
     }
 
@@ -48,16 +49,16 @@ ProviderFetchResult CodexProvider::Fetch(const AiProviderConfig& cfg, const std:
             ContainsCaseInsensitive(parseErr, L"login") ||
             ContainsCaseInsensitive(parseErr, L"401")) {
             res.status = AiQuotaStatus::AuthRequired;
-            res.errorMessage = L"Требуется вход в аккаунт ChatGPT (Codex)";
+            res.errorMessage = Tr("ai.err.codex_auth");
             return res;
         }
         res.status = AiQuotaStatus::Error;
-        res.errorMessage = parseErr.empty() ? L"Нет ответа Codex" : parseErr;
+        res.errorMessage = parseErr.empty() ? Tr("ai.err.codex_no_response") : parseErr;
         return res;
     }
 
     res.status = AiQuotaStatus::Error;
-    res.errorMessage = rpcErr.empty() ? L"Нет ответа Codex" : rpcErr;
+    res.errorMessage = rpcErr.empty() ? Tr("ai.err.codex_no_response") : rpcErr;
     return res;
 }
 

@@ -1,5 +1,7 @@
 #include "audio/AudioController.h"
 
+#include "app/I18n.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -83,7 +85,7 @@ std::wstring ReadStringProp(IPropertyStore* store, const PROPERTYKEY& key) {
 
 // Fills name (full), shortName, form factor and bus of one endpoint.
 void ReadDeviceNames(IMMDevice* dev, AudioDeviceInfo& info) {
-    info.name = L"Устройство";
+    info.name = Tr("common.device");
     info.shortName = info.name;
     if (!dev) return;
     IPropertyStore* store = nullptr;
@@ -149,7 +151,7 @@ std::wstring FriendlyProcessName(uint32_t pid, const std::wstring& rawDisplayNam
     if (!rawDisplayName.empty() && rawDisplayName.front() != L'@') {
         return rawDisplayName;
     }
-    if (pid == 0) return L"Система";
+    if (pid == 0) return Tr("common.system");
     HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     std::wstring exeName;
     if (proc) {
@@ -162,7 +164,7 @@ std::wstring FriendlyProcessName(uint32_t pid, const std::wstring& rawDisplayNam
         }
         CloseHandle(proc);
     }
-    if (exeName.empty()) return L"Приложение";
+    if (exeName.empty()) return Tr("common.app");
     if (exeName.size() > 4) {
         std::wstring tail = exeName.substr(exeName.size() - 4);
         for (auto& ch : tail) ch = static_cast<wchar_t>(std::towlower(ch));

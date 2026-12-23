@@ -7,6 +7,7 @@
 #include <sstream>
 
 #include "ai/MiniJson.h"
+#include "app/I18n.h"
 
 namespace tamado {
 
@@ -60,21 +61,21 @@ std::wstring FormatPlanTitle(const std::string& raw) {
 }
 
 std::pair<AiWindowKind, std::wstring> WindowMetaFromDuration(int mins) {
-    if (mins <= 0) return {AiWindowKind::Custom, L"Лимит"};
+    if (mins <= 0) return {AiWindowKind::Custom, Tr("ai.window.limit")};
     if (mins <= 360) {
         const int hrs = std::max(1, (mins + 30) / 60);
-        return {AiWindowKind::Session5h, std::to_wstring(hrs) + L"ч"};
+        return {AiWindowKind::Session5h, std::to_wstring(hrs) + Tr("unit.hour_short")};
     }
     if (mins >= 8640 && mins <= 11520) {
-        return {AiWindowKind::Weekly, L"Неделя"};
+        return {AiWindowKind::Weekly, Tr("ai.window.weekly")};
     }
     if (mins >= 40000) {
-        return {AiWindowKind::Monthly, L"Месяц"};
+        return {AiWindowKind::Monthly, Tr("ai.window.monthly")};
     }
     if (mins >= 1440) {
-        return {AiWindowKind::Custom, std::to_wstring(mins / 1440) + L"д"};
+        return {AiWindowKind::Custom, std::to_wstring(mins / 1440) + Tr("unit.day_short")};
     }
-    return {AiWindowKind::Custom, std::to_wstring(mins / 60) + L"ч"};
+    return {AiWindowKind::Custom, std::to_wstring(mins / 60) + Tr("unit.hour_short")};
 }
 
 int64_t ParseResetValue(const JsonValue* v) {
@@ -232,18 +233,18 @@ std::wstring FormatResetCountdown(int64_t resetAtUnixSec, int64_t nowUnixSec) {
         return L"";
     }
     const int64_t diff = resetAtUnixSec - nowUnixSec;
-    if (diff < 60) return L"<1м";
+    if (diff < 60) return Tr("unit.less_than_min");
     const int64_t totalMin = diff / 60;
     const int64_t days = totalMin / (60 * 24);
     const int64_t hours = (totalMin / 60) % 24;
     const int64_t mins = totalMin % 60;
     if (days > 0) {
-        return std::to_wstring(days) + L"д " + std::to_wstring(hours) + L"ч";
+        return std::to_wstring(days) + Tr("unit.day_short") + L" " + std::to_wstring(hours) + Tr("unit.hour_short");
     }
     if (hours > 0) {
-        return std::to_wstring(hours) + L"ч " + std::to_wstring(mins) + L"м";
+        return std::to_wstring(hours) + Tr("unit.hour_short") + L" " + std::to_wstring(mins) + Tr("unit.min_short");
     }
-    return std::to_wstring(mins) + L"м";
+    return std::to_wstring(mins) + Tr("unit.min_short");
 }
 
 std::wstring FormatResetExactTime(int64_t resetAtUnixSec, int64_t nowUnixSec) {
@@ -262,40 +263,43 @@ std::wstring FormatResetExactTime(int64_t resetAtUnixSec, int64_t nowUnixSec) {
     swprintf_s(hhmm, L"%02d:%02d", tmReset.tm_hour, tmReset.tm_min);
 
     if (tmReset.tm_year == tmNow.tm_year && tmReset.tm_yday == tmNow.tm_yday) {
-        return std::wstring(L"сегодня в ") + hhmm;
+        return TrFmt("ai.reset.today", {{"time", hhmm}});
     }
 
     const time_t tTomorrow = tNow + 86400;
     std::tm tmTomorrow{};
     if (localtime_s(&tmTomorrow, &tTomorrow) == 0 &&
         tmReset.tm_year == tmTomorrow.tm_year && tmReset.tm_yday == tmTomorrow.tm_yday) {
-        return std::wstring(L"завтра в ") + hhmm;
+        return TrFmt("ai.reset.tomorrow", {{"time", hhmm}});
     }
 
-    static constexpr const wchar_t* kDays[] = {L"вс", L"пн", L"вт", L"ср", L"чт", L"пт", L"сб"};
+    static constexpr const char* kDayKeys[] = {
+        "ai.weekday.0", "ai.weekday.1", "ai.weekday.2", "ai.weekday.3",
+        "ai.weekday.4", "ai.weekday.5", "ai.weekday.6"
+    };
     const int wday = (tmReset.tm_wday >= 0 && tmReset.tm_wday < 7) ? tmReset.tm_wday : 0;
-    return std::wstring(kDays[wday]) + L" " + hhmm;
+    return Tr(kDayKeys[wday]) + L" " + hhmm;
 }
 
 std::wstring FormatQuotaAge(int64_t asOfUnixSec, int64_t nowUnixSec) {
-    if (asOfUnixSec <= 0 || nowUnixSec <= 0) return L"нет данных";
+    if (asOfUnixSec <= 0 || nowUnixSec <= 0) return Tr("ai.age.no_data");
     const int64_t diff = std::max<int64_t>(0, nowUnixSec - asOfUnixSec);
-    if (diff < 60) return L"только что";
-    if (diff < 3600) return std::to_wstring(diff / 60) + L" мин назад";
-    if (diff < 86400) return std::to_wstring(diff / 3600) + L" ч назад";
-    return std::to_wstring(diff / 86400) + L" д назад";
+    if (diff < 60) return Tr("ai.age.just_now");
+    if (diff < 3600) return TrFmt("ai.age.min_ago", {{"count", std::to_wstring(diff / 60)}});
+    if (diff < 86400) return TrFmt("ai.age.hour_ago", {{"count", std::to_wstring(diff / 3600)}});
+    return TrFmt("ai.age.day_ago", {{"count", std::to_wstring(diff / 86400)}});
 }
 
 std::wstring FormatQuotaStatus(AiQuotaStatus status) {
     switch (status) {
-    case AiQuotaStatus::Ok: return L"Актуально";
-    case AiQuotaStatus::Stale: return L"Устарело";
-    case AiQuotaStatus::AuthRequired: return L"Требуется вход";
-    case AiQuotaStatus::RateLimited: return L"Пауза 429";
-    case AiQuotaStatus::Unavailable: return L"Недоступно";
-    case AiQuotaStatus::Error: return L"Ошибка";
+    case AiQuotaStatus::Ok: return Tr("ai.status.ok");
+    case AiQuotaStatus::Stale: return Tr("ai.status.stale");
+    case AiQuotaStatus::AuthRequired: return Tr("ai.status.auth_required");
+    case AiQuotaStatus::RateLimited: return Tr("ai.status.rate_limited");
+    case AiQuotaStatus::Unavailable: return Tr("ai.status.unavailable");
+    case AiQuotaStatus::Error: return Tr("ai.status.error");
     case AiQuotaStatus::Loading:
-    default: return L"Загрузка…";
+    default: return Tr("ai.status.loading");
     }
 }
 
@@ -397,7 +401,7 @@ bool ParseCodexRateLimitsJson(const std::string& jsonText, AiProviderSnapshot& o
     JsonValue root;
     std::string jsonErr;
     if (!ParseJson(jsonText, root, &jsonErr)) {
-        if (err) *err = L"Некорректный JSON Codex";
+        if (err) *err = Tr("ai.err.codex_json");
         return false;
     }
 
@@ -484,7 +488,7 @@ bool ParseCodexRateLimitsJson(const std::string& jsonText, AiProviderSnapshot& o
         }
     }
 
-    if (err) *err = L"В ответе Codex нет окон лимитов";
+    if (err) *err = Tr("ai.err.codex_no_windows");
     return false;
 }
 
@@ -514,14 +518,14 @@ std::string NormalizeOpenCodeSource(const std::string& source) {
 bool ParseOpenCodeGoUsageJson(const std::string& jsonText, AiProviderSnapshot& out, std::wstring* err) {
     JsonValue root;
     if (!ParseJson(jsonText, root)) {
-        if (err) *err = L"Некорректный JSON OpenCode Go";
+        if (err) *err = Tr("ai.err.opencode_go_json");
         return false;
     }
     const JsonValue* usage = root.Get("usage");
     const JsonValue* scope = (usage && usage->IsObject()) ? usage : &root;
     out.windows.clear();
 
-    auto addGoWin = [&](const char* key, AiWindowKind kind, const wchar_t* label, int mins) {
+    auto addGoWin = [&](const char* key, AiWindowKind kind, std::wstring label, int mins) {
         const JsonValue* obj = scope->Get(key);
         if (!obj || !obj->IsObject()) return;
         const JsonValue* pct = obj->Get("percent");
@@ -529,7 +533,7 @@ bool ParseOpenCodeGoUsageJson(const std::string& jsonText, AiProviderSnapshot& o
         if (!pct || !pct->IsNumber()) return;
         AiQuotaWindow w;
         w.kind = kind;
-        w.label = label;
+        w.label = std::move(label);
         w.usedPercent = std::clamp(pct->AsDouble(0.0), 0.0, 100.0);
         w.windowDurationMins = mins;
         w.resetAtUnixSec = ParseResetValue(obj->Get("resetsAt"));
@@ -539,12 +543,12 @@ bool ParseOpenCodeGoUsageJson(const std::string& jsonText, AiProviderSnapshot& o
         out.windows.push_back(std::move(w));
     };
 
-    addGoWin("rolling", AiWindowKind::Session5h, L"5ч", 300);
-    addGoWin("weekly", AiWindowKind::Weekly, L"Неделя", 10080);
-    addGoWin("monthly", AiWindowKind::Monthly, L"Месяц", 43200);
+    addGoWin("rolling", AiWindowKind::Session5h, Tr("unit.5h_short"), 300);
+    addGoWin("weekly", AiWindowKind::Weekly, Tr("ai.window.weekly"), 10080);
+    addGoWin("monthly", AiWindowKind::Monthly, Tr("ai.window.monthly"), 43200);
 
     if (out.windows.empty()) {
-        if (err) *err = L"В ответе OpenCode Go нет окон";
+        if (err) *err = Tr("ai.err.opencode_go_no_windows");
         return false;
     }
     out.plan = L"Go";
@@ -555,7 +559,7 @@ bool ParseOpenCodeGoUsageJson(const std::string& jsonText, AiProviderSnapshot& o
 bool ParseOpenCodeZenPaygJson(const std::string& jsonText, AiProviderSnapshot& out, std::wstring* err) {
     JsonValue root;
     if (!ParseJson(jsonText, root)) {
-        if (err) *err = L"Некорректный JSON OpenCode Zen";
+        if (err) *err = Tr("ai.err.opencode_zen_json");
         return false;
     }
 
@@ -578,7 +582,7 @@ bool ParseOpenCodeZenPaygJson(const std::string& jsonText, AiProviderSnapshot& o
     if (balanceV && balanceV->IsNumber()) {
         AiQuotaWindow w;
         w.kind = AiWindowKind::CreditsPayg;
-        w.label = L"Баланс";
+        w.label = Tr("ai.window.balance");
         w.usedPercent = -1.0;
         w.valueText = FormatCurrencyAmount(balanceV->AsDouble(0.0), currency);
         out.windows.push_back(std::move(w));
@@ -586,14 +590,14 @@ bool ParseOpenCodeZenPaygJson(const std::string& jsonText, AiProviderSnapshot& o
     if (usedV && usedV->IsNumber()) {
         AiQuotaWindow w;
         w.kind = AiWindowKind::CreditsPayg;
-        w.label = L"Расход";
+        w.label = Tr("ai.window.spend");
         w.usedPercent = -1.0;
         w.valueText = FormatCurrencyAmount(usedV->AsDouble(0.0), currency);
         out.windows.push_back(std::move(w));
     }
 
     if (out.windows.empty()) {
-        if (err) *err = L"В ответе OpenCode Zen нет данных баланса";
+        if (err) *err = Tr("ai.err.opencode_zen_no_balance");
         return false;
     }
     out.plan = L"Zen PAYG";
@@ -604,7 +608,7 @@ bool ParseOpenCodeZenPaygJson(const std::string& jsonText, AiProviderSnapshot& o
 bool ParseAntigravityQuotaJson(const std::string& jsonText, AiProviderSnapshot& out, std::wstring* err) {
     JsonValue root;
     if (!ParseJson(jsonText, root)) {
-        if (err) *err = L"Некорректный JSON Antigravity";
+        if (err) *err = Tr("ai.err.antigravity_json");
         return false;
     }
 
@@ -613,12 +617,12 @@ bool ParseAntigravityQuotaJson(const std::string& jsonText, AiProviderSnapshot& 
     const auto* legacy = root.Get("response");
     const auto* groups = data ? data->Get("groups") : (legacy && legacy->IsObject() ? legacy : &root)->Get("groups");
     if (!groups || !groups->IsArray()) {
-        if (err) *err = L"В ответе Antigravity нет групп квот";
+        if (err) *err = Tr("ai.err.antigravity_no_groups");
         return false;
     }
 
-    AiQuotaWindow session{AiWindowKind::Session5h, L"5ч", -1.0, 0, 300, {}};
-    AiQuotaWindow weekly{AiWindowKind::Weekly, L"Неделя", -1.0, 0, 10080, {}};
+    AiQuotaWindow session{AiWindowKind::Session5h, Tr("unit.5h_short"), -1.0, 0, 300, {}};
+    AiQuotaWindow weekly{AiWindowKind::Weekly, Tr("ai.window.weekly"), -1.0, 0, 10080, {}};
     AiQuotaWindow aggregate{AiWindowKind::ModelQuota, L"Gemini", -1.0, 0, 0, {}};
     for (const auto& group : groups->ArrayItems()) {
         const auto* name = group.Get(data ? "name" : "displayName");
@@ -654,7 +658,7 @@ bool ParseAntigravityQuotaJson(const std::string& jsonText, AiProviderSnapshot& 
         if (window->usedPercent >= 0.0) windows.push_back(std::move(*window));
     }
     if (windows.empty()) {
-        if (err) *err = L"Квоты Gemini не найдены";
+        if (err) *err = Tr("ai.err.gemini_not_found");
         return false;
     }
     out.windows = std::move(windows);
@@ -686,8 +690,8 @@ CapsuleAiSummary PickCapsuleAiSummary(const AiQuotaSnapshot& snap) {
                 bestNumeric.shortLabel = ShortProviderTag(p.providerId);
                 bestNumeric.targetId = Utf8ToWide(p.providerId + ":" + p.accountId + ":") +
                     std::to_wstring(static_cast<int>(selected->kind));
-                bestNumeric.windowLabel = selected->kind == AiWindowKind::Session5h ? L"5ч" :
-                    selected->kind == AiWindowKind::Weekly ? L"7д" : selected->label;
+                bestNumeric.windowLabel = selected->kind == AiWindowKind::Session5h ? Tr("unit.5h_short") :
+                    selected->kind == AiWindowKind::Weekly ? Tr("unit.7d_short") : selected->label;
                 bestNumeric.remainingPercent = minRem;
                 bestNumeric.status = p.status;
                 bestNumeric.stale = p.stale || (p.status == AiQuotaStatus::Stale);
@@ -742,8 +746,8 @@ std::vector<CapsuleAiItem> BuildCapsuleAiItems(
     };
     auto winLabel = [](const AiQuotaWindow* w) -> std::wstring {
         if (!w) return {};
-        if (w->kind == AiWindowKind::Session5h) return L"5ч";
-        if (w->kind == AiWindowKind::Weekly) return L"Нед";
+        if (w->kind == AiWindowKind::Session5h) return Tr("unit.5h_short");
+        if (w->kind == AiWindowKind::Weekly) return Tr("unit.week_short");
         return w->label;
     };
     auto makeItem = [&](const AiProviderSnapshot& p, bool& hasNumeric) -> CapsuleAiItem {
@@ -923,7 +927,7 @@ void AiQuotaRegistry::ApplyFetchResult(
         e.snapshot.retryAfterUnixSec = nowSec + waitSec;
         e.snapshot.status = AiQuotaStatus::RateLimited;
         e.snapshot.stale = !e.snapshot.windows.empty();
-        e.snapshot.statusMessage = res.errorMessage.empty() ? L"Лимит запросов (429)" : res.errorMessage;
+        e.snapshot.statusMessage = res.errorMessage.empty() ? Tr("ai.status.rate_limited_msg") : res.errorMessage;
         return;
     }
 
@@ -931,7 +935,7 @@ void AiQuotaRegistry::ApplyFetchResult(
         // Не обнуляем прошлые проценты, но честно показываем ошибку авторизации
         e.snapshot.status = AiQuotaStatus::AuthRequired;
         e.snapshot.stale = !e.snapshot.windows.empty();
-        e.snapshot.statusMessage = res.errorMessage.empty() ? L"Требуется вход" : res.errorMessage;
+        e.snapshot.statusMessage = res.errorMessage.empty() ? Tr("ai.status.auth_required") : res.errorMessage;
         e.consecutiveErrors = 0;
         e.backoffSec = 300;
         return;
@@ -940,7 +944,7 @@ void AiQuotaRegistry::ApplyFetchResult(
     if (res.status == AiQuotaStatus::Unavailable) {
         e.snapshot.status = AiQuotaStatus::Unavailable;
         e.snapshot.stale = !e.snapshot.windows.empty();
-        e.snapshot.statusMessage = res.errorMessage.empty() ? L"Источник недоступен" : res.errorMessage;
+        e.snapshot.statusMessage = res.errorMessage.empty() ? Tr("ai.status.unavailable_msg") : res.errorMessage;
         e.consecutiveErrors = 0;
         e.backoffSec = 0;
         return;
@@ -949,7 +953,7 @@ void AiQuotaRegistry::ApplyFetchResult(
     // Error: сохраняем прошлые окна с пометкой stale
     ++e.consecutiveErrors;
     e.backoffSec = std::min(600, 60 * (1 << std::min(e.consecutiveErrors - 1, 3)));
-    e.snapshot.statusMessage = res.errorMessage.empty() ? L"Ошибка опроса" : res.errorMessage;
+    e.snapshot.statusMessage = res.errorMessage.empty() ? Tr("ai.status.poll_error") : res.errorMessage;
     if (!e.snapshot.windows.empty()) {
         e.snapshot.status = AiQuotaStatus::Stale;
         e.snapshot.stale = true;
@@ -977,7 +981,7 @@ AiQuotaSnapshot AiQuotaRegistry::BuildSnapshot(
             pending.label = cfg.label;
             pending.accountId = cfg.accountId;
             pending.status = isRefreshing ? AiQuotaStatus::Loading : AiQuotaStatus::Unavailable;
-            pending.statusMessage = isRefreshing ? L"Обновление…" : L"Ожидание опроса";
+            pending.statusMessage = isRefreshing ? Tr("ai.status.refreshing") : Tr("ai.status.waiting");
             snap.providers.push_back(std::move(pending));
             continue;
         }
@@ -1076,8 +1080,7 @@ bool ParseQuotaCacheJson(const std::string& jsonUtf8, AiQuotaRegistry& reg) {
         if (s.providerId == "antigravity") {
             if (s.sourceLabel != L"agy-usage") continue;
             std::erase_if(s.windows, [](const auto& w) {
-                return !(w.kind == AiWindowKind::Session5h && w.label == L"5ч") &&
-                       !(w.kind == AiWindowKind::Weekly && w.label == L"Неделя");
+                return w.kind != AiWindowKind::Session5h && w.kind != AiWindowKind::Weekly;
             });
         }
         const std::string key = AiQuotaRegistry::MakeKey(s.providerId, s.accountId);

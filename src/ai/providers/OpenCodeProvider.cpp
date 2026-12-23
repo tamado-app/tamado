@@ -9,6 +9,7 @@
 #include "ai/HttpClient.h"
 #include "ai/MiniJson.h"  // Utf8ToWide / WideToUtf8
 #include "ai/SecretStore.h"
+#include "app/I18n.h"
 #include "app/SystemPaths.h"
 
 namespace tamado {
@@ -111,13 +112,13 @@ bool TryReadLocalOpenCodeSqliteEstimate(AiProviderSnapshot& out) {
             const int msgCount = pColI(stmt, 0);
             AiQuotaWindow w;
             w.kind = AiWindowKind::Custom;
-            w.label = L"5ч сообщ.";
+            w.label = Tr("ai.window.sqlite_5h");
             w.usedPercent = -1.0;
             w.valueText = std::to_wstring(msgCount);
             out.windows.clear();
             out.windows.push_back(std::move(w));
             out.plan = L"Local";
-            out.sourceLabel = L"SQLite (оценка)";
+            out.sourceLabel = Tr("ai.window.sqlite_source");
             out.confidence = AiQuotaConfidence::Estimated;
             gotData = true;
         }
@@ -142,7 +143,7 @@ ProviderFetchResult OpenCodeProvider::Fetch(const AiProviderConfig& cfg, const s
         if (IsForeignAiKey(apiKey)) {
             SecureZeroMemory(apiKey.data(), apiKey.size());
             res.status = AiQuotaStatus::AuthRequired;
-            res.errorMessage = L"Это ключ другого сервиса, не OpenCode";
+            res.errorMessage = Tr("ai.err.opencode_foreign_key");
             return res;
         }
         const std::vector<std::pair<std::wstring, std::wstring>> headers = {
@@ -169,18 +170,18 @@ ProviderFetchResult OpenCodeProvider::Fetch(const AiProviderConfig& cfg, const s
         }
         if (http.statusCode == 401 || http.statusCode == 403) {
             res.status = AiQuotaStatus::AuthRequired;
-            res.errorMessage = http.statusCode == 403 ? L"У ключа OpenCode нет подписки Go (403)"
-                                                     : L"Ключ OpenCode отклонён (401)";
+            res.errorMessage = http.statusCode == 403 ? Tr("ai.err.opencode_403")
+                                                     : Tr("ai.err.opencode_401");
             return res;
         }
         if (http.statusCode == 429) {
             res.status = AiQuotaStatus::RateLimited;
             res.retryAfterSec = http.retryAfterSec;
-            res.errorMessage = L"Лимит запросов OpenCode (429)";
+            res.errorMessage = Tr("ai.err.opencode_429");
             return res;
         }
         res.status = AiQuotaStatus::Error;
-        res.errorMessage = http.errorMessage.empty() ? L"Ошибка сети OpenCode" : http.errorMessage;
+        res.errorMessage = http.errorMessage.empty() ? Tr("ai.err.opencode_network") : http.errorMessage;
         return res;
     }
 
@@ -190,7 +191,7 @@ ProviderFetchResult OpenCodeProvider::Fetch(const AiProviderConfig& cfg, const s
     }
 
     res.status = AiQuotaStatus::Unavailable;
-    res.errorMessage = L"Ключ OpenCode не задан";
+    res.errorMessage = Tr("ai.err.opencode_no_key");
     return res;
 }
 

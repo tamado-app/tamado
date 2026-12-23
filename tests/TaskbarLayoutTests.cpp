@@ -273,6 +273,75 @@ void TestAutoHideAndShellFlyoutHelpers() {
     Expect(!IsShellFlyoutClassName(L"Notepad"), "Regular app is not a shell flyout");
 }
 
+void TestFullscreenZOrderDetection() {
+    const RectI mon{0, 0, 1920, 1080};
+
+    // 1. Browser in F11 while Win+Shift+S Snipping Tool CoreWindow + small TOPMOST toolbar sit on top -> STILL fullscreen!
+    {
+        std::vector<FullscreenZOrderWindow> wins;
+        wins.push_back({RectI{760, 12, 1160, 60}, false, true, false});   // Snipping Tool small TOPMOST bar
+        wins.push_back({RectI{0, 0, 1920, 1080}, false, true, true});     // CoreWindow / shell overlay (ignored)
+        wins.push_back({RectI{0, 1032, 1920, 1080}, false, true, true});  // Shell_TrayWnd (ignored)
+        wins.push_back({RectI{0, 0, 1920, 1080}, false, false, false});   // F11 browser directly underneath
+        wins.push_back({RectI{0, 0, 1920, 1080}, true, false, false});    // Desktop (Progman) at bottom
+        Expect(EvaluateFullscreenZOrder(wins, mon),
+               "F11 under Snipping Tool bar and shell overlays must stay fullscreen");
+    }
+
+    // 2. Many (>24) ignored/tool/overlay windows above F11 must not stop detection prematurely.
+    {
+        std::vector<FullscreenZOrderWindow> wins;
+        for (int i = 0; i < 35; ++i) {
+            wins.push_back({RectI{10, 10, 100, 100}, false, true, true});
+        }
+        wins.push_back({RectI{0, 0, 1920, 1080}, false, false, false});
+        Expect(EvaluateFullscreenZOrder(wins, mon),
+               "More than 24 ignored windows above F11 must still detect fullscreen");
+    }
+
+    // 3. Alt+Tab to a normal non-topmost window over an F11 browser -> NOT fullscreen.
+    {
+        std::vector<FullscreenZOrderWindow> wins;
+        wins.push_back({RectI{200, 120, 1200, 820}, false, false, false}); // Notepad in front
+        wins.push_back({RectI{0, 0, 1920, 1080}, false, false, false});    // F11 browser behind it
+        Expect(!EvaluateFullscreenZOrder(wins, mon),
+               "Normal app in front of F11 must end fullscreen so capsule returns");
+    }
+
+    // 4. Win+D raises Desktop (Progman/WorkerW) above F11 -> NOT fullscreen.
+    {
+        std::vector<FullscreenZOrderWindow> wins;
+        wins.push_back({RectI{0, 0, 1920, 1080}, true, false, false});  // Desktop raised by Win+D
+        wins.push_back({RectI{0, 0, 1920, 1080}, false, false, false}); // F11 browser behind Desktop
+        Expect(!EvaluateFullscreenZOrder(wins, mon),
+               "Desktop above F11 (Win+D) must not report fullscreen");
+    }
+
+    // 5. Maximized normal app on top-docked taskbar (visible bounds 0,48..1920,1080) -> NOT fullscreen.
+    {
+        std::vector<FullscreenZOrderWindow> wins;
+        wins.push_back({RectI{0, 48, 1920, 1080}, false, false, false});
+        Expect(!EvaluateFullscreenZOrder(wins, mon),
+               "Maximized app below top taskbar must not falsely trigger fullscreen");
+    }
+
+    // 6. Maximized normal app on bottom taskbar (visible bounds 0,0..1920,1032) -> NOT fullscreen.
+    {
+        std::vector<FullscreenZOrderWindow> wins;
+        wins.push_back({RectI{0, 0, 1920, 1032}, false, false, false});
+        Expect(!EvaluateFullscreenZOrder(wins, mon),
+               "Maximized app above bottom taskbar must not falsely trigger fullscreen");
+    }
+
+    // 7. Fullscreen TOPMOST game -> fullscreen.
+    {
+        std::vector<FullscreenZOrderWindow> wins;
+        wins.push_back({RectI{0, 0, 1920, 1080}, false, true, false});
+        Expect(EvaluateFullscreenZOrder(wins, mon),
+               "Fullscreen TOPMOST window must report fullscreen");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -284,6 +353,7 @@ int main() {
     TestTrayClusteringAndJitterStabilization();
     TestMultiMonitorLayoutAndPopup();
     TestAutoHideAndShellFlyoutHelpers();
+    TestFullscreenZOrderDetection();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test(s) failed.\n";

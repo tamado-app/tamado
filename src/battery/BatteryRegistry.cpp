@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cwctype>
 
+#include "app/I18n.h"
+
 namespace tamado {
 
 namespace {
@@ -284,6 +286,10 @@ std::wstring ShortenBatteryDeviceName(const std::wstring& rawName) {
         L" Hands-Free AG Audio",
         L" Hands-Free",
         L" Avrcp Transport",
+        L" - Find My",
+        L" — Find My",
+        L" – Find My",
+        L" Find My",
         L" Stereo",
         L" Audio",
         L" LE"
@@ -302,8 +308,9 @@ std::wstring ShortenBatteryDeviceName(const std::wstring& rawName) {
         }
     }
 
-    // Убираем висящий суффикс вида " -" или " ()"
-    while (!s.empty() && (s.back() == L'-' || s.back() == L'·' || std::iswspace(s.back()))) {
+    // Убираем висящий суффикс вида " -" или " —" или " ·"
+    while (!s.empty() && (s.back() == L'-' || s.back() == L'\u2014' || s.back() == L'\u2013' ||
+                          s.back() == L'·' || std::iswspace(s.back()))) {
         s.pop_back();
     }
     s = TrimCopy(s);
@@ -315,19 +322,19 @@ std::wstring ShortenBatteryDeviceName(const std::wstring& rawName) {
 
 std::wstring FormatBatteryAge(int64_t updatedAtUnixSec, int64_t nowUnixSec) {
     if (updatedAtUnixSec <= 0) {
-        return L"нет данных";
+        return Tr("battery.age.no_data");
     }
     const int64_t diff = std::max<int64_t>(0, nowUnixSec - updatedAtUnixSec);
     if (diff < 60) {
-        return L"только что";
+        return Tr("battery.age.just_now");
     }
     if (diff < 3600) {
-        return std::to_wstring(diff / 60) + L" мин назад";
+        return TrFmt("battery.age.min_ago", {{"count", std::to_wstring(diff / 60)}});
     }
     if (diff <= 24 * 3600) {
-        return std::to_wstring(diff / 3600) + L" ч назад";
+        return TrFmt("battery.age.hour_ago", {{"count", std::to_wstring(diff / 3600)}});
     }
-    return L">24 ч назад";
+    return Tr("battery.age.over_24h");
 }
 
 std::wstring FormatBatterySource(BatterySource src) {
@@ -339,16 +346,86 @@ std::wstring FormatBatterySource(BatterySource src) {
     case BatterySource::LogitechHidpp:
         return L"Logitech HID++";
     case BatterySource::Receiver24:
-        return L"2.4 ГГц";
+        return Tr("battery.source.receiver24");
     case BatterySource::Gamepad:
-        return L"Геймпад";
+        return Tr("battery.source.gamepad");
     case BatterySource::HidStandard:
         return L"USB HID";
     case BatterySource::AppleBle:
         return L"BLE";
     case BatterySource::Unknown:
     default:
-        return L"Устройство";
+        return Tr("battery.source.unknown");
+    }
+}
+
+std::wstring FormatBatteryTransport(BatterySource src) {
+    switch (src) {
+    case BatterySource::BluetoothLe:
+    case BatterySource::BluetoothClassic:
+    case BatterySource::AppleBle:
+        return L"Bluetooth";
+    case BatterySource::LogitechHidpp:
+    case BatterySource::Receiver24:
+        return Tr("battery.source.receiver24");
+    case BatterySource::HidStandard:
+        return L"USB";
+    case BatterySource::Gamepad:
+        return Tr("battery.source.gamepad");
+    case BatterySource::Unknown:
+    default:
+        return Tr("battery.source.unknown");
+    }
+}
+
+std::vector<BatteryPart> ParseBatteryPartsString(const std::wstring& parts) {
+    std::vector<BatteryPart> out;
+    if (parts.empty()) return out;
+    size_t start = 0;
+    while (start < parts.size()) {
+        const size_t sep = parts.find(L'·', start);
+        const std::wstring seg = TrimCopy(sep == std::wstring::npos ? parts.substr(start) : parts.substr(start, sep - start));
+        if (!seg.empty()) {
+            // Expect "<label> <percent>[%]" (e.g. "Л 80", "Кейс 40", "L 90%")
+            const size_t sp = seg.rfind(L' ');
+            if (sp != std::wstring::npos && sp + 1 < seg.size()) {
+                const std::wstring lbl = TrimCopy(seg.substr(0, sp));
+                std::wstring num = TrimCopy(seg.substr(sp + 1));
+                if (!num.empty() && num.back() == L'%') num.pop_back();
+                if (!lbl.empty() && !num.empty()) {
+                    bool allDigits = true;
+                    for (wchar_t ch : num) {
+                        if (ch < L'0' || ch > L'9') { allDigits = false; break; }
+                    }
+                    if (allDigits) {
+                        const int pct = std::clamp(_wtoi(num.c_str()), 0, 100);
+                        out.push_back(BatteryPart{lbl, pct, false});
+                    }
+                }
+            }
+        }
+        if (sep == std::wstring::npos) break;
+        start = sep + 1;
+    }
+    return out;
+}
+
+void ApplyCustomBatteryNames(
+    BatterySnapshot& snapshot,
+    const std::map<std::wstring, std::wstring>& customNames) {
+    if (customNames.empty()) return;
+    for (auto& d : snapshot.devices) {
+        auto it = customNames.find(d.id);
+        if (it == customNames.end() && !d.containerId.empty()) {
+            it = customNames.find(d.containerId);
+        }
+        if (it != customNames.end()) {
+            const std::wstring trimmed = TrimCopy(it->second);
+            if (!trimmed.empty()) {
+                d.shortName = trimmed;
+                d.isRenamed = true;
+            }
+        }
     }
 }
 
@@ -463,6 +540,30 @@ void BatteryRegistry::UpsertReading(const BatteryReading& raw, int64_t nowUnixSe
     entry.bySource[r.source] = std::move(r);
 }
 
+bool BatteryRegistry::ForgetDevice(const std::wstring& id) {
+    if (id.empty()) return false;
+    const std::wstring normCid = NormalizeContainerId(id);
+    bool removed = false;
+    for (auto it = entries_.begin(); it != entries_.end();) {
+        bool match = (it->first == id) || (!normCid.empty() && it->second.containerId == normCid);
+        if (!match) {
+            for (const auto& [src, r] : it->second.bySource) {
+                if (r.id == id || (!normCid.empty() && r.containerId == normCid)) {
+                    match = true;
+                    break;
+                }
+            }
+        }
+        if (match) {
+            it = entries_.erase(it);
+            removed = true;
+        } else {
+            ++it;
+        }
+    }
+    return removed;
+}
+
 BatterySnapshot BatteryRegistry::BuildSnapshot(
     int64_t nowUnixSec,
     int staleAfterSec,
@@ -571,11 +672,14 @@ BatterySnapshot BatteryRegistry::BuildSnapshot(
             view.percent = std::clamp(bestFresh->percent, 0, 100);
             view.isCharging = bestFresh->isCharging;
             view.parts = bestFresh->parts;
+            view.partList = bestFresh->partList;
             view.updatedAtUnixSec = bestFresh->updatedAtUnixSec;
             view.freshness = BatteryFreshness::Fresh;
         } else if (bestStale) {
             view.percent = std::clamp(bestStale->percent, 0, 100);
             view.isCharging = bestStale->isCharging;
+            view.parts = bestStale->parts;
+            view.partList = bestStale->partList;
             view.updatedAtUnixSec = bestStale->updatedAtUnixSec;
             view.freshness = BatteryFreshness::Stale;
         } else {

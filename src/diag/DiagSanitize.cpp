@@ -462,4 +462,39 @@ std::string BuildStoredZip(const std::vector<ZipEntry>& entries, uint16_t dosTim
     return out;
 }
 
+std::wstring FormatBleUuid(uint32_t data1, uint16_t data2, uint16_t data3, const uint8_t data4[8]) {
+    static constexpr uint8_t kBluetoothBaseTail[8] = {0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB};
+    if ((data1 & 0xFFFF0000u) == 0 && data2 == 0x0000u && data3 == 0x1000u &&
+        std::equal(std::begin(kBluetoothBaseTail), std::end(kBluetoothBaseTail), data4)) {
+        wchar_t buf[16]{};
+        swprintf_s(buf, L"0x%04X", static_cast<unsigned>(data1 & 0xFFFFu));
+        return buf;
+    }
+    wchar_t buf[64]{};
+    swprintf_s(buf, L"%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+               data1, data2, data3,
+               data4[0], data4[1], data4[2], data4[3],
+               data4[4], data4[5], data4[6], data4[7]);
+    return buf;
+}
+
+bool IsListenHidCandidate(
+    const wireless::HidCollectionInfo& c,
+    const std::vector<wireless::DeviceProfile>& profiles) {
+    if (c.inLen <= 0) return false;
+    if (wireless::IsForbiddenCollection(c, profiles)) return false;
+    // Never capture standard keyboard/mouse/system/media keys.
+    if (c.usagePage == 0x0007) return false;
+    if (c.usagePage == 0x0001) {
+        return c.usage == 0x0004 || c.usage == 0x0005; // joystick / gamepad only
+    }
+    if (c.usagePage == 0x000C && c.usage == 0x0001) return false; // consumer media keys
+    if (c.usagePage >= 0xFF00) return true; // vendor-defined pages
+    if (c.usagePage == 0x0006 || c.usagePage == 0x0084 || c.usagePage == 0x0085 || !c.batteryUsages.empty()) {
+        return true; // generic device / power / battery collections
+    }
+    // Non-standard input channels (e.g., MI_02 000A:0000 with inLen >= 4 used by 2.4 GHz receivers).
+    return c.inLen >= 4;
+}
+
 } // namespace tamado::diag

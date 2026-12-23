@@ -13,6 +13,8 @@
 #include <utility>
 #include <vector>
 
+#include "battery/wireless/DeviceProfiles.h"
+
 namespace tamado::diag {
 
 struct DiagPrivacyContext {
@@ -60,5 +62,16 @@ struct ZipEntry {
 
 // A ZIP archive with "stored" (uncompressed) entries: readable by Explorer and GitHub.
 std::string BuildStoredZip(const std::vector<ZipEntry>& entries, uint16_t dosTime, uint16_t dosDate);
+
+// Decides whether a HID collection is safe and useful for passive --listen-hid capture
+// (vendor pages, gamepads, battery usages, and non-standard input channels with inLen >= 4,
+// while strictly excluding standard keyboard, mouse, and consumer media-key collections).
+bool IsListenHidCandidate(
+    const wireless::HidCollectionInfo& c,
+    const std::vector<wireless::DeviceProfile>& profiles);
+
+// Formats a Bluetooth GATT UUID compactly (e.g. "0x180F" for Bluetooth Base UUID,
+// or lowercase "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" for custom vendor UUIDs).
+std::wstring FormatBleUuid(uint32_t data1, uint16_t data2, uint16_t data3, const uint8_t data4[8]);
 
 } // namespace tamado::diag

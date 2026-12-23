@@ -61,6 +61,9 @@ struct PopupActions {
     std::function<void(const PopupQuickSlot&)> onRunQuickSlot;
     std::function<void(const std::wstring&)> onPinBatteryFirst;
     std::function<void(const std::wstring&)> onToggleBatteryInCapsule;
+    std::function<void(const std::wstring&)> onHideBattery;
+    std::function<void(const std::wstring&)> onForgetBattery;
+    std::function<void(const std::wstring&, const std::wstring&)> onRenameBattery;
     std::function<void(const std::wstring&)> onResetBatteryForecast;
     std::function<void(const std::string&)> onPinAiInCapsule;
     std::function<void(const std::string&)> onSetupAiProvider;
@@ -286,10 +289,11 @@ private:
     CameraSnapshot camera_{};
     LaptopPowerInfo laptopPower_{};
     RadioSnapshot radios_{};
-    std::vector<QuickButtonConfig> customButtons_ = {{L"Звук Windows", L"ms-settings:sound"}};
+    std::vector<QuickButtonConfig> customButtons_ = {{L"", L"ms-settings:sound"}};
     std::vector<PopupQuickSlot> quickSlots_ = DefaultPopupQuickSlots();
     std::vector<std::wstring> hiddenCapsuleBatteryIds_;
     std::vector<std::wstring> batteryPriorityIds_;
+    int batteryLowThreshold_ = 20;
     std::string capsuleQuotaProvider_;
     std::wstring availableUpdateVersion_;
     PopupActions actions_{};

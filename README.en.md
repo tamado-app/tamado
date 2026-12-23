@@ -29,18 +29,16 @@
 <p align="center">
   <sub>
     Direct links:
-    <a href="https://github.com/tamado-app/tamado/releases/download/v1.1.0/Tamado-1.1.0-win64-setup.exe">Installer (.exe)</a> ·
-    <a href="https://github.com/tamado-app/tamado/releases/download/v1.1.0/Tamado-1.1.0-win64-portable.zip">Portable (.zip)</a> ·
+    <a href="https://github.com/tamado-app/tamado/releases/download/v1.2.0/Tamado-1.2.0-win64-setup.exe">Installer (.exe)</a> ·
+    <a href="https://github.com/tamado-app/tamado/releases/download/v1.2.0/Tamado-1.2.0-win64-portable.zip">Portable (.zip)</a> ·
     No admin rights required ·
     <a href="https://github.com/tamado-app/tamado/releases/latest/download/SHA256SUMS.txt">SHA-256</a>
   </sub>
 </p>
 
 <p align="center">
-  <img src="docs/images/showcase-hero.png" alt="Tamado — floating glass control center and Windows 11 taskbar capsule" width="900" />
+  <img src="docs/images/en/showcase-hero.png" alt="Tamado — floating glass control center and Windows 11 taskbar capsule" width="900" />
 </p>
-
-> **Language note:** Tamado `v1.1.0` currently ships with a **Russian UI**. Full English localization is planned for an upcoming release.
 
 ---
 
@@ -49,29 +47,32 @@
 ## Highlights
 
 - **Taskbar Capsule:** sits cleanly next to the system tray (or across all monitors), showing device batteries, PC stats, live timers, and a reactive media equalizer. One-click mic mute, live webcam activity indicator, mouse-wheel volume control, and media gestures (**1× play/pause · 2× next · 3× previous**).
-- **Wireless Batteries with Forecast:** tracks mice, keyboards, headsets, and gamepads over Bluetooth, through 2.4 GHz receivers of popular brands (Logitech, Razer, Attack Shark, VGN / VXE, AULA, Rapoo, and more; extended beta support for SteelSeries, Corsair, HyperX, ASUS ROG, and Glorious can be enabled in Settings), and AirPods / Beats (left, right, and case) — and learns to estimate remaining runtime in hours or days. Missing a device? One-click diagnostics export with no personal data.
+- **Wireless Batteries with Forecast:** tracks mice, keyboards, headsets, and gamepads over Bluetooth, through 2.4 GHz receivers of popular brands (Logitech, Razer, Attack Shark, VGN / VXE, AULA, Rapoo, and more; extended beta support for SteelSeries, Corsair, HyperX, ASUS ROG, and Glorious can be enabled in Settings), and AirPods / Beats (`L · R · Case` chips) — and learns to estimate remaining runtime in hours or days. Rename, hide, or remove any device; export privacy-safe diagnostics in one click.
 - **Audio, Per-App Mixer & Mini-Player:** switch outputs and microphones in two clicks, adjust volume per app, and control playback with live album art.
 - **Focus (Pomodoro) & Keep Awake:** built-in Pomodoro timer with a glass completion toast and soft chime, plus custom keep-awake / keep-display-on timers visible right in the capsule.
+- **Quiet Opt-Out Notifications:** calm, anti-spam notices for low/critical battery, charged to 100%, AI quota status, and app updates — with an optional soft chime and automatic silence during fullscreen games and video. Toggle individual categories or disable all popups at once in Settings.
+- **Global Hotkeys *(optional)*:** toggle the panel on the cursor's monitor, mute/unmute your microphone, cycle audio outputs, or start/stop Focus from any app via native Windows `RegisterHotKey` (off by default, 0% idle CPU, no keyboard hooks).
 - **PC Telemetry & Quick Actions:** CPU, RAM, GPU usage & temperature, top processes on click, laptop display brightness & power modes, plus screenshot, screen recording, Bluetooth/Wi-Fi toggles, Task Manager, and custom app launchers.
 - **Optional AI Usage Limits:** local quota tracking for **Codex**, **Gemini (Antigravity)**, and **OpenCode** with zero terminal flicker — automatically hidden if no supported AI CLI is installed.
+- **Multilingual (English & Russian + Custom Locales):** both the app and installer match your Windows language automatically and switch instantly without restart; contribute or test new languages with a single JSON file ([docs/TRANSLATING.md](docs/TRANSLATING.md)).
 - **Make It Yours:** 4 surface styles (**Quiet Glass**, **Liquid Glass**, **Native Windows 11**, **Clean Solid**), dark & light themes, 5 fonts, 3 icon packs, custom accent colors, and a live-search Settings window (`Ctrl+F`).
 
 <p align="center">
-  <img src="docs/images/showcase-themes-capsule.png" alt="Tamado visual themes and taskbar capsule states" width="900" />
+  <img src="docs/images/en/showcase-themes-capsule.png" alt="Tamado visual themes and taskbar capsule states" width="900" />
 </p>
 
 <p align="center">
-  <img src="docs/images/showcase-settings.png" alt="Tamado Settings window with live search and preview" width="900" />
+  <img src="docs/images/en/showcase-settings.png" alt="Tamado Settings window with live search, notifications, and hotkeys" width="900" />
 </p>
 
 ---
 
 ## Installation & Updates
 
-1. **Standard Installer ([Tamado-1.1.0-win64-setup.exe](https://github.com/tamado-app/tamado/releases/download/v1.1.0/Tamado-1.1.0-win64-setup.exe)):**
+1. **Standard Installer ([Tamado-1.2.0-win64-setup.exe](https://github.com/tamado-app/tamado/releases/download/v1.2.0/Tamado-1.2.0-win64-setup.exe)):**
    - Installs without UAC into `%LOCALAPPDATA%\Tamado\`.
    - Adds a Start Menu shortcut, optional autostart, and clean uninstallation via Windows *Installed apps*.
-2. **Portable Mode ([Tamado-1.1.0-win64-portable.zip](https://github.com/tamado-app/tamado/releases/download/v1.1.0/Tamado-1.1.0-win64-portable.zip)):**
+2. **Portable Mode ([Tamado-1.2.0-win64-portable.zip](https://github.com/tamado-app/tamado/releases/download/v1.2.0/Tamado-1.2.0-win64-portable.zip)):**
    - Extract the `Tamado` folder anywhere and run `Tamado.exe`.
    - All settings stay inside `.\data\` thanks to the bundled `tamado.portable` marker.
 
@@ -85,7 +86,7 @@
 
 - **Zero telemetry** or background analytics.
 - **No UAC** and **no kernel drivers**.
-- Update checks talk strictly to official GitHub HTTPS endpoints; exported settings never include tokens or keys.
+- Update checks talk strictly to official GitHub HTTPS endpoints; exported settings and local crash logs never include personal data, usernames, tokens, or keys.
 
 ---
 
@@ -103,7 +104,7 @@
 pwsh -NoProfile -File scripts/check.ps1
 
 # Package release artifacts (setup.exe, portable.zip, SHA256SUMS.txt)
-pwsh -NoProfile -File scripts/package-release.ps1 -Version 1.1.0
+pwsh -NoProfile -File scripts/package-release.ps1 -Version 1.2.0
 ```
 
 </details>

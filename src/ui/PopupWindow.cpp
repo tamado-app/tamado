@@ -15,6 +15,7 @@
 
 #include "ai/AiQuotaLogic.h"
 #include "ai/MiniJson.h"
+#include "app/I18n.h"
 #include "app/QuickActions.h"
 #include "app/WinTheme.h"
 #include "battery/BatteryRegistry.h"
@@ -216,6 +217,15 @@ bool PopupWindow::Create(
     pcb.onToggleBatteryInCapsule = [this](const std::wstring& id) {
         if (actions_.onToggleBatteryInCapsule) actions_.onToggleBatteryInCapsule(id);
     };
+    pcb.onHideBattery = [this](const std::wstring& id) {
+        if (actions_.onHideBattery) actions_.onHideBattery(id);
+    };
+    pcb.onForgetBattery = [this](const std::wstring& id) {
+        if (actions_.onForgetBattery) actions_.onForgetBattery(id);
+    };
+    pcb.onRenameBattery = [this](const std::wstring& id, const std::wstring& name) {
+        if (actions_.onRenameBattery) actions_.onRenameBattery(id, name);
+    };
     pcb.onResetBatteryForecast = [this](const std::wstring& key) {
         if (actions_.onResetBatteryForecast) actions_.onResetBatteryForecast(key);
     };
@@ -325,6 +335,7 @@ void PopupWindow::ApplySettings(const UserConfig& config) {
     quickSlots_ = config.quickSlots;
     hiddenCapsuleBatteryIds_ = config.hiddenCapsuleBatteryIds;
     batteryPriorityIds_ = config.batteryPriorityIds;
+    batteryLowThreshold_ = std::clamp(config.batteryLowThreshold, 5, 50);
     capsuleQuotaProvider_ = config.capsuleQuotaProvider;
     keepAwakeShowInCapsule_ = config.keepAwakeShowInCapsule;
     keepAwakeCustomMinutes_ = std::clamp(config.keepAwakeCustomMinutes, 15, 720);
@@ -514,8 +525,20 @@ void PopupWindow::UpdateState(
     int64_t keepAwakeExpiresAtSec,
     const RadioSnapshot& radios,
     const FocusSnapshot& focus) {
-    const size_t oldBatRows = showBatteries_ ? batteries_.devices.size() : 0;
-    const size_t newBatRows = showBatteries ? batteries.devices.size() : 0;
+    auto batSig = [](bool show, const BatterySnapshot& snap) {
+        size_t shownCnt = 0;
+        size_t partsCnt = 0;
+        if (show) {
+            for (const auto& d : snap.devices) {
+                if (d.percent < 0) continue;
+                ++shownCnt;
+                if (d.isConnected && (!d.partList.empty() || !d.parts.empty())) ++partsCnt;
+            }
+        }
+        return std::pair<size_t, size_t>{shownCnt, partsCnt};
+    };
+    const auto oldBatRows = batSig(showBatteries_, batteries_);
+    const auto newBatRows = batSig(showBatteries, batteries);
     const size_t oldAiH = aiQuotas_.providers.size();
     const size_t newAiH = aiQuotas.providers.size();
     const bool oldHasBright = settings_.brightnessSlider && laptopPower_.hasBattery && laptopPower_.brightnessPercent >= 0;
@@ -705,15 +728,15 @@ void PopupWindow::RefreshTheme() {
 
 void PopupWindow::NavigateTo(const PanelTarget& target) {
     activeTarget_ = target;
-    const wchar_t* sectionName = L"Сводка";
+    std::wstring sectionName = Tr("popup.section.summary");
     switch(target.section) {
-    case PanelSection::Audio: sectionName=L"Звук"; break;
-    case PanelSection::Media: sectionName=L"Плеер"; break;
-    case PanelSection::Devices: sectionName=L"Устройства"; break;
-    case PanelSection::AiQuotas: sectionName=L"Лимиты ИИ"; break;
-    case PanelSection::System: sectionName=L"Система"; break;
-    case PanelSection::Focus: sectionName=L"Фокус"; break;
-    case PanelSection::KeepAwake: sectionName=L"Не спать"; break;
+    case PanelSection::Audio: sectionName=Tr("popup.section.audio"); break;
+    case PanelSection::Media: sectionName=Tr("popup.section.media"); break;
+    case PanelSection::Devices: sectionName=Tr("popup.section.devices"); break;
+    case PanelSection::AiQuotas: sectionName=Tr("popup.section.ai"); break;
+    case PanelSection::System: sectionName=Tr("popup.section.system"); break;
+    case PanelSection::Focus: sectionName=Tr("popup.section.focus"); break;
+    case PanelSection::KeepAwake: sectionName=Tr("popup.section.keep_awake"); break;
     default: break;
     }
     if(hwnd_) SetWindowTextW(hwnd_,(std::wstring(L"Tamado · ")+sectionName).c_str());
@@ -1033,7 +1056,7 @@ int PopupWindow::LayoutContent(bool draw) {
     if (draw) softCanvas_.SetFontFamily(appearance_.fontFamily);
     auto rect = [](int x,int y,int w,int h) { return RECT{x,y,x+w,y+h}; };
     auto fr = [](RECT r) { return D2D1::RectF(static_cast<float>(r.left),static_cast<float>(r.top),static_cast<float>(r.right),static_cast<float>(r.bottom)); };
-    auto fontDip = [ts](float size) { return std::max(10.5f, size * ts); };
+    auto fontDip = [ts](float size) { return std::max(9.5f, size * ts); };
     auto text = [&](const std::wstring& s,RECT r,D2D1_COLOR_F c,float size,DWRITE_FONT_WEIGHT wt=DWRITE_FONT_WEIGHT_NORMAL,bool trailing=false,bool tabular=false) {
         if (!draw || s.empty()) return;
         softCanvas_.DrawTextBlock(s.c_str(),fr(r),c,fontDip(size)*dpi_/96.f,wt,trailing?DWRITE_TEXT_ALIGNMENT_TRAILING:DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -1067,6 +1090,18 @@ int PopupWindow::LayoutContent(bool draw) {
     };
     auto measure = [&](const std::wstring& s,float size,DWRITE_FONT_WEIGHT wt) {
         return draw ? static_cast<int>(std::ceil(softCanvas_.MeasureText(s.c_str(),fontDip(size)*dpi_/96.f,wt))) : 0;
+    };
+    auto vecIcon = [&](icons::IconId id, float cx, float cy, float sizeDip, D2D1_COLOR_F c, bool preferFill = false) {
+        if (!draw) return;
+        const float sizePx = sizeDip * dpi_ / 96.f;
+        if (iconPack_ == CapsuleIconPack::Fluent) {
+            const float half = sizePx * 0.65f;
+            softCanvas_.DrawIcon(icons::GetIconSpec(id).fluentGlyph,
+                                 D2D1::RectF(cx - half, cy - half, cx + half, cy + half), c, sizePx);
+            return;
+        }
+        softCanvas_.DrawVectorIcon(id, iconPack_, cx, cy, sizePx, c,
+                                   preferFill && iconPack_ == CapsuleIconPack::Phosphor);
     };
     auto icon = [&](wchar_t g,RECT r,D2D1_COLOR_F c,float size) {
         if (!draw) return;
@@ -1262,7 +1297,7 @@ int PopupWindow::LayoutContent(bool draw) {
     auto percent = [](int v) { return v<0 ? std::wstring(L"—") : std::to_wstring(v)+L"%"; };
     auto quotaColor = [&](int r) { return r<0?muted:r<=10?crit:r<=30?warn:good; };
     auto windowShort = [](const AiQuotaWindow& q) {
-        return q.kind==AiWindowKind::Session5h ? std::wstring(L"5ч") : q.kind==AiWindowKind::Weekly ? std::wstring(L"Нед") : q.label;
+        return q.kind==AiWindowKind::Session5h ? Tr("unit.5h_short") : q.kind==AiWindowKind::Weekly ? Tr("unit.week_short") : q.label;
     };
     const auto now = static_cast<int64_t>(std::time(nullptr));
     const int gap = px(compact ? 8.f : 10.f);
@@ -1361,8 +1396,8 @@ int PopupWindow::LayoutContent(bool draw) {
         const int camW = showCam ? pillH : 0;
         const int camReserve = showCam ? (camW + px(6)) : 0;
         const int rowW = W - camReserve;
-        // Short labels ("G435" instead of "Наушники гар..."); the full name lives in the tooltip.
-        const std::wstring output = audio_.defaultOutputName.empty() ? L"Нет вывода"
+        // Short labels; the full name lives in the tooltip.
+        const std::wstring output = audio_.defaultOutputName.empty() ? Tr("popup.audio.no_output")
             : (audio_.defaultOutputShortName.empty() ? ShortenDeviceName(audio_.defaultOutputName) : audio_.defaultOutputShortName);
         const std::wstring micName = audio_.defaultInputShortName.empty() ? ShortenDeviceName(audio_.defaultInputName)
                                                                           : audio_.defaultInputShortName;
@@ -1539,8 +1574,8 @@ int PopupWindow::LayoutContent(bool draw) {
         const int tx = L + (art ? art + px(11) : 0), tw = std::max(px(40), (R - ctrlW - px(8)) - tx);
         if (compact) {
             const std::wstring compactText = copiedNow
-                ? std::wstring(L"Скопировано в буфер")
-                : ((media_.title.empty()?L"Медиасессия":media_.title)+(media_.artist.empty()?L"":L" · "+media_.artist));
+                ? Tr("popup.media.copied")
+                : ((media_.title.empty()?Tr("popup.media.session"):media_.title)+(media_.artist.empty()?L"":L" · "+media_.artist));
             text(compactText,rect(tx,top,tw,h),copiedNow?accent:fg,12.5f,DWRITE_FONT_WEIGHT_MEDIUM);
         } else {
             // Optically center Title + Artist stack vertically against the album cover.
@@ -1548,8 +1583,8 @@ int PopupWindow::LayoutContent(bool draw) {
             const int artistH = ph(16.f);
             const int stackGap = px(2.f);
             const int stackY = top + (h - (titleH + artistH + stackGap)) / 2;
-            text(media_.title.empty()?L"Медиасессия":media_.title,rect(tx,stackY,tw,titleH),fg,13.5f,DWRITE_FONT_WEIGHT_SEMI_BOLD);
-            text(copiedNow ? std::wstring(L"Скопировано в буфер") : media_.artist,rect(tx,stackY+titleH+stackGap,tw,artistH),copiedNow?accent:muted,11.5f);
+            text(media_.title.empty()?Tr("popup.media.session"):media_.title,rect(tx,stackY,tw,titleH),fg,13.5f,DWRITE_FONT_WEIGHT_SEMI_BOLD);
+            text(copiedNow ? Tr("popup.media.copied") : media_.artist,rect(tx,stackY+titleH+stackGap,tw,artistH),copiedNow?accent:muted,11.5f);
         }
         roundButton(rect(R-b*3-px(8),by,b,b),HitKind::MediaPrev,L'\xE892',false,accent,13.f);
         // Solid accent focus button with subtle tactile halo for Play/Pause.
@@ -1560,100 +1595,289 @@ int PopupWindow::LayoutContent(bool draw) {
 
     auto renderDevices = [&]() {
         if (!showBatteries_) return;
-        if (draw) sectionOffsets_[PanelSection::Devices]=y;
-        const auto& list = batteries_.devices;
+        if (draw) sectionOffsets_[PanelSection::Devices] = y;
+
+        // Unsupported / note-only entries (percent < 0) stay in Settings -> Devices, keeping the main panel clean.
+        std::vector<const BatteryDeviceView*> shown;
+        shown.reserve(batteries_.devices.size());
+        int unsupportedCount = 0;
+        for (const auto& d : batteries_.devices) {
+            if (d.percent >= 0) shown.push_back(&d);
+            else if (!d.note.empty()) ++unsupportedCount;
+        }
+
+        auto resolveParts = [](const BatteryDeviceView& d) -> std::vector<BatteryPart> {
+            if (!d.isConnected) return {};
+            if (!d.partList.empty()) return d.partList;
+            if (!d.parts.empty()) return ParseBatteryPartsString(d.parts);
+            return {};
+        };
+        auto compactForecastLabel = [](std::wstring s) -> std::wstring {
+            const std::wstring audioTail = Tr("battery.forecast.audio_suffix");
+            if (!audioTail.empty() && s.size() > audioTail.size() &&
+                s.compare(s.size() - audioTail.size(), audioTail.size(), audioTail) == 0) {
+                s.erase(s.size() - audioTail.size());
+            }
+            return s;
+        };
+        auto rowHeightFor = [&](const BatteryDeviceView& d) -> int {
+            if (compact) return ph(28.f);
+            const bool hasParts = d.isConnected && (!d.partList.empty() || !d.parts.empty());
+            if (hasParts) return ph(rich ? 64.f : 56.f);
+            return ph(rich ? 56.f : 48.f);
+        };
+
         const int devPad = compact ? px(10) : inner;
         const int titleGap = px(compact ? 4.f : 6.f);
-        const int titleH = ph(18), rowH = ph(compact ? 26.f : rich ? 52.f : 44.f);
-        const bool offerDiag = list.empty() && !batteries_.isRefreshing && static_cast<bool>(actions_.onExportDiagnostics);
+        const int titleH = ph(18);
+        const bool offerDiag = shown.empty() && !batteries_.isRefreshing && static_cast<bool>(actions_.onExportDiagnostics);
         const int emptyH = offerDiag ? ph(58) : ph(28);
-        const int top = y, h = devPad + titleH + titleGap + (list.empty() ? emptyH : static_cast<int>(list.size())*rowH) + devPad - px(2);
-        card(top,h);
+        int rowsTotalH = 0;
+        for (const auto* dp : shown) rowsTotalH += rowHeightFor(*dp);
+        const int top = y;
+        const int h = devPad + titleH + titleGap + (shown.empty() ? emptyH : rowsTotalH) + devPad - px(2);
+        card(top, h);
         int ry = top + devPad;
-        const std::wstring devHint = batteries_.isRefreshing ? L"Обновление…"
-            : (list.empty() ? L"" : std::to_wstring(list.size()) + L" устр.");
-        sectionTitle(ry,L"Устройства",devHint);
+        const std::wstring devHint = batteries_.isRefreshing ? Tr("popup.devices.refreshing")
+            : (shown.empty() ? L"" : TrPlural("popup.devices.count", static_cast<int64_t>(shown.size())));
+        sectionTitle(ry, Tr("popup.devices.title"), devHint);
         ry += titleH + titleGap;
-        if (list.empty()) {
-            text(batteries_.isRefreshing?L"Ищем устройства…":L"Нет устройств с данными о заряде",rect(L,ry,W,ph(24)),muted,12.f);
+        if (shown.empty()) {
+            const std::wstring emptyMsg = batteries_.isRefreshing
+                ? Tr("popup.devices.searching")
+                : Tr(unsupportedCount > 0 ? "popup.devices.unsupported_hint" : "popup.devices.empty");
+            text(emptyMsg, rect(L, ry, W, ph(24)), muted, 12.f);
             if (offerDiag) {
-                // Hint for an unknown 2.4 GHz receiver: a safe report the user can attach on GitHub.
-                const std::wstring label = L"Донгл не найден? Собрать диагностику";
+                const std::wstring label = Tr("popup.devices.diag_btn");
                 const int bw = std::min(W, static_cast<int>(measure(label, 11.5f, DWRITE_FONT_WEIGHT_MEDIUM)) + px(22));
                 const RECT br = rect(L, ry + ph(26), bw, ph(26));
                 pill(br, HitKind::ExportDiagnostics, false);
                 text(label, rect(L + px(11), ry + ph(26), bw - px(14), ph(26)), fg, 11.5f, DWRITE_FONT_WEIGHT_MEDIUM);
             }
         }
-        for (const auto& d : list) {
+        for (const auto* dp : shown) {
+            const auto& d = *dp;
+            const int rowH = rowHeightFor(d);
             if (draw) itemOffsets_[d.id] = ry;
-            const RECT r = rect(L-px(6),ry,W+px(12),rowH); const int idx = target(r,HitKind::SelectDevice,d.id);
+            const RECT r = rect(L - px(6), ry, W + px(12), rowH);
+            const int idx = target(r, HitKind::SelectDevice, d.id);
             if (draw) deviceRowRects_[d.id] = r;
             if (draw) {
-                const float hRow = AnimateValue(L"row/dev/" + d.id, (idx>=0 && hoveredIndex_==idx) ? 1.0f : 0.0f, design::Motion::kHoverMs);
-                if (hRow > 0.01f) fill(r,9.f,D2D1::ColorF(hoverFill.r,hoverFill.g,hoverFill.b,hoverFill.a*hRow));
+                const float hRow = AnimateValue(L"row/dev/" + d.id, (idx >= 0 && hoveredIndex_ == idx) ? 1.0f : 0.0f, design::Motion::kHoverMs);
+                if (hRow > 0.01f) fill(r, 9.f, D2D1::ColorF(hoverFill.r, hoverFill.g, hoverFill.b, hoverFill.a * hRow));
             }
-            const auto vc = d.isLow ? (d.percent<=10?crit:warn) : fg;
+            const auto vc = d.isLow ? (d.percent <= 10 ? crit : warn) : fg;
             const std::wstring name = d.shortName.empty() ? d.name : d.shortName;
-            const std::wstring srcLabel = !d.isConnected ? std::wstring(L"Отключено") : FormatBatterySource(d.source);
-            const std::wstring ageLabel = FormatBatteryAge(d.updatedAtUnixSec, now);
             const bool showForecast = !d.isCharging && d.isConnected && !d.forecastText.empty();
-            std::wstring sub = (d.isCharging ? std::wstring(L"Заряжается · ") : L"") + srcLabel + L" · " + ageLabel;
-            if (d.percent < 0 && !d.note.empty()) sub = d.note;  // e.g. "подключите по Bluetooth"
-            if (d.percent >= 0 && d.isConnected && !d.parts.empty()) {
-                // AirPods-like devices: the parts replace the source label ("Л 80 · П 70 · Кейс 40 · 1 мин").
-                sub = (d.isCharging ? std::wstring(L"Заряжается · ") : L"") + d.parts + L" · " + ageLabel;
-            }
-            if (showForecast) {
-                sub += L" · " + d.forecastText;
-            }
+            const std::wstring fcShort = showForecast ? compactForecastLabel(d.forecastText) : L"";
             const std::wstring value = percent(d.percent);
+
             if (compact) {
-                icon(BatteryCategoryGlyph(d.category),rect(L,ry,px(20),rowH),d.isLow?vc:muted,14.f);
+                vecIcon(icons::IconForDeviceCategory(d.category),
+                        static_cast<float>(L + px(10)), static_cast<float>(ry) + rowH * 0.5f,
+                        14.f, d.isLow ? vc : muted);
                 const int valueW = px(38);
                 const int boltW = d.isCharging ? px(13) : 0;
-                const int barW = px(46);
+                const int barW = px(44);
                 const int barX = R - valueW - boltW - px(8) - barW;
+                int rightLimit = barX - px(8);
+                if (showForecast && !fcShort.empty()) {
+                    const int fcTextW = measure(fcShort, 9.8f, DWRITE_FONT_WEIGHT_NORMAL);
+                    const int fcBlockW = px(13) + fcTextW;
+                    if (rightLimit - (L + px(24)) > fcBlockW + px(64)) {
+                        const int fcX = rightLimit - fcBlockW;
+                        vecIcon(icons::IconId::Clock, static_cast<float>(fcX + px(5)),
+                                static_cast<float>(ry) + rowH * 0.5f, 9.8f, muted);
+                        text(fcShort, rect(fcX + px(12), ry, fcTextW + px(2), rowH), muted, 9.8f);
+                        rightLimit = fcX - px(6);
+                    }
+                }
                 const int nx = L + px(24);
-                const int nw = std::max(px(40), barX - px(10) - nx);
-                text(name,rect(nx,ry,nw,rowH),fg,12.5f,DWRITE_FONT_WEIGHT_MEDIUM);
+                const int nw = std::max(px(40), rightLimit - nx);
+                text(name, rect(nx, ry, nw, rowH), fg, 12.5f, DWRITE_FONT_WEIGHT_MEDIUM);
                 bar(barX, ry + (rowH - px(3.f)) / 2, barW, d.percent, L"battery/" + d.id,
                     d.isLow ? vc : (d.isCharging ? accent : neutralBar), 3.f);
                 if (d.isCharging) {
-                    icon(L'\xE945', rect(R - valueW - boltW, ry, boltW, rowH), accent, 10.5f);
+                    vecIcon(icons::IconId::PowerMax,
+                            static_cast<float>(R - valueW - boltW * 0.5f), static_cast<float>(ry) + rowH * 0.5f,
+                            11.f, accent, true);
                 }
-                rollingNumber(L"num/bat/"+d.id, value, d.percent, rect(R-valueW,ry,valueW,rowH), vc, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, true);
+                rollingNumber(L"num/bat/" + d.id, value, d.percent, rect(R - valueW, ry, valueW, rowH), vc, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, true);
             } else {
                 const int badge = px(rich ? 34.f : 30.f);
-                const RECT br = rect(L, ry + (rowH - badge)/2, badge, badge);
+                const RECT br = rect(L, ry + (rowH - badge) / 2, badge, badge);
                 if (draw && !hc) {
-                    const auto bFill = d.isLow ? D2D1::ColorF(vc.r,vc.g,vc.b,dark_?.15f:.11f) : pal.surface.controlRest;
+                    const auto bFill = d.isLow ? D2D1::ColorF(vc.r, vc.g, vc.b, dark_ ? .15f : .11f) : pal.surface.controlRest;
                     fill(br, nativeWin11 ? 6.f : 8.5f, bFill);
                 }
-                icon(BatteryCategoryGlyph(d.category),br,d.isLow?vc:fg,rich?17.f:15.5f);
-                const int nx = L + badge + px(10), valueW = px(rich ? 70.f : 60.f), nw = R - valueW - px(12) - nx;
-                if (draw && measure(sub, 11.f, DWRITE_FONT_WEIGHT_NORMAL) > nw) {
-                    if (showForecast) {
-                        sub = srcLabel + L" · " + d.forecastText;
-                        if (measure(sub, 11.f, DWRITE_FONT_WEIGHT_NORMAL) > nw) {
-                            sub = d.forecastText;
+                vecIcon(icons::IconForDeviceCategory(d.category),
+                        static_cast<float>(br.left + br.right) * 0.5f,
+                        static_cast<float>(br.top + br.bottom) * 0.5f,
+                        rich ? 17.5f : 16.f, d.isLow ? vc : fg);
+
+                const int valueW = px(rich ? 74.f : 66.f);
+                const int nx = L + badge + px(10);
+                const int nw = std::max(px(80), R - valueW - px(10) - nx);
+                const float nameSize = rich ? 14.f : 13.f;
+                const float valueSize = rich ? 17.f : 15.f;
+                const auto parts = resolveParts(d);
+
+                if (!parts.empty()) {
+                    // Composite device (AirPods / Beats / TWS / ZMK): name + crisp mini-chips with per-part bar & bolt.
+                    const int line1H = ph(rich ? 21.f : 19.f);
+                    const int chipH = ph(rich ? 22.f : 20.f);
+                    const int stackGap = px(4.f);
+                    const int stackY = ry + (rowH - (line1H + stackGap + chipH)) / 2;
+                    text(name, rect(nx, stackY, nw, line1H), fg, nameSize, DWRITE_FONT_WEIGHT_MEDIUM);
+
+                    const int chipY = stackY + line1H + stackGap;
+                    const int chipGap = px(5.f);
+                    const float chipFont = rich ? 10.5f : 10.f;
+                    int chipPadX = px(6.f);
+
+                    // Compute natural chip widths and gently tighten padding if 3 chips exceed available width.
+                    struct ChipMetric {
+                        int lblW = 0;
+                        int pctW = 0;
+                        int boltW = 0;
+                        int w = 0;
+                    };
+                    std::vector<ChipMetric> cm(parts.size());
+                    auto computeChipWidths = [&](int padX) -> int {
+                        int sum = 0;
+                        for (size_t i = 0; i < parts.size(); ++i) {
+                            const auto& p = parts[i];
+                            const std::wstring pctStr = std::to_wstring(p.percent) + L"%";
+                            cm[i].lblW = measure(p.label, chipFont, DWRITE_FONT_WEIGHT_NORMAL);
+                            cm[i].pctW = measure(pctStr, chipFont, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+                            cm[i].boltW = p.isCharging ? px(10.f) : 0;
+                            cm[i].w = padX * 2 + cm[i].lblW + px(3.f) + cm[i].boltW + cm[i].pctW;
+                            if (i > 0) sum += chipGap;
+                            sum += cm[i].w;
                         }
-                    } else if (d.isCharging) {
-                        sub = L"Заряжается · " + srcLabel;
+                        return sum;
+                    };
+                    if (draw) {
+                        if (computeChipWidths(chipPadX) > nw) {
+                            chipPadX = px(4.f);
+                            computeChipWidths(chipPadX);
+                        }
+                        int cx = nx;
+                        for (size_t i = 0; i < parts.size(); ++i) {
+                            const auto& p = parts[i];
+                            if (cx + px(28) > nx + nw) break;
+                            const int cw = std::min(cm[i].w, (nx + nw) - cx);
+                            const RECT cr = rect(cx, chipY, cw, chipH);
+                            const bool pLow = (p.percent >= 0 && p.percent <= batteryLowThreshold_ && !p.isCharging);
+                            const bool pCrit = pLow && (p.percent <= 10);
+                            const auto pBarCol = pLow ? (pCrit ? crit : warn) : (p.isCharging ? accent : neutralBar);
+                            const auto pBgCol = pLow ? (pCrit ? pal.semantic.criticalSoft : pal.semantic.warningSoft)
+                                                     : pal.surface.controlRest;
+                            const auto pLblCol = pLow ? pBarCol : muted;
+                            const auto pPctCol = pLow ? pBarCol : fg;
+                            fill(cr, 5.5f, pBgCol, hc ? pLblCol : D2D1::ColorF(0, 0, 0, 0));
+
+                            const int textAreaH = chipH - px(3.f);
+                            int tx = cx + chipPadX;
+                            text(p.label, rect(tx, chipY, cm[i].lblW + px(2), textAreaH), pLblCol, chipFont, DWRITE_FONT_WEIGHT_NORMAL);
+                            tx += cm[i].lblW + px(3.f);
+                            if (p.isCharging) {
+                                vecIcon(icons::IconId::PowerMax,
+                                        static_cast<float>(tx + px(4.5f)),
+                                        static_cast<float>(chipY) + textAreaH * 0.5f,
+                                        9.f, accent, true);
+                                tx += cm[i].boltW;
+                            }
+                            const std::wstring pctStr = std::to_wstring(p.percent) + L"%";
+                            const int remW = std::max(px(14), (cx + cw - chipPadX) - tx);
+                            text(pctStr, rect(tx, chipY, remW, textAreaH), pPctCol, chipFont, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+
+                            // Thin bottom progress bar inside each mini-chip.
+                            const int pbInset = px(4.f);
+                            const int pbW = std::max(px(10), cw - pbInset * 2);
+                            const int pbH = std::max(2, px(2.f));
+                            softCanvas_.FillProgressBar(
+                                static_cast<float>(cx + pbInset),
+                                static_cast<float>(chipY + chipH - pbH - px(1.f)),
+                                static_cast<float>(pbW),
+                                static_cast<float>(pbH),
+                                std::clamp(static_cast<float>(p.percent) / 100.f, 0.f, 1.f),
+                                track, pBarCol);
+
+                            cx += cw + chipGap;
+                        }
                     }
-                    if (d.percent >= 0 && d.isConnected && !d.parts.empty()) sub = d.parts;
+                } else {
+                    // Regular single-battery device: clean name + quiet link icon & human transport (age only when stale/offline).
+                    const int line1H = ph(rich ? 21.f : 19.f);
+                    const int line2H = ph(rich ? 17.f : 15.f);
+                    const int stackY = ry + (rowH - (line1H + line2H + px(2))) / 2;
+                    text(name, rect(nx, stackY, nw, line1H), fg, nameSize, DWRITE_FONT_WEIGHT_MEDIUM);
+
+                    const int subY = stackY + line1H + px(2);
+                    const bool isAged = (d.freshness == BatteryFreshness::Stale) ||
+                                        (d.updatedAtUnixSec > 0 && now > d.updatedAtUnixSec && (now - d.updatedAtUnixSec) >= 900);
+                    std::wstring sub;
+                    if (!d.isConnected) {
+                        sub = Tr("popup.devices.offline");
+                        if (d.updatedAtUnixSec > 0) sub += L" · " + FormatBatteryAge(d.updatedAtUnixSec, now);
+                    } else {
+                        sub = FormatBatteryTransport(d.source);
+                        if (d.isCharging) {
+                            sub += Tr("popup.devices.charging_dot");
+                        } else if (isAged && d.updatedAtUnixSec > 0) {
+                            sub += L" · " + FormatBatteryAge(d.updatedAtUnixSec, now);
+                        }
+                    }
+                    int subX = nx;
+                    if (d.isConnected) {
+                        vecIcon(icons::IconForBatterySource(d.source),
+                                static_cast<float>(nx + px(5.5f)),
+                                static_cast<float>(subY) + line2H * 0.5f,
+                                10.5f, d.isCharging ? accent : muted);
+                        subX = nx + px(15);
+                    }
+                    text(sub, rect(subX, subY, std::max(px(30), nx + nw - subX), line2H), muted, 11.f);
                 }
-                const float nameSize = rich ? 14.f : 13.f, valueSize = rich ? 17.5f : 15.f;
-                const int line1H = ph(rich ? 21.f : 19.f);
-                const int line2H = ph(rich ? 17.f : 15.f);
-                const int stackY = ry + (rowH - (line1H + line2H + px(1))) / 2;
-                text(name,rect(nx,stackY,nw,line1H),fg,nameSize,DWRITE_FONT_WEIGHT_MEDIUM);
-                text(sub,rect(nx,stackY+line1H+px(1),nw,line2H),muted,11.f);
-                rollingNumber(L"num/bat/"+d.id, value, d.percent, rect(R-valueW,stackY,valueW,line1H), vc, valueSize, DWRITE_FONT_WEIGHT_SEMI_BOLD, true);
-                const float barThick = rich ? 4.5f : 3.5f;
-                const int barY = stackY + line1H + px(1) + (line2H - px(barThick)) / 2;
-                bar(R-valueW,barY,valueW,d.percent,L"battery/"+d.id,d.isLow?vc:(d.isCharging?accent:neutralBar),barThick);
-                if (d.isCharging) icon(L'\xE945',rect(R-px(16)-measure(value,valueSize,DWRITE_FONT_WEIGHT_SEMI_BOLD),stackY,px(14),line1H),accent,11.f);
+
+                // Right column: percentage (+ charging bolt) + progress bar + quiet forecast with active-pack clock right underneath.
+                const int pctH = ph(rich ? 20.f : 18.f);
+                const float barThick = rich ? 4.f : 3.5f;
+                const int barPxH = std::max(2, px(barThick));
+                const int fcH = showForecast ? ph(14.f) : 0;
+                const int barGap = px(3.f);
+                const int fcGap = showForecast ? px(3.f) : 0;
+                const int rightTotalH = pctH + barGap + barPxH + fcGap + fcH;
+                const int rightTop = ry + (rowH - rightTotalH) / 2;
+
+                rollingNumber(L"num/bat/" + d.id, value, d.percent,
+                              rect(R - valueW, rightTop, valueW, pctH), vc, valueSize, DWRITE_FONT_WEIGHT_SEMI_BOLD, true);
+                if (d.isCharging) {
+                    const int valWpx = measure(value, valueSize, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+                    vecIcon(icons::IconId::PowerMax,
+                            static_cast<float>(R - valWpx - px(9.f)),
+                            static_cast<float>(rightTop) + pctH * 0.5f,
+                            11.5f, accent, true);
+                }
+                const int barY = rightTop + pctH + barGap;
+                bar(R - valueW, barY, valueW, d.percent, L"battery/" + d.id,
+                    d.isLow ? vc : (d.isCharging ? accent : neutralBar), barThick);
+
+                if (showForecast && !fcShort.empty()) {
+                    const int fcY = barY + barPxH + fcGap;
+                    const float fcFont = rich ? 10.2f : 9.8f;
+                    const int fcTextW = measure(fcShort, fcFont, DWRITE_FONT_WEIGHT_NORMAL);
+                    const int iconW = px(11.f);
+                    const int iconGap = px(3.f);
+                    const int totalFcW = std::min(valueW + px(6), iconW + iconGap + fcTextW);
+                    const int fcStartX = R - totalFcW;
+                    vecIcon(icons::IconId::Clock,
+                            static_cast<float>(fcStartX) + iconW * 0.5f,
+                            static_cast<float>(fcY) + fcH * 0.5f,
+                            9.6f, muted);
+                    text(fcShort, rect(fcStartX + iconW + iconGap, fcY, std::max(px(16), R - (fcStartX + iconW + iconGap)), fcH),
+                         muted, fcFont, DWRITE_FONT_WEIGHT_NORMAL, true);
+                }
             }
             ry += rowH;
         }
@@ -1661,11 +1885,11 @@ int PopupWindow::LayoutContent(bool draw) {
     };
 
     auto aiProblemBadge = [](const AiProviderSnapshot& p) -> std::wstring {
-        if (p.status == AiQuotaStatus::AuthRequired) return L"нужен вход";
-        if (p.status == AiQuotaStatus::RateLimited) return L"пауза 429";
+        if (p.status == AiQuotaStatus::AuthRequired) return Tr("popup.ai.badge.auth");
+        if (p.status == AiQuotaStatus::RateLimited) return Tr("popup.ai.badge.rate_limited");
         if (p.status == AiQuotaStatus::Unavailable &&
-            (p.providerId == "antigravity" || p.providerId == "codex")) return L"не настроен";
-        if (p.stale || p.status == AiQuotaStatus::Stale) return L"устарели";
+            (p.providerId == "antigravity" || p.providerId == "codex")) return Tr("popup.ai.badge.not_setup");
+        if (p.stale || p.status == AiQuotaStatus::Stale) return Tr("popup.ai.badge.stale");
         return FormatQuotaStatus(p.status);
     };
 
@@ -1712,20 +1936,20 @@ int PopupWindow::LayoutContent(bool draw) {
         const int col5hX = colWeekX - colGapX - colW;
 
         const int titleW = list.empty() ? cW : std::max(px(64), col5hX - cL - px(4));
-        text(L"ИИ-лимиты", rect(cL, ry, titleW, titleH), muted, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        text(Tr("popup.ai.title"), rect(cL, ry, titleW, titleH), muted, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         if (!list.empty()) {
-            text(L"5ч", rect(col5hX, ry, colW, titleH), muted, 10.5f, DWRITE_FONT_WEIGHT_MEDIUM, true);
-            text(L"Нед", rect(colWeekX, ry, colW, titleH), muted, 10.5f, DWRITE_FONT_WEIGHT_MEDIUM, true);
+            text(Tr("unit.5h_short"), rect(col5hX, ry, colW, titleH), muted, 10.5f, DWRITE_FONT_WEIGHT_MEDIUM, true);
+            text(Tr("unit.week_short"), rect(colWeekX, ry, colW, titleH), muted, 10.5f, DWRITE_FONT_WEIGHT_MEDIUM, true);
             if (!inSplit && aiQuotas_.isRefreshing) {
-                text(L"Обновл…", rect(cR - cdW, ry, cdW, titleH), muted, 10.f, DWRITE_FONT_WEIGHT_NORMAL, true);
+                text(Tr("popup.ai.refreshing_short"), rect(cR - cdW, ry, cdW, titleH), muted, 10.f, DWRITE_FONT_WEIGHT_NORMAL, true);
             }
         } else if (aiQuotas_.isRefreshing) {
-            text(L"Обновление…", rect(cL + cW / 2, ry, cW / 2, titleH), muted, 10.5f, DWRITE_FONT_WEIGHT_NORMAL, true);
+            text(Tr("popup.ai.refreshing"), rect(cL + cW / 2, ry, cW / 2, titleH), muted, 10.5f, DWRITE_FONT_WEIGHT_NORMAL, true);
         }
 
         ry += titleH + px(5);
         if (list.empty()) {
-            text(aiQuotas_.isRefreshing ? L"Получаем лимиты…" : L"Включается в настройках",
+            text(Tr(aiQuotas_.isRefreshing ? "popup.ai.loading" : "popup.ai.enable_in_settings_short"),
                  rect(cL, ry, cW, ph(26)), muted, 11.5f);
             return;
         }
@@ -1819,9 +2043,9 @@ int PopupWindow::LayoutContent(bool draw) {
         const int top = y, h = inner + titleH + px(6) + contentH + inner - px(2);
         card(top,h);
         int ry = top + inner;
-        sectionTitle(ry,L"ИИ-лимиты",aiQuotas_.isRefreshing?L"Обновление…":L"");
+        sectionTitle(ry,Tr("popup.ai.title"),aiQuotas_.isRefreshing?Tr("popup.ai.refreshing"):L"");
         ry += titleH + px(6);
-        if (list.empty()) text(aiQuotas_.isRefreshing?L"Получаем лимиты…":L"Источники включаются в настройках",rect(L,ry,W,ph(28)),muted,12.f);
+        if (list.empty()) text(Tr(aiQuotas_.isRefreshing?"popup.ai.loading":"popup.ai.enable_in_settings"),rect(L,ry,W,ph(28)),muted,12.f);
         for (size_t i = 0; i < list.size(); ++i) {
             const auto& p = list[i];
             const bool soloRow = (list.size() % 2 == 1) && (i == list.size() - 1);
@@ -1833,8 +2057,9 @@ int PopupWindow::LayoutContent(bool draw) {
             const auto id = ProviderIdentity(p);
             const std::wstring name = p.providerId=="antigravity" ? std::wstring(L"Gemini") : p.label;
             const bool fresh = !p.stale && p.status==AiQuotaStatus::Ok;
+            const bool aiAged = p.asOfUnixSec > 0 && now > p.asOfUnixSec && (now - p.asOfUnixSec) >= 900;
             const std::wstring badge = !fresh ? aiProblemBadge(p)
-                : (!p.plan.empty() && p.plan != name ? p.plan : FormatQuotaAge(p.asOfUnixSec,now));
+                : (!p.plan.empty() && p.plan != name ? p.plan : (aiAged ? FormatQuotaAge(p.asOfUnixSec, now) : L""));
             if (draw) {
                 itemOffsets_[id] = ty;
                 if (MatchesProvider(activeTarget_.id,p)) itemOffsets_[activeTarget_.id] = ty;
@@ -1852,7 +2077,7 @@ int PopupWindow::LayoutContent(bool draw) {
                 const bool canSetup = (p.providerId == "antigravity" || p.providerId == "codex") &&
                                       (p.status == AiQuotaStatus::Unavailable || p.status == AiQuotaStatus::AuthRequired);
                 const std::wstring hint = canSetup
-                    ? (p.status == AiQuotaStatus::AuthRequired ? L"Нажмите, чтобы войти" : L"Нажмите для установки")
+                    ? Tr(p.status == AiQuotaStatus::AuthRequired ? "popup.ai.click_sign_in" : "popup.ai.click_install")
                     : FormatQuotaStatus(p.status);
                 text(hint, rect(ix, ty + ph(38), iw, ph(24)), canSetup ? accent : muted, 11.5f);
                 continue;
@@ -1919,7 +2144,7 @@ int PopupWindow::LayoutContent(bool draw) {
 
         const bool sysOpen = popover_.IsVisible() && popover_.Kind() == PopoverKind::SystemDetail;
         int ry = boxTop + padV;
-        text(L"Система", rect(sL, ry, sW, titleH), muted, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        text(Tr("popup.system.title"), rect(sL, ry, sW, titleH), muted, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         ry += titleH + px(5);
 
         const int availRowsH = (boxTop + boxH - padV + px(2)) - ry;
@@ -2058,8 +2283,8 @@ int PopupWindow::LayoutContent(bool draw) {
                                 fg, vFont, DWRITE_FONT_WEIGHT_SEMI_BOLD, false);
                 return;
             }
-            // Normal modern micro-cell (~64 DIP): full 8 DIP horizontal & 6 DIP vertical padding inside highlight pill.
-            const int padInX = px(8);
+            // Normal modern micro-cell (~64 DIP): clean padding + adaptive RAM/GPU hint that never clips with "...".
+            const int padInX = px(7);
             const int padInY = px(6);
             const int contentL = cx + padInX;
             const int contentR = cx + cw - padInX;
@@ -2073,16 +2298,18 @@ int PopupWindow::LayoutContent(bool draw) {
                     static_cast<float>(row1Y + row1H * 0.5f),
                     static_cast<float>(icSz), sysOpen ? accent : (warnHot ? warn : muted), false);
             }
-            const int lblX = contentL + icSz + px(5);
-            const int lblW = std::max(px(18), measure(label, 10.5f, DWRITE_FONT_WEIGHT_MEDIUM) + px(2));
+            const int lblX = contentL + icSz + px(4);
+            const int lblW = std::max(px(18), measure(label, 10.5f, DWRITE_FONT_WEIGHT_MEDIUM) + px(1));
             text(label, rect(lblX, row1Y, lblW, row1H), sysOpen ? accent : muted, 10.5f, DWRITE_FONT_WEIGHT_MEDIUM);
             bool hintOnBottom = false;
-            if (!hint.empty()) {
-                const int hx = lblX + lblW + px(3);
+            std::wstring drawHint = hint;
+            const float hintFont = 9.8f;
+            if (!drawHint.empty()) {
+                const int hx = lblX + lblW + px(2);
                 const int hw = contentR - hx;
-                const int hintNeed = measure(hint, 10.f, DWRITE_FONT_WEIGHT_NORMAL);
-                if (hw >= hintNeed + px(1)) {
-                    text(hint, rect(hx, row1Y, hw, row1H), muted, 10.f, DWRITE_FONT_WEIGHT_NORMAL, true, true);
+                const int hintNeed = measure(drawHint, hintFont, DWRITE_FONT_WEIGHT_NORMAL);
+                if (hw >= hintNeed + px(3)) {
+                    text(drawHint, rect(hx, row1Y, hw, row1H), muted, hintFont, DWRITE_FONT_WEIGHT_NORMAL, true, false);
                 } else {
                     hintOnBottom = true;
                 }
@@ -2096,8 +2323,13 @@ int PopupWindow::LayoutContent(bool draw) {
                 const int bhX = contentL + valNeed + px(4);
                 const int bhW = contentR - bhX;
                 crossfadeNumber(L"num/sys/" + key, val, level, rect(contentL, valY, std::min(contentW, valNeed + px(4)), valH), fg, vFont, DWRITE_FONT_WEIGHT_SEMI_BOLD, false);
-                if (bhW >= px(20)) {
-                    text(hint, rect(bhX, valY + px(2), bhW, std::max(px(12), valH - px(2))), muted, 9.8f, DWRITE_FONT_WEIGHT_NORMAL, true, true);
+                if (measure(drawHint, hintFont, DWRITE_FONT_WEIGHT_NORMAL) + px(2) > bhW) {
+                    const std::wstring gbSuffix = L" " + Tr("unit.gb");
+                    const size_t gbPos = drawHint.find(gbSuffix);
+                    if (gbPos != std::wstring::npos) drawHint.erase(gbPos);
+                }
+                if (bhW >= measure(drawHint, hintFont, DWRITE_FONT_WEIGHT_NORMAL) + px(2)) {
+                    text(drawHint, rect(bhX, valY + px(2), bhW, std::max(px(12), valH - px(2))), muted, hintFont, DWRITE_FONT_WEIGHT_NORMAL, true, false);
                 }
             } else {
                 crossfadeNumber(L"num/sys/" + key, val, level, rect(contentL, valY, contentW, valH), fg, vFont, DWRITE_FONT_WEIGHT_SEMI_BOLD, false);
@@ -2110,8 +2342,8 @@ int PopupWindow::LayoutContent(bool draw) {
         std::wstring ramHint;
         if (sensors_.ramTotalGb > 0.0) {
             wchar_t buf[32]{};
-            swprintf_s(buf, L"%.0f/%.0f ГБ", std::round(sensors_.ramUsedGb), std::round(sensors_.ramTotalGb));
-            ramHint = buf;
+            swprintf_s(buf, L"%.0f/%.0f", std::round(sensors_.ramUsedGb), std::round(sensors_.ramTotalGb));
+            ramHint = std::wstring(buf) + L" " + Tr("unit.gb");
         }
         std::wstring gpuVal = percent(sensors_.gpuPercent);
         std::wstring gpuHint;
@@ -2383,8 +2615,8 @@ int PopupWindow::LayoutContent(bool draw) {
         }
 
         if (ResolvePowerModeVisible(settings_.powerModeButton, laptopPower_.hasBattery)) {
-            const wchar_t* modeLbl = laptopPower_.powerMode == PowerModePreset::Quiet ? L"Тихий"
-                                   : laptopPower_.powerMode == PowerModePreset::Performance ? L"Макс" : L"Баланс";
+            const std::wstring modeLbl = Tr(laptopPower_.powerMode == PowerModePreset::Quiet ? "popup.power.quiet"
+                                          : laptopPower_.powerMode == PowerModePreset::Performance ? "popup.power.max" : "popup.power.balanced");
             const icons::IconId modeIc = laptopPower_.powerMode == PowerModePreset::Quiet ? icons::IconId::PowerQuiet
                                        : laptopPower_.powerMode == PowerModePreset::Performance ? icons::IconId::PowerMax
                                                                                                 : icons::IconId::PowerBalanced;
@@ -2413,7 +2645,7 @@ int PopupWindow::LayoutContent(bool draw) {
                        (keepAwake_ == KeepAwakeMode::DisplayAndSystem && s.type == QuickActionType::KeepDisplay));
             });
         if (keepAwake_ != KeepAwakeMode::Off && !hasAwakeSlot) {
-            std::wstring awLbl = keepAwake_ == KeepAwakeMode::DisplayAndSystem ? L"Экран вкл" : L"Не спать";
+            std::wstring awLbl = Tr(keepAwake_ == KeepAwakeMode::DisplayAndSystem ? "popup.quick.display_on" : "popup.quick.keep_awake");
             if (keepAwakeExpiresAtSec_ > now) {
                 const auto rem = FormatKeepAwakeRemaining(static_cast<int>(keepAwakeExpiresAtSec_ - now));
                 if (!rem.empty()) awLbl += L" " + rem;
@@ -2431,7 +2663,7 @@ int PopupWindow::LayoutContent(bool draw) {
         }
 
         if (camera_.hasCamera && camera_.inUse) {
-            const std::wstring camLbl = L"Камера";
+            const std::wstring camLbl = Tr("popup.quick.camera");
             const int camW = std::max(px(62), measure(camLbl, 10.5f, DWRITE_FONT_WEIGHT_MEDIUM) + px(22));
             if (curX + camW <= availLeftR) {
                 const RECT cr = rect(curX, toolY, camW, toolBtn);
@@ -2663,131 +2895,144 @@ std::wstring PopupWindow::TooltipForTarget(const HitTarget& target) const {
     switch (target.kind) {
     case HitKind::OpenSettings:
         if (!availableUpdateVersion_.empty()) {
-            return L"Доступна Tamado v" + availableUpdateVersion_ + L"\nНажмите, чтобы открыть обновления";
+            return TrFmt("popup.tip.update", {{"version", availableUpdateVersion_}});
         }
-        return L"Настройки Tamado";
+        return Tr("popup.tip.settings");
     case HitKind::RefreshAll:
-        return L"Обновить данные устройств и лимитов";
+        return Tr("popup.tip.refresh");
     case HitKind::MasterMute:
-        return audio_.masterMuted ? L"Включить звук" : L"Выключить звук";
+        return Tr(audio_.masterMuted ? "popup.tip.unmute" : "popup.tip.mute");
     case HitKind::ToggleMixer:
-        return L"Микшер громкости по приложениям";
+        return Tr("popup.tip.mixer");
     case HitKind::OpenOutputMenu:
         // Full Windows name first: the button itself shows only the short label.
-        return audio_.defaultOutputName.empty() ? L"Выбрать устройство вывода"
-                                                : audio_.defaultOutputName + L"\nВыбрать устройство вывода";
+        return audio_.defaultOutputName.empty() ? Tr("popup.tip.select_output")
+                                                : audio_.defaultOutputName + L"\n" + Tr("popup.tip.select_output");
     case HitKind::MicMute: {
-        const std::wstring action = audio_.micMuted ? L"Включить микрофон" : L"Выключить микрофон";
+        const std::wstring action = Tr(audio_.micMuted ? "popup.tip.mic_unmute" : "popup.tip.mic_mute");
         return audio_.defaultInputName.empty() ? action : audio_.defaultInputName + L"\n" + action;
     }
     case HitKind::OpenMicMenu:
-        return audio_.defaultInputName.empty() ? L"Выбрать микрофон" : audio_.defaultInputName + L"\nВыбрать микрофон";
+        return audio_.defaultInputName.empty() ? Tr("popup.tip.select_mic") : audio_.defaultInputName + L"\n" + Tr("popup.tip.select_mic");
     case HitKind::CameraToggle:
-        if (!camera_.accessAllowed) return L"Камера отключена в Windows\nОткрыть настройки доступа";
+        if (!camera_.accessAllowed) return Tr("popup.tip.cam_blocked");
         if (camera_.inUse) {
-            return L"Камера активна" +
-                   (camera_.activeApp.empty() ? L"" : L" · " + camera_.activeApp) +
-                   L"\nОткрыть настройки камеры";
+            const std::wstring appPart = camera_.activeApp.empty() ? L"" : (L" · " + camera_.activeApp);
+            return TrFmt("popup.tip.cam_active", {{"app", appPart}});
         }
-        return L"Камера не используется\nОткрыть настройки камеры";
+        return Tr("popup.tip.cam_idle");
     case HitKind::MediaPrev:
-        return L"Предыдущий трек";
+        return Tr("popup.tip.prev_track");
     case HitKind::MediaPlayPause:
-        return media_.isPlaying ? L"Пауза" : L"Воспроизвести";
+        return Tr(media_.isPlaying ? "popup.tip.pause" : "popup.tip.play");
     case HitKind::MediaNext:
-        return L"Следующий трек";
+        return Tr("popup.tip.next_track");
     case HitKind::CopyMediaTrack:
-        return L"Нажмите, чтобы скопировать название трека";
+        return Tr("popup.tip.copy_track");
     case HitKind::CyclePowerMode:
-        return L"Режим питания Windows\nНажмите, чтобы переключить";
+        return Tr("popup.tip.power_mode");
     case HitKind::ExportDiagnostics:
-        return L"Безопасный отчёт без личных данных\nдля GitHub: донглы, звук, экран";
+        return Tr("popup.tip.diag");
     case HitKind::KeepDisplay:
-        return keepAwake_ == KeepAwakeMode::DisplayAndSystem
-            ? L"Экран не гаснет · нажмите, чтобы выключить"
-            : L"Не выключать экран";
+        return Tr(keepAwake_ == KeepAwakeMode::DisplayAndSystem
+            ? "popup.tip.display_awake_on"
+            : "popup.tip.display_awake_off");
     case HitKind::KeepSystem:
-        return keepAwake_ == KeepAwakeMode::SystemOnly
-            ? L"ПК не уснёт · нажмите, чтобы выключить"
-            : L"Не усыплять ПК · выбор таймера";
+        return Tr(keepAwake_ == KeepAwakeMode::SystemOnly
+            ? "popup.tip.keep_sys_on"
+            : "popup.tip.keep_sys_off");
     case HitKind::QuickSlot: {
         const size_t idx = static_cast<size_t>(_wtoi(target.payload.c_str()));
         if (idx >= quickSlots_.size()) return {};
         const auto& slot = quickSlots_[idx];
         switch (slot.type) {
         case QuickActionType::KeepDisplay:
-            return keepAwake_ == KeepAwakeMode::DisplayAndSystem
-                ? L"Экран не гаснет · нажмите, чтобы выключить"
-                : L"Не выключать экран";
+            return Tr(keepAwake_ == KeepAwakeMode::DisplayAndSystem
+                ? "popup.tip.display_awake_on"
+                : "popup.tip.display_awake_off");
         case QuickActionType::KeepAwake:
             if (keepAwake_ != KeepAwakeMode::Off) {
-                std::wstring line = (keepAwake_ == KeepAwakeMode::DisplayAndSystem)
-                    ? L"Не спать · экран не гаснет"
-                    : L"Не спать · ПК не уснёт";
+                std::wstring line = Tr(keepAwake_ == KeepAwakeMode::DisplayAndSystem
+                    ? "popup.tip.keep_awake_active_display"
+                    : "popup.tip.keep_awake_active_system");
                 const auto now = static_cast<int64_t>(std::time(nullptr));
                 if (keepAwakeExpiresAtSec_ > now) {
                     const auto rem = FormatKeepAwakeRemaining(static_cast<int>(keepAwakeExpiresAtSec_ - now), true);
                     if (!rem.empty()) line += L" · " + rem;
                 }
-                return line + L"\nНажмите, чтобы изменить или выключить";
+                return line + Tr("popup.tip.keep_awake_change");
             }
-            return L"Не спать · таймер и режим экрана";
+            return Tr("popup.tip.keep_awake_idle");
         case QuickActionType::FocusTimer:
             if (focus_.IsActive()) {
-                std::wstring line = (focus_.phase == FocusPhase::Break) ? L"Перерыв" : L"Фокус";
-                if (focus_.paused) line += L" (на паузе)";
+                std::wstring line = Tr(focus_.phase == FocusPhase::Break ? "capsule.tip.focus_break" : "capsule.tip.focus_work");
+                if (focus_.paused) line += Tr("capsule.tip.paused_suffix");
                 const auto rem = FormatTimerRemaining(focus_.remainingSeconds, true);
                 if (!rem.empty()) line += L" · " + rem;
-                return line + L"\nНажмите для управления";
+                return line + Tr("capsule.tip.click_manage");
             }
-            return L"Фокус · таймер концентрации";
+            return Tr("popup.tip.focus_idle");
         case QuickActionType::ScreenRecord:
-            return L"Запись экрана · «Ножницы» Windows";
+            return Tr("popup.tip.screen_record");
         case QuickActionType::BluetoothToggle:
             if (!radios_.accessAllowed || !radios_.hasBluetooth) {
-                return L"Bluetooth · открыть настройки Windows";
+                return Tr("popup.tip.bt_settings");
             }
-            return radios_.bluetoothOn
-                ? L"Bluetooth включён\nНажмите, чтобы выключить"
-                : L"Bluetooth выключен\nНажмите, чтобы включить";
+            return Tr(radios_.bluetoothOn ? "popup.tip.bt_on" : "popup.tip.bt_off");
         case QuickActionType::WifiToggle:
             if (!radios_.accessAllowed || !radios_.hasWifi) {
-                return L"Wi-Fi · открыть настройки Windows";
+                return Tr("popup.tip.wifi_settings");
             }
-            return radios_.wifiOn
-                ? L"Wi-Fi включён\nНажмите, чтобы выключить"
-                : L"Wi-Fi выключен\nНажмите, чтобы включить";
+            return Tr(radios_.wifiOn ? "popup.tip.wifi_on" : "popup.tip.wifi_off");
         case QuickActionType::PowerMode: {
-            const wchar_t* cur = laptopPower_.powerMode == PowerModePreset::Quiet ? L"Тихий"
-                               : laptopPower_.powerMode == PowerModePreset::Performance ? L"Макс" : L"Баланс";
-            return std::wstring(L"Режим питания: ") + cur + L"\nНажмите, чтобы переключить";
+            const std::wstring cur = Tr(laptopPower_.powerMode == PowerModePreset::Quiet ? "popup.power.quiet"
+                                      : laptopPower_.powerMode == PowerModePreset::Performance ? "popup.power.max" : "popup.power.balanced");
+            return TrFmt("popup.tip.power_mode_cur", {{"mode", cur}});
         }
         case QuickActionType::MicToggle:
-            return audio_.micMuted ? L"Микрофон выключен · включить" : L"Микрофон включён · выключить";
+            return Tr(audio_.micMuted ? "popup.tip.mic_toggle_muted" : "popup.tip.mic_toggle_on");
         case QuickActionType::MuteToggle:
-            return audio_.masterMuted ? L"Звук выключен · включить" : L"Звук включён · выключить";
+            return Tr(audio_.masterMuted ? "popup.tip.mute_toggle_muted" : "popup.tip.mute_toggle_on");
         default:
             return QuickSlotDisplayLabel(slot);
         }
     }
+    case HitKind::SelectDevice: {
+        for (const auto& d : batteries_.devices) {
+            if (d.id != target.payload) continue;
+            std::wstring tip = d.shortName.empty() ? d.name : d.shortName;
+            if (d.percent >= 0) tip += L" · " + std::to_wstring(d.percent) + L"%";
+            if (d.isCharging) tip += Tr("popup.tip.device_charging");
+            if (!d.isConnected) tip += Tr("popup.tip.device_offline");
+            else tip += L" · " + FormatBatteryTransport(d.source);
+            if (!d.forecastText.empty() && d.isConnected && !d.isCharging) {
+                tip += TrFmt("popup.tip.device_estimate", {{"value", d.forecastText}});
+            }
+            if (d.isRenamed && !d.name.empty() && d.name != tip) {
+                tip += TrFmt("popup.tip.device_orig_name", {{"name", d.name}});
+            }
+            return tip;
+        }
+        return {};
+    }
     case HitKind::SystemMetric:
         if (target.payload == L"cpu") {
-            return L"Процессор " + (sensors_.cpuPercent >= 0 ? std::to_wstring(sensors_.cpuPercent) + L"%" : L"—") +
-                   L"\nНажмите для сводки «Система»";
+            const std::wstring val = sensors_.cpuPercent >= 0 ? (std::to_wstring(sensors_.cpuPercent) + L"%") : L"—";
+            return TrFmt("popup.tip.cpu", {{"value", val}});
         }
         if (target.payload == L"ram") {
-            std::wstring tip = L"Память " + std::to_wstring(sensors_.ramPercent) + L"%";
+            std::wstring tip = TrFmt("popup.tip.ram", {{"percent", std::to_wstring(sensors_.ramPercent)}});
             if (sensors_.ramTotalGb > 0.0) tip += L" · " + FormatRamSummary(sensors_.ramUsedGb, sensors_.ramTotalGb);
-            return tip + L"\nНажмите для сводки «Система»";
+            return tip + Tr("popup.tip.system_summary_hint");
         }
         if (target.payload == L"gpu" || target.payload == L"vram") {
-            std::wstring tip = L"Видеокарта";
+            std::wstring tip = Tr("popup.tip.gpu");
             if (sensors_.gpuPercent >= 0) tip += L" " + std::to_wstring(sensors_.gpuPercent) + L"%";
             if (sensors_.gpuTempC > 0) tip += L" · " + FormatTempC(sensors_.gpuTempC);
             if (sensors_.vramPercent >= 0 && sensors_.vramTotalGb > 0.0) {
                 tip += L"\nVRAM " + FormatRamSummary(sensors_.vramUsedGb, sensors_.vramTotalGb);
             }
-            return tip + L"\nНажмите для сводки «Система»";
+            return tip + Tr("popup.tip.system_summary_hint");
         }
         return {};
     default:

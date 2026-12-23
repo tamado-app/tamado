@@ -6,6 +6,7 @@
 #include "ai/AiCliSetup.h"
 #include "ai/AiQuotaLogic.h"
 #include "ai/SubprocessRunner.h"
+#include "app/I18n.h"
 
 namespace tamado {
 
@@ -18,7 +19,7 @@ ProviderFetchResult AntigravityProvider::Fetch(const AiProviderConfig& cfg, cons
     const std::wstring agyExe = FindAgyCliPath();
     if (agyExe.empty()) {
         res.status = AiQuotaStatus::Unavailable;
-        res.errorMessage = L"Нужен официальный модуль agy (для чтения лимитов)";
+        res.errorMessage = Tr("ai.err.agy_missing");
         return res;
     }
 
@@ -36,12 +37,12 @@ ProviderFetchResult AntigravityProvider::Fetch(const AiProviderConfig& cfg, cons
     if (!alreadyVerified) {
         if (!RunCommandCaptureStdout(agyExe, L"--help", 3000, stop, output, exitCode) || exitCode != 0) {
             res.status = AiQuotaStatus::Error;
-            res.errorMessage = L"Не удалось проверить возможности CLI agy";
+            res.errorMessage = Tr("ai.err.agy_check_failed");
             return res;
         }
         if (output.find("\n  usage ") == std::string::npos) {
             res.status = AiQuotaStatus::Unavailable;
-            res.errorMessage = L"Обновите CLI agy для просмотра квот";
+            res.errorMessage = Tr("ai.err.agy_update_cli");
             return res;
         }
         std::lock_guard<std::mutex> lock(s_verifiedMutex);
@@ -50,7 +51,7 @@ ProviderFetchResult AntigravityProvider::Fetch(const AiProviderConfig& cfg, cons
 
     if (!RunCommandCaptureStdout(agyExe, L"usage --json", 10000, stop, output, exitCode)) {
         res.status = AiQuotaStatus::Error;
-        res.errorMessage = L"CLI agy не ответил на запрос квот";
+        res.errorMessage = Tr("ai.err.agy_no_response");
         return res;
     }
     if (exitCode != 0) {
@@ -60,8 +61,8 @@ ProviderFetchResult AntigravityProvider::Fetch(const AiProviderConfig& cfg, cons
                                    output.find("sign in") != std::string::npos;
         res.status = loginRequired ? AiQuotaStatus::AuthRequired : AiQuotaStatus::Error;
         res.errorMessage = loginRequired
-            ? L"Требуется вход в аккаунт Google (agy)"
-            : L"Ошибка запроса квот в CLI agy";
+            ? Tr("ai.err.agy_auth")
+            : Tr("ai.err.agy_query_error");
         return res;
     }
 

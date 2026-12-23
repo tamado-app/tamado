@@ -13,6 +13,7 @@
 #include <winrt/Windows.Gaming.Input.h>
 #include <winrt/Windows.System.Power.h>
 
+#include "app/I18n.h"
 #include "battery/wireless/WirelessProtocols.h"
 
 namespace tamado {
@@ -24,7 +25,7 @@ namespace wgi = winrt::Windows::Gaming::Input;
 BatteryReading MakePad(int index, const std::wstring& name) {
     BatteryReading r;
     r.id = L"gamepad:xbox:" + std::to_wstring(index);
-    r.name = name.empty() ? std::wstring(L"Геймпад Xbox") : name;
+    r.name = name.empty() ? Tr("battery.xbox_gamepad") : name;
     r.category = DeviceCategory::Controller;
     r.source = BatterySource::Gamepad;
     r.isConnected = true;

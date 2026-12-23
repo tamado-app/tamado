@@ -7,6 +7,13 @@
 #include <propidl.h>
 #include <tlhelp32.h>
 
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Devices.Bluetooth.h>
+#include <winrt/Windows.Devices.Bluetooth.GenericAttributeProfile.h>
+#include <winrt/Windows.Devices.Enumeration.h>
+#include <winrt/Windows.Storage.Streams.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -21,7 +28,10 @@
 #include "ai/MiniJson.h"
 #include "app/AppInfo.h"
 #include "app/ConfigStore.h"
+#include "app/CrashHandler.h"
+#include "app/I18n.h"
 #include "app/InstallLogic.h"
+#include "app/WinrtAwait.h"
 #include "audio/AudioNaming.h"
 #include "battery/BatteryManager.h"
 #include "battery/BatteryRegistry.h"
@@ -441,6 +451,150 @@ std::wstring HumanTime(const SYSTEMTIME& st) {
     return buf;
 }
 
+struct BleGattCharInfo {
+    std::wstring uuid;
+    std::wstring props;
+    int valueLength = -1; // >= 0 only for standard safe Battery Service (0x180F) cached reads; never reads personal/vendor data
+};
+
+struct BleGattServiceInfo {
+    std::wstring uuid;
+    std::vector<BleGattCharInfo> characteristics;
+};
+
+struct BleGattDeviceInfo {
+    std::wstring name;
+    std::wstring idHash;
+    uint16_t appearance = 0;
+    std::vector<BleGattServiceInfo> services;
+};
+
+std::wstring FormatGattProps(uint32_t rawProps) {
+    std::wstring s;
+    auto add = [&](uint32_t bit, const wchar_t* tag) {
+        if ((rawProps & bit) != 0) {
+            if (!s.empty()) s += L",";
+            s += tag;
+        }
+    };
+    using P = winrt::Windows::Devices::Bluetooth::GenericAttributeProfile::GattCharacteristicProperties;
+    add(static_cast<uint32_t>(P::Read), L"R");
+    add(static_cast<uint32_t>(P::Write), L"W");
+    add(static_cast<uint32_t>(P::WriteWithoutResponse), L"WnR");
+    add(static_cast<uint32_t>(P::Notify), L"N");
+    add(static_cast<uint32_t>(P::Indicate), L"I");
+    return s.empty() ? std::wstring(L"—") : s;
+}
+
+bool IsStandardBatteryServiceUuid(const winrt::guid& g) {
+    static constexpr uint8_t kBase[8] = {0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB};
+    return g.Data1 == 0x0000180Fu && g.Data2 == 0x0000u && g.Data3 == 0x1000u &&
+           std::equal(std::begin(kBase), std::end(kBase), g.Data4);
+}
+
+std::vector<BleGattDeviceInfo> QueryBleGatt(const std::string& salt, BluetoothNames& bt) {
+    std::vector<BleGattDeviceInfo> out;
+    using winrt::Windows::Devices::Bluetooth::BluetoothCacheMode;
+    using winrt::Windows::Devices::Bluetooth::BluetoothLEDevice;
+    using winrt::Windows::Devices::Bluetooth::GenericAttributeProfile::GattCommunicationStatus;
+    using winrt::Windows::Devices::Enumeration::DeviceInformation;
+    using winrt::Windows::Devices::Enumeration::DeviceInformationCollection;
+
+    std::atomic<bool> stop{false};
+    try {
+        auto props = winrt::single_threaded_vector<winrt::hstring>({
+            L"System.Devices.Aep.ContainerId",
+            L"System.Devices.Aep.IsConnected"
+        });
+        const winrt::hstring selector = BluetoothLEDevice::GetDeviceSelectorFromPairingState(true);
+        auto listOpt = AwaitWithTimeout<DeviceInformationCollection>(
+            DeviceInformation::FindAllAsync(selector, props), 2500, stop);
+        if (!listOpt.has_value() || !*listOpt) return out;
+
+        for (const DeviceInformation& di : *listOpt) {
+            bool connected = false;
+            try {
+                const auto pm = di.Properties();
+                if (pm.HasKey(L"System.Devices.Aep.IsConnected")) {
+                    if (auto pv = pm.Lookup(L"System.Devices.Aep.IsConnected").try_as<winrt::Windows::Foundation::IPropertyValue>()) {
+                        if (pv.Type() == winrt::Windows::Foundation::PropertyType::Boolean) connected = pv.GetBoolean();
+                    }
+                }
+            } catch (...) {
+            }
+            if (!connected) continue;
+
+            const std::wstring rawName(di.Name().c_str());
+            const std::wstring rawId(di.Id().c_str());
+            auto devOpt = AwaitWithTimeout<BluetoothLEDevice>(BluetoothLEDevice::FromIdAsync(di.Id()), 2000, stop);
+            if (!devOpt.has_value() || !*devOpt) continue;
+
+            BluetoothLEDevice bleDev = *devOpt;
+            BleGattDeviceInfo info;
+            info.idHash = Utf8ToWide(SaltedShortHash(salt, rawId));
+            DeviceCategory cat = InferDeviceCategory(rawName);
+            try {
+                if (const auto app = bleDev.Appearance()) {
+                    info.appearance = app.RawValue();
+                    const DeviceCategory appCat = InferDeviceCategoryFromBleAppearance(info.appearance);
+                    if (appCat != DeviceCategory::Other) cat = appCat;
+                }
+            } catch (...) {
+            }
+            info.name = rawName.empty()
+                ? L"Bluetooth LE"
+                : bt.Label(rawName, cat == DeviceCategory::Other ? L"устройство" : CategoryName(cat));
+
+            try {
+                auto svcsOpt = AwaitWithTimeout(bleDev.GetGattServicesAsync(BluetoothCacheMode::Cached), 1500, stop);
+                if (svcsOpt.has_value() && *svcsOpt && svcsOpt->Status() == GattCommunicationStatus::Success) {
+                    for (const auto& svc : svcsOpt->Services()) {
+                        BleGattServiceInfo sInfo;
+                        const winrt::guid sUuid = svc.Uuid();
+                        sInfo.uuid = FormatBleUuid(sUuid.Data1, sUuid.Data2, sUuid.Data3, sUuid.Data4);
+                        const bool isBatSvc = IsStandardBatteryServiceUuid(sUuid);
+                        try {
+                            auto charsOpt = AwaitWithTimeout(svc.GetCharacteristicsAsync(BluetoothCacheMode::Cached), 1200, stop);
+                            if (charsOpt.has_value() && *charsOpt && charsOpt->Status() == GattCommunicationStatus::Success) {
+                                for (const auto& ch : charsOpt->Characteristics()) {
+                                    BleGattCharInfo cInfo;
+                                    const winrt::guid cUuid = ch.Uuid();
+                                    cInfo.uuid = FormatBleUuid(cUuid.Data1, cUuid.Data2, cUuid.Data3, cUuid.Data4);
+                                    cInfo.props = FormatGattProps(static_cast<uint32_t>(ch.CharacteristicProperties()));
+                                    if (isBatSvc &&
+                                        (static_cast<uint32_t>(ch.CharacteristicProperties()) &
+                                         static_cast<uint32_t>(winrt::Windows::Devices::Bluetooth::GenericAttributeProfile::GattCharacteristicProperties::Read)) != 0) {
+                                        auto readOpt = AwaitWithTimeout(ch.ReadValueAsync(BluetoothCacheMode::Cached), 600, stop);
+                                        if (readOpt.has_value() && *readOpt &&
+                                            readOpt->Status() == GattCommunicationStatus::Success && readOpt->Value()) {
+                                            cInfo.valueLength = static_cast<int>(readOpt->Value().Length());
+                                        }
+                                    }
+                                    sInfo.characteristics.push_back(std::move(cInfo));
+                                }
+                            }
+                        } catch (...) {
+                        }
+                        try {
+                            svc.Close();
+                        } catch (...) {
+                        }
+                        info.services.push_back(std::move(sInfo));
+                    }
+                }
+            } catch (...) {
+            }
+            try {
+                bleDev.Close();
+            } catch (...) {
+            }
+            out.push_back(std::move(info));
+        }
+    } catch (...) {
+    }
+    return out;
+}
+
 } // namespace
 
 bool ParseVidPid(const std::wstring& text, uint16_t& vid, uint16_t& pid) {
@@ -545,12 +699,13 @@ DiagExportResult ExportDiagnostics(const DiagAppState& stateIn) {
                                   (!d.containerId.empty() && btContainers.count(d.containerId) != 0);
         if (viaBluetooth && !d.name.empty()) d.name = bt.Label(d.name, d.category == DeviceCategory::Other ? L"устройство" : CategoryName(d.category));
     }
+    const auto bleGatt = QueryBleGatt(salt, bt);
 
     SYSTEMTIME now{};
     GetLocalTime(&now);
     const std::wstring root = DiagnosticsRoot();
     if (root.empty()) {
-        res.error = L"нет папки данных";
+        res.error = Tr("diag.no_data_dir");
         return res;
     }
     const std::wstring name = L"Tamado-diag-" + Stamp(now);
@@ -685,6 +840,31 @@ DiagExportResult ExportDiagnostics(const DiagAppState& stateIn) {
         j.End('}');
     }
     j.End(']');
+    j.Begin("ble_gatt", '[');
+    for (const auto& dev : bleGatt) {
+        j.Begin(nullptr, '{');
+        j.Str("name", clean(dev.name));
+        j.Str("id_hash", dev.idHash);
+        j.Str("appearance", wireless::Hex4(dev.appearance));
+        j.Begin("services", '[');
+        for (const auto& svc : dev.services) {
+            j.Begin(nullptr, '{');
+            j.Str("uuid", svc.uuid);
+            j.Begin("characteristics", '[');
+            for (const auto& ch : svc.characteristics) {
+                j.Begin(nullptr, '{');
+                j.Str("uuid", ch.uuid);
+                j.Str("props", ch.props);
+                if (ch.valueLength >= 0) j.Int("len", ch.valueLength);
+                j.End('}');
+            }
+            j.End(']');
+            j.End('}');
+        }
+        j.End(']');
+        j.End('}');
+    }
+    j.End(']');
     j.End('}');
     const std::string jsonText = j.Take() + "\n";
 
@@ -767,6 +947,36 @@ DiagExportResult ExportDiagnostics(const DiagAppState& stateIn) {
     }
     md += L"\n";
 
+    md += L"## Bluetooth LE (GATT-службы)\n\n";
+    if (bleGatt.empty()) {
+        md += L"Подключённые Bluetooth LE устройства не найдены.\n\n";
+    } else {
+        md += L"| Устройство | Appearance | Службы и характеристики (только UUID, флаги и длины) |\n"
+              L"|---|---|---|\n";
+        for (const auto& dev : bleGatt) {
+            std::wstring svcSummary;
+            for (size_t si = 0; si < dev.services.size(); ++si) {
+                if (si) svcSummary += L"; ";
+                const auto& svc = dev.services[si];
+                svcSummary += svc.uuid;
+                if (!svc.characteristics.empty()) {
+                    svcSummary += L" [";
+                    for (size_t ci = 0; ci < svc.characteristics.size(); ++ci) {
+                        if (ci) svcSummary += L", ";
+                        const auto& ch = svc.characteristics[ci];
+                        svcSummary += ch.uuid + L"(" + ch.props;
+                        if (ch.valueLength >= 0) svcSummary += L", " + std::to_wstring(ch.valueLength) + L"B";
+                        svcSummary += L")";
+                    }
+                    svcSummary += L"]";
+                }
+            }
+            md += L"| " + MdCell(clean(dev.name)) + L" | 0x" + wireless::Hex4(dev.appearance) + L" | " +
+                  MdCell(svcSummary.empty() ? L"—" : svcSummary) + L" |\n";
+        }
+        md += L"\n";
+    }
+
     md += L"## Звук\n\n| Направление | Имя Windows | DeviceDesc | Интерфейс | Шина | Тип | Имя в Tamado |\n"
           L"|---|---|---|---|---|---|---|\n";
     for (const auto& a : audio) {
@@ -775,6 +985,32 @@ DiagExportResult ExportDiagnostics(const DiagAppState& stateIn) {
               FormFactorName(a.formFactor) + L" | " + MdCell(clean(a.shortName)) + L" |\n";
     }
     md += L"\n";
+
+    const std::wstring recentCrashPath = FindRecentCrashLog(GetCrashLogsDir(GetAppDataDir()), kDiagRecentCrashDays);
+    std::wstring recentCrashName;
+    std::string recentCrashText;
+    if (!recentCrashPath.empty()) {
+        HANDLE cf = CreateFileW(recentCrashPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (cf != INVALID_HANDLE_VALUE) {
+            LARGE_INTEGER sz{};
+            if (GetFileSizeEx(cf, &sz) && sz.QuadPart > 0) {
+                const DWORD toRead = static_cast<DWORD>(std::min<LONGLONG>(sz.QuadPart, 64 * 1024));
+                std::string raw(toRead, '\0');
+                DWORD got = 0;
+                if (ReadFile(cf, raw.data(), toRead, &got, nullptr) && got > 0) {
+                    raw.resize(got);
+                    recentCrashName = ExtractModuleBasename(recentCrashPath);
+                    recentCrashText = WideToUtf8(SanitizeCrashText(Utf8ToWide(raw), priv));
+                }
+            }
+            CloseHandle(cf);
+        }
+    }
+
+    if (!recentCrashName.empty()) {
+        md += L"## Журнал сбоев\n\n";
+        md += L"- За последние 7 дней зафиксирован сбой: приложен файл `" + recentCrashName + L"`.\n\n";
+    }
 
     md += L"## Что дальше\n\n";
     md += L"- Если вашего донгла нет в таблице «Беспроводные донглы», запустите пассивную пробу (ничего не отправляет "
@@ -791,15 +1027,23 @@ DiagExportResult ExportDiagnostics(const DiagAppState& stateIn) {
     const bool okMd = WriteFileBytes(res.summaryPath, mdText);
     const bool okJson = WriteFileBytes(res.folder + L"\\diagnostics.json", jsonText);
     const bool okEvents = WriteFileBytes(res.folder + L"\\events.log", eventsText);
+    bool okCrash = true;
+    std::vector<ZipEntry> zipEntries = {
+        {"summary.md", mdText},
+        {"diagnostics.json", jsonText},
+        {"events.log", eventsText},
+    };
+    if (!recentCrashName.empty() && !recentCrashText.empty()) {
+        okCrash = WriteFileBytes(res.folder + L"\\" + recentCrashName, recentCrashText);
+        zipEntries.push_back({WideToUtf8(recentCrashName), recentCrashText});
+    }
     const uint16_t dosTime = static_cast<uint16_t>((now.wHour << 11) | (now.wMinute << 5) | (now.wSecond / 2));
     const uint16_t dosDate = static_cast<uint16_t>(((now.wYear - 1980) << 9) | (now.wMonth << 5) | now.wDay);
-    const std::string zip = BuildStoredZip(
-        {{"summary.md", mdText}, {"diagnostics.json", jsonText}, {"events.log", eventsText}},
-        dosTime, dosDate);
+    const std::string zip = BuildStoredZip(zipEntries, dosTime, dosDate);
     res.zipPath = root + L"\\" + name + L".zip";
     const bool okZip = WriteFileBytes(res.zipPath, zip);
-    res.ok = okMd && okJson && okEvents && okZip;
-    if (!res.ok) res.error = L"не удалось записать файлы отчёта";
+    res.ok = okMd && okJson && okEvents && okCrash && okZip;
+    if (!res.ok) res.error = Tr("diag.write_failed");
     return res;
 }
 
@@ -816,9 +1060,7 @@ ListenResult ListenHid(uint16_t vid, uint16_t pid, int seconds, void (*progress)
     for (const auto& c : all) {
         if (c.vid != vid || c.pid != pid) continue;
         if (product.empty()) product = c.bluetooth && !c.productName.empty() ? bt.Label(c.productName, L"устройство") : c.productName;
-        const bool vendor = c.usagePage >= 0xFF00;
-        const bool gamepad = c.usagePage == 0x0001 && (c.usage == 0x0004 || c.usage == 0x0005);
-        if ((vendor || gamepad) && c.inLen > 0 && !wireless::IsForbiddenCollection(c, profiles)) targets.push_back(&c);
+        if (IsListenHidCandidate(c, profiles)) targets.push_back(&c);
     }
     for (const auto& p : profiles) {
         if (p.family == wireless::ProtocolFamily::Forbidden && (p.flags & wireless::kProfileDeviceLevel) && p.vid == vid &&
@@ -908,14 +1150,14 @@ ListenResult ListenHid(uint16_t vid, uint16_t pid, int seconds, void (*progress)
 
     const std::wstring root = DiagnosticsRoot();
     if (root.empty()) {
-        res.message = L"нет папки данных";
+        res.message = Tr("diag.no_data_dir");
         return res;
     }
     res.path = root + L"\\listen-" + wireless::Hex4(vid) + L"_" + wireless::Hex4(pid) + L"-" + Stamp(now) + L".txt";
     res.ok = WriteFileBytes(res.path, WideToUtf8(text));
     res.collections = static_cast<int>(targets.size());
     res.frames = static_cast<int>(frames.size());
-    res.message = res.ok ? L"Готово" : L"не удалось записать файл";
+    res.message = res.ok ? Tr("common.done") : Tr("diag.file_write_failed");
     return res;
 }
 

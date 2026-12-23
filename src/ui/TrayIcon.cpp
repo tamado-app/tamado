@@ -1,5 +1,7 @@
 #include "ui/TrayIcon.h"
 
+#include "app/I18n.h"
+
 namespace tamado {
 
 TrayIcon::~TrayIcon() {
@@ -50,30 +52,30 @@ UINT TrayIcon::ShowContextMenu(
     if (!availableUpdateVersion.empty()) {
         std::wstring ver = availableUpdateVersion;
         if (ver.front() == L'v' || ver.front() == L'V') ver.erase(ver.begin());
-        const std::wstring itemText = L"Доступна Tamado v" + ver + L"…";
+        const std::wstring itemText = TrFmt("tray.update_available", {{"version", ver}});
         AppendMenuW(menu, MF_STRING, CmdOpenUpdate, itemText.c_str());
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
 
-    AppendMenuW(menu, MF_STRING, CmdTogglePopup, L"Открыть панель");
-    AppendMenuW(menu, MF_STRING, CmdOpenSettings, L"Настройки…");
+    AppendMenuW(menu, MF_STRING, CmdTogglePopup, Tr("tray.open_panel").c_str());
+    AppendMenuW(menu, MF_STRING, CmdOpenSettings, Tr("tray.settings").c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
     AppendMenuW(
         menu,
         MF_STRING | (placement == PlacementMode::RightAdaptive ? MF_CHECKED : 0),
         CmdPlaceRight,
-        L"Позиция: Справа у трея (адаптивно)");
+        Tr("tray.place_right").c_str());
     AppendMenuW(
         menu,
         MF_STRING | (placement == PlacementMode::LeftCorner ? MF_CHECKED : 0),
         CmdPlaceLeft,
-        L"Позиция: Слева в углу");
+        Tr("tray.place_left").c_str());
     AppendMenuW(
         menu,
         MF_STRING | (placement == PlacementMode::RightWithLeftFallback ? MF_CHECKED : 0),
         CmdPlaceAuto,
-        L"Позиция: Справа + автоперенос влево");
+        Tr("tray.place_auto").c_str());
 
     (void)style;
 
@@ -82,11 +84,11 @@ UINT TrayIcon::ShowContextMenu(
         menu,
         MF_STRING | (aiQuotasEnabled ? MF_CHECKED : 0),
         CmdToggleAiQuotas,
-        L"Модуль: ИИ-лимиты");
+        Tr("tray.module_ai").c_str());
 
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, CmdExportDiagnostics, L"Собрать диагностику…");
-    AppendMenuW(menu, MF_STRING, CmdExit, L"Выход");
+    AppendMenuW(menu, MF_STRING, CmdExportDiagnostics, Tr("tray.export_diag").c_str());
+    AppendMenuW(menu, MF_STRING, CmdExit, Tr("tray.exit").c_str());
 
     POINT pt{};
     GetCursorPos(&pt);

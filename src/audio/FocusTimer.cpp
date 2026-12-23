@@ -1,5 +1,6 @@
 #include "audio/FocusTimer.h"
 
+#include "app/I18n.h"
 #include "app/SystemPaths.h"
 
 #include <algorithm>
@@ -101,28 +102,32 @@ std::wstring FormatTimerRemaining(int remainingSec, bool showSecondsUnderHour) {
         return buf;
     }
     const int mins = (remainingSec + 59) / 60;
+    const std::wstring mS = Tr("unit.min_short");
+    const std::wstring hS = Tr("unit.hour_short");
     if (mins < 60) {
-        return std::to_wstring(mins) + L"м";
+        return std::to_wstring(mins) + mS;
     }
     const int hrs = mins / 60;
     const int remMins = mins % 60;
     if (remMins == 0) {
-        return std::to_wstring(hrs) + L"ч";
+        return std::to_wstring(hrs) + hS;
     }
-    return std::to_wstring(hrs) + L"ч " + std::to_wstring(remMins) + L"м";
+    return std::to_wstring(hrs) + hS + L" " + std::to_wstring(remMins) + mS;
 }
 
 std::wstring FormatDurationMinutes(int minutes) {
-    if (minutes <= 0) return L"0 мин";
+    const std::wstring minLbl = Tr("unit.min");
+    const std::wstring hrLbl = Tr("unit.hour");
+    if (minutes <= 0) return L"0 " + minLbl;
     if (minutes < 60) {
-        return std::to_wstring(minutes) + L" мин";
+        return std::to_wstring(minutes) + L" " + minLbl;
     }
     const int hrs = minutes / 60;
     const int rem = minutes % 60;
     if (rem == 0) {
-        return std::to_wstring(hrs) + L" ч";
+        return std::to_wstring(hrs) + L" " + hrLbl;
     }
-    return std::to_wstring(hrs) + L"ч " + std::to_wstring(rem) + L"м";
+    return std::to_wstring(hrs) + Tr("unit.hour_short") + L" " + std::to_wstring(rem) + Tr("unit.min_short");
 }
 
 void FocusTimer::StartWork(int minutes, int64_t nowUnixSec) {
@@ -239,6 +244,11 @@ void PlayFocusCompletionSound(FocusSoundMode mode) {
     if (!g_chimeWav.empty()) {
         playSound(reinterpret_cast<LPCWSTR>(g_chimeWav.data()), nullptr, kSndMemory | kSndAsync | kSndNoDefault);
     }
+}
+
+void PlayNotificationSound(NotificationSoundMode mode) {
+    if (mode != NotificationSoundMode::Chime) return;
+    PlayFocusCompletionSound(FocusSoundMode::Chime);
 }
 
 void ReleaseFocusSoundBuffer() {

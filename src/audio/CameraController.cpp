@@ -1,5 +1,7 @@
 #include "audio/CameraController.h"
 
+#include "app/I18n.h"
+
 #include "app/SystemPaths.h"
 
 #include <algorithm>
@@ -80,7 +82,7 @@ std::wstring FormatActiveAppName(const std::wstring& rawKey) {
         name = name.substr(dot + 1);
     }
     const std::wstring lower = ToLowerCopy(name);
-    if (lower == L"windowscamera") return L"Камера";
+    if (lower == L"windowscamera") return Tr("common.camera");
     if (lower == L"browser") return L"Яндекс Браузер";
     if (lower == L"telemost") return L"Телемост";
     if (lower == L"msedge") return L"Edge";

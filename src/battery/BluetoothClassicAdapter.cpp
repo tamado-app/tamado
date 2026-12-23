@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "app/I18n.h"
 #include "battery/BatteryRegistry.h"
 
 namespace tamado {
@@ -331,7 +332,7 @@ std::vector<BatteryReading> BluetoothClassicAdapter::Query(const std::atomic<boo
         BatteryReading r;
         r.id = !g.containerId.empty() ? g.containerId : (L"btclassic:" + (!g.mac.empty() ? g.mac : key));
         r.containerId = g.containerId;
-        r.name = g.bestName.empty() ? L"Bluetooth-устройство" : g.bestName;
+        r.name = g.bestName.empty() ? Tr("battery.bt_device_fallback") : g.bestName;
         r.category = InferDeviceCategoryFromBluetoothCod(g.classOfDevice);
         if (r.category == DeviceCategory::Other) {
             r.category = InferDeviceCategory(r.name);

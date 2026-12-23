@@ -22,6 +22,7 @@
 #include "ai/AiCliSetup.h"
 #include "app/AppInfo.h"
 #include "app/ConfigStore.h"
+#include "app/I18n.h"
 #include "app/QuickActions.h"
 #include "app/WinTheme.h"
 #include "ui/Animation.h"
@@ -60,61 +61,76 @@ constexpr UINT_PTR kAnimTimerId = 4101;
 constexpr UINT kInlineEditId = 4201;
 
 struct NavTabInfo {
-    const wchar_t* title;
-    const wchar_t* subtitle;
+    const char* titleKey;
+    const char* subtitleKey;
     icons::IconId icon;
-    int group; // 0 = Интерфейс, 1 = Модули и система
+    int group; // 0 = Interface, 1 = Modules & System
 };
 
 constexpr std::array<NavTabInfo, 6> kTabs = {{
-    {L"Внешний вид", L"Стиль, цвета, типографика, прозрачность и анимации", icons::IconId::AppSparkle, 0},
-    {L"Капсула",     L"Расположение, кнопки, датчики и управление на панели задач", icons::IconId::Sliders, 0},
-    {L"Панель",      L"Размеры, порядок блоков и настраиваемые быстрые действия", icons::IconId::DisplayAwake, 0},
-    {L"Устройства",  L"Сбор заряда беспроводных устройств, порог и умный прогноз", icons::IconId::Headphones, 1},
-    {L"ИИ-лимиты",   L"Провайдеры квот, частота обновления и вид в капсуле", icons::IconId::Activity, 1},
-    {L"Общее",       L"Автозапуск, датчики, обновления, резервная копия и о программе", icons::IconId::Settings, 1}
+    {"settings.tab.appearance", "settings.tab.appearance_sub", icons::IconId::AppSparkle, 0},
+    {"settings.tab.capsule",    "settings.tab.capsule_sub",    icons::IconId::Sliders, 0},
+    {"settings.tab.popup",      "settings.tab.popup_sub",      icons::IconId::DisplayAwake, 0},
+    {"settings.tab.devices",    "settings.tab.devices_sub",    icons::IconId::Headphones, 1},
+    {"settings.tab.quotas",     "settings.tab.quotas_sub",     icons::IconId::Activity, 1},
+    {"settings.tab.general",    "settings.tab.general_sub",    icons::IconId::Settings, 1}
 }};
 
 struct AccentSwatchInfo {
     AccentPreset preset;
-    const wchar_t* name;
+    const char* nameKey;
 };
 
 constexpr std::array<AccentSwatchInfo, 7> kAccentSwatches = {{
-    {AccentPreset::Graphite, L"Графит / Серебро"},
-    {AccentPreset::System,   L"Системный Windows"},
-    {AccentPreset::Cobalt,   L"Кобальт"},
-    {AccentPreset::Emerald,  L"Изумруд"},
-    {AccentPreset::Coral,    L"Коралл"},
-    {AccentPreset::Amber,    L"Янтарь"},
-    {AccentPreset::Indigo,   L"Индиго"}
+    {AccentPreset::Graphite, "settings.accent.graphite"},
+    {AccentPreset::System,   "settings.accent.system"},
+    {AccentPreset::Cobalt,   "settings.accent.cobalt"},
+    {AccentPreset::Emerald,  "settings.accent.emerald"},
+    {AccentPreset::Coral,    "settings.accent.coral"},
+    {AccentPreset::Amber,    "settings.accent.amber"},
+    {AccentPreset::Indigo,   "settings.accent.indigo"}
 }};
 
 struct QuickActionChoice {
     QuickActionType type;
-    const wchar_t* label;
+    const char* labelKey;
 };
 
 constexpr std::array<QuickActionChoice, 18> kQuickActionChoices = {{
-    {QuickActionType::None,            L"Выключено"},
-    {QuickActionType::KeepAwake,       L"Не спать (таймер и экран)"},
-    {QuickActionType::FocusTimer,      L"Фокус (таймер)"},
-    {QuickActionType::Screenshot,      L"Скриншот"},
-    {QuickActionType::ScreenRecord,    L"Запись экрана"},
-    {QuickActionType::BluetoothToggle, L"Bluetooth вкл/выкл"},
-    {QuickActionType::WifiToggle,      L"Wi-Fi вкл/выкл"},
-    {QuickActionType::TaskManager,     L"Диспетчер задач"},
-    {QuickActionType::CustomApp,       L"Своя программа…"},
-    {QuickActionType::WinBluetooth,    L"Настройки Bluetooth"},
-    {QuickActionType::WinNetwork,      L"Настройки сети"},
-    {QuickActionType::WinSound,        L"Настройки звука"},
-    {QuickActionType::WinDisplay,      L"Настройки экрана"},
-    {QuickActionType::WinPower,        L"Настройки питания"},
-    {QuickActionType::WinCamera,       L"Настройки камеры"},
-    {QuickActionType::PowerMode,       L"Режим питания"},
-    {QuickActionType::MicToggle,       L"Микрофон вкл/выкл"},
-    {QuickActionType::MuteToggle,      L"Звук вкл/выкл"}
+    {QuickActionType::None,            "settings.qchoice.none"},
+    {QuickActionType::KeepAwake,       "settings.qchoice.keep_awake"},
+    {QuickActionType::FocusTimer,      "settings.qchoice.focus"},
+    {QuickActionType::Screenshot,      "quick.screenshot"},
+    {QuickActionType::ScreenRecord,    "quick.screen_record"},
+    {QuickActionType::BluetoothToggle, "quick.bluetooth_toggle"},
+    {QuickActionType::WifiToggle,      "quick.wifi_toggle"},
+    {QuickActionType::TaskManager,     "quick.task_manager"},
+    {QuickActionType::CustomApp,       "settings.qchoice.custom_app"},
+    {QuickActionType::WinBluetooth,    "quick.win_bluetooth"},
+    {QuickActionType::WinNetwork,      "quick.win_network"},
+    {QuickActionType::WinSound,        "quick.win_sound"},
+    {QuickActionType::WinDisplay,      "quick.win_display"},
+    {QuickActionType::WinPower,        "quick.win_power"},
+    {QuickActionType::WinCamera,       "quick.win_camera"},
+    {QuickActionType::PowerMode,       "quick.power_mode"},
+    {QuickActionType::MicToggle,       "quick.mic_toggle"},
+    {QuickActionType::MuteToggle,      "quick.mute_toggle"}
 }};
+
+std::wstring BuildFileFilter(const std::wstring& label1, const wchar_t* pat1,
+                             const std::wstring& label2, const wchar_t* pat2) {
+    std::wstring out;
+    out.append(label1);
+    out.push_back(L'\0');
+    out.append(pat1);
+    out.push_back(L'\0');
+    out.append(label2);
+    out.push_back(L'\0');
+    out.append(pat2);
+    out.push_back(L'\0');
+    out.push_back(L'\0');
+    return out;
+}
 
 std::wstring ToLowerRu(const std::wstring& input) {
     if (input.empty()) return {};
@@ -128,14 +144,14 @@ bool ContainsInsensitive(const std::wstring& haystack, const std::wstring& needl
     return ToLowerRu(haystack).find(needleLower) != std::wstring::npos;
 }
 
-const wchar_t* PopupBlockLabel(PopupBlockId id) {
+std::wstring PopupBlockLabel(PopupBlockId id) {
     switch (id) {
-    case PopupBlockId::Audio:    return L"Звук и микрофон";
-    case PopupBlockId::Media:    return L"Мини-плеер";
-    case PopupBlockId::Devices:  return L"Устройства и заряд";
-    case PopupBlockId::AiQuotas: return L"ИИ-лимиты";
-    case PopupBlockId::Sensors:  return L"Система (CPU · RAM · GPU)";
-    default:                     return L"Блок";
+    case PopupBlockId::Audio:    return Tr("settings.block.audio");
+    case PopupBlockId::Media:    return Tr("settings.block.media");
+    case PopupBlockId::Devices:  return Tr("settings.block.devices");
+    case PopupBlockId::AiQuotas: return Tr("settings.block.ai");
+    case PopupBlockId::Sensors:  return Tr("settings.block.sensors");
+    default:                     return Tr("settings.block.fallback");
     }
 }
 
@@ -205,8 +221,11 @@ int QuickActionChoiceIndex(QuickActionType type) {
 struct DeviceChoice {
     std::wstring id;
     std::wstring label;
+    std::wstring rawName;
+    std::wstring note;
     DeviceCategory category = DeviceCategory::Other;
     int percent = -1;
+    bool isConnected = true;
 };
 
 D2D1_COLOR_F BlendColor(D2D1_COLOR_F a, D2D1_COLOR_F b, float t) {
@@ -246,7 +265,8 @@ enum class RowKind {
     QuickSlot,
     ActionButtons,
     AboutCard,
-    InfoNotice
+    InfoNotice,
+    Hotkey
 };
 
 struct ActionButtonSpec {
@@ -300,14 +320,28 @@ struct SettingsRow {
     std::function<void()> onMoveUp;
     std::function<void()> onMoveDown;
     bool deviceHidden = false;
+    bool deviceConnected = true;
     int devicePercent = -1;
     std::function<void()> onDeviceToggleHide;
+    std::function<void()> onDeviceRename;
+    std::function<void()> onDeviceDelete;
 
     // Slot index (CapsuleSlot 0..1 or QuickSlot 0..4)
     int slotIndex = -1;
 
     // ActionButtons
     std::vector<ActionButtonSpec> buttons;
+
+    // Hotkey row
+    HotkeyAction hotkeyAction = HotkeyAction::TogglePopup;
+    std::wstring hotkeyDisplay;
+    bool hotkeyHasValue = false;
+    bool hotkeyRecording = false;
+    bool hotkeyConflict = false;
+    bool subtitleIsError = false;
+    bool subtitleIsAccent = false;
+    std::function<void()> onHotkeyClick;
+    std::function<void()> onHotkeyClear;
 
     // Computed layout (content coordinates: y relative to top of scroll area)
     D2D1_RECT_F rowRect{};
@@ -385,7 +419,8 @@ public:
         SettingsWindow::PreviewTint previewWidth,
         bool brightnessSupported,
         SettingsUpdateHooks updateHooks,
-        SettingsAiHooks aiHooks)
+        SettingsAiHooks aiHooks,
+        SettingsHotkeyHooks hotkeyHooks)
         : handle_(handle),
           config_(config),
           apply_(std::move(apply)),
@@ -397,27 +432,36 @@ public:
           updateHooks_(std::move(updateHooks)),
           updateState_(updateHooks_.initialState),
           aiHooks_(std::move(aiHooks)),
-          aiQuotaState_(aiHooks_.initialSnapshot) {
+          aiQuotaState_(aiHooks_.initialSnapshot),
+          hotkeyHooks_(std::move(hotkeyHooks)),
+          hotkeyStatuses_(hotkeyHooks_.initialStatuses) {
         hasLaptopBattery_ = brightnessSupported_ || QueryLaptopPowerInfo(false).hasBattery;
         RefreshAiCliAvailability();
         NormalizePopupBlockOrder(config_.popup.blockOrder);
         EnsureFiveQuickSlots(config_);
         for (const auto& device : batteries.devices) {
             if (!device.id.empty()) {
-                initialDevices_.push_back({device.id, device.name, device.category, device.percent});
+                const std::wstring baseLabel = device.shortName.empty() ? device.name : device.shortName;
+                initialDevices_.push_back({device.id, baseLabel, device.name, device.note, device.category, device.percent, device.isConnected});
             }
         }
         RebuildDeviceList();
-        statusText_ = L"Сохраняется сразу";
+        statusText_ = Tr("settings.status.saved");
+        statusIsError_ = false;
     }
 
     ~SettingsSession() {
+        if (capturingHotkey_ >= 0) {
+            capturingHotkey_ = -1;
+            if (hotkeyHooks_.onSuspendHotkeys) hotkeyHooks_.onSuspendHotkeys(false);
+        }
         DestroyInlineEdit(false);
         tooltip_.Destroy();
         canvas_.Release();
     }
 
     void OpenAt(HMONITOR monitor, bool activate) {
+        RefreshExternalLocales();
         dpi_ = GetDpiForWindow(hwnd_);
         if (dpi_ <= 0) dpi_ = 96;
         canvas_.SetFontFamily(config_.appearance.fontFamily);
@@ -446,6 +490,8 @@ public:
         NormalizePopupBlockOrder(config_.popup.blockOrder);
         EnsureFiveQuickSlots(config_);
         RebuildDeviceList();
+        if (hwnd_) SetWindowTextW(hwnd_, Tr("settings.window_title").c_str());
+        if (!statusIsError_) statusText_ = Tr("settings.status.saved");
         canvas_.SetFontFamily(config_.appearance.fontFamily);
         ApplyWindowDwmTheme();
         RebuildAll();
@@ -470,10 +516,17 @@ public:
         Render();
     }
 
+    void SetHotkeyStatuses(const HotkeyStatusArray& statuses) {
+        hotkeyStatuses_ = statuses;
+        RebuildAll();
+        Render();
+    }
+
     void SelectPage(int page) {
         page = std::clamp(page, 0, static_cast<int>(kTabs.size()) - 1);
         const bool leavingSearch = !searchQuery_.empty();
         if (page_ == page && !leavingSearch) return;
+        CancelHotkeyCapture(true);
         DestroyInlineEdit(true);
         CloseDropdown();
         if (leavingSearch) {
@@ -488,8 +541,9 @@ public:
 
     void FocusUpdatesSection() {
         SelectPage(5);
+        const std::wstring updTitle = Tr("settings.gen.updates_group");
         for (const auto& g : groups_) {
-            if (g.title == L"ОБНОВЛЕНИЯ") {
+            if (g.title == updTitle) {
                 const float desired = std::max(0.0f, g.cardRect.top - DipF(36.0f));
                 scrollTarget_ = std::clamp(desired, 0.0f, maxScroll_);
                 scrollCurrent_ = scrollTarget_;
@@ -502,6 +556,7 @@ public:
     int CurrentPage() const { return page_; }
 
     void SetSearchQuery(const std::wstring& query) {
+        CancelHotkeyCapture(true);
         CloseDropdown();
         searchQuery_ = query;
         scrollTarget_ = 0.0f;
@@ -555,6 +610,19 @@ public:
     }
 
     bool TranslateKey(MSG& msg) {
+        if (capturingHotkey_ >= 0) {
+            if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) {
+                HandleHotkeyCaptureKeyDown(static_cast<uint32_t>(msg.wParam), msg.lParam);
+                return true;
+            }
+            if (msg.message == WM_KEYUP || msg.message == WM_SYSKEYUP) {
+                HandleHotkeyCaptureKeyUp();
+                return true;
+            }
+            if (msg.message == WM_CHAR || msg.message == WM_SYSCHAR) {
+                return true;
+            }
+        }
         if (inlineEdit_ && (msg.hwnd == inlineEdit_)) {
             if (msg.message == WM_KEYDOWN) {
                 const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
@@ -646,7 +714,13 @@ private:
         });
         for (const auto& id : config_.hiddenBatteryIds) {
             if (std::none_of(devices_.begin(), devices_.end(), [&](const auto& d) { return d.id == id; })) {
-                devices_.push_back({id, L"Устройство вне зоны связи", DeviceCategory::Other, -1});
+                devices_.push_back({id, Tr("settings.dev.offline_unknown"), L"", L"", DeviceCategory::Other, -1, false});
+            }
+        }
+        for (auto& d : devices_) {
+            if (const auto it = config_.customBatteryNames.find(d.id);
+                it != config_.customBatteryNames.end() && !it->second.empty()) {
+                d.label = it->second;
             }
         }
     }
@@ -757,14 +831,20 @@ private:
                            config_.appearance.fontFamily, config_.appearance.animate, config_.appearance.textScale);
     }
 
-    bool Commit(UserConfig next, const wchar_t* statusMsg = L"Сохраняется сразу") {
+    bool Commit(UserConfig next, std::wstring statusMsg = {}, bool isError = false) {
         NormalizePopupBlockOrder(next.popup.blockOrder);
         EnsureFiveQuickSlots(next);
+        const bool langChanged = (config_.language != next.language);
+        if (langChanged) {
+            SetLanguage(next.language);
+        }
         applying_ = true;
         const bool ok = !apply_ || apply_(next);
         applying_ = false;
         if (!ok) {
-            statusText_ = L"Не удалось сохранить";
+            if (langChanged) SetLanguage(config_.language);
+            statusText_ = Tr("settings.status.save_failed");
+            statusIsError_ = true;
             Render();
             return false;
         }
@@ -774,7 +854,12 @@ private:
                                   (config_.appearance.fontFamily != next.appearance.fontFamily) ||
                                   (config_.appearance.textScale != next.appearance.textScale);
         config_ = std::move(next);
-        statusText_ = statusMsg ? statusMsg : L"Сохраняется сразу";
+        statusText_ = statusMsg.empty() ? Tr("settings.status.saved") : std::move(statusMsg);
+        statusIsError_ = isError;
+        if (langChanged && hwnd_) {
+            SetWindowTextW(hwnd_, Tr("settings.window_title").c_str());
+            RebuildDeviceList();
+        }
         canvas_.SetFontFamily(config_.appearance.fontFamily);
         if (themeChanged) {
             ApplyWindowDwmTheme();
@@ -801,37 +886,37 @@ private:
     // ---- Declarative Page Builders (all 6 tabs + search) -------------------
 
     void BuildPageRows(int page, std::vector<SettingsGroup>& out) {
-        auto addGroup = [&](const wchar_t* title) -> SettingsGroup& {
-            out.push_back(SettingsGroup{title ? title : L"", -1, {}, {}, {}});
+        auto addGroup = [&](const std::wstring& title) -> SettingsGroup& {
+            out.push_back(SettingsGroup{title, -1, {}, {}, {}});
             return out.back();
         };
 
-        auto makeToggle = [&](int pg, const wchar_t* key, const wchar_t* title, const wchar_t* sub,
-                              const wchar_t* kw, bool val, std::function<void(bool)> fn,
+        auto makeToggle = [&](int pg, const wchar_t* key, std::wstring title, std::wstring sub,
+                              std::wstring kw, bool val, std::function<void(bool)> fn,
                               bool enabled = true) {
             SettingsRow r;
             r.key = key;
             r.page = pg;
             r.kind = RowKind::Toggle;
-            r.title = title;
-            if (sub) r.subtitle = sub;
-            if (kw) r.keywords = kw;
+            r.title = std::move(title);
+            r.subtitle = std::move(sub);
+            r.keywords = std::move(kw);
             r.enabled = enabled;
             r.toggleValue = val;
             r.onToggle = std::move(fn);
             return r;
         };
 
-        auto makeSegmented = [&](int pg, const wchar_t* key, const wchar_t* title, const wchar_t* sub,
-                                 const wchar_t* kw, std::vector<std::wstring> opts, int sel,
+        auto makeSegmented = [&](int pg, const wchar_t* key, std::wstring title, std::wstring sub,
+                                 std::wstring kw, std::vector<std::wstring> opts, int sel,
                                  std::function<void(int)> fn, bool enabled = true) {
             SettingsRow r;
             r.key = key;
             r.page = pg;
             r.kind = RowKind::Segmented;
-            r.title = title;
-            if (sub) r.subtitle = sub;
-            if (kw) r.keywords = kw;
+            r.title = std::move(title);
+            r.subtitle = std::move(sub);
+            r.keywords = std::move(kw);
             r.enabled = enabled;
             r.options = std::move(opts);
             r.selectedIndex = sel;
@@ -839,16 +924,16 @@ private:
             return r;
         };
 
-        auto makeDropdown = [&](int pg, const wchar_t* key, const wchar_t* title, const wchar_t* sub,
-                                const wchar_t* kw, std::vector<std::wstring> opts, int sel,
+        auto makeDropdown = [&](int pg, const wchar_t* key, std::wstring title, std::wstring sub,
+                                std::wstring kw, std::vector<std::wstring> opts, int sel,
                                 std::function<void(int)> fn, bool enabled = true) {
             SettingsRow r;
             r.key = key;
             r.page = pg;
             r.kind = RowKind::Dropdown;
-            r.title = title;
-            if (sub) r.subtitle = sub;
-            if (kw) r.keywords = kw;
+            r.title = std::move(title);
+            r.subtitle = std::move(sub);
+            r.keywords = std::move(kw);
             r.enabled = enabled;
             r.options = std::move(opts);
             r.selectedIndex = sel;
@@ -856,25 +941,25 @@ private:
             return r;
         };
 
-        auto makeSlider = [&](int pg, const wchar_t* key, const wchar_t* title, const wchar_t* sub,
-                              const wchar_t* kw, int minV, int maxV, int val, const wchar_t* unit,
+        auto makeSlider = [&](int pg, const wchar_t* key, std::wstring title, std::wstring sub,
+                              std::wstring kw, int minV, int maxV, int val, std::wstring unit,
                               std::function<void(int)> previewFn, std::function<void(int)> commitFn,
-                              bool enabled = true, bool showReset = false, const wchar_t* resetLbl = L"Авто",
+                              bool enabled = true, bool showReset = false, std::wstring resetLbl = {},
                               std::function<void()> resetFn = {}) {
             SettingsRow r;
             r.key = key;
             r.page = pg;
             r.kind = RowKind::Slider;
-            r.title = title;
-            if (sub) r.subtitle = sub;
-            if (kw) r.keywords = kw;
+            r.title = std::move(title);
+            r.subtitle = std::move(sub);
+            r.keywords = std::move(kw);
             r.enabled = enabled;
             r.sliderMin = minV;
             r.sliderMax = maxV;
             r.sliderValue = std::clamp(val, minV, maxV);
-            r.sliderUnit = unit ? unit : L"";
+            r.sliderUnit = std::move(unit);
             r.sliderShowReset = showReset;
-            r.sliderResetLabel = resetLbl ? resetLbl : L"Авто";
+            r.sliderResetLabel = resetLbl.empty() ? Tr("common.auto") : std::move(resetLbl);
             r.onSliderPreview = std::move(previewFn);
             r.onSliderCommit = std::move(commitFn);
             r.onSliderReset = std::move(resetFn);
@@ -888,19 +973,20 @@ private:
             prev.key = L"appearance.preview";
             prev.page = 0;
             prev.kind = RowKind::PreviewScene;
-            prev.title = L"Живой предпросмотр";
-            prev.keywords = L"превью капсула панель";
+            prev.title = Tr("settings.app.preview_title");
+            prev.keywords = Tr("settings.app.preview_kw");
             prevG.rows.push_back(std::move(prev));
 
-            auto& styleG = addGroup(L"СТИЛЬ И ТИПОГРАФИКА");
+            auto& styleG = addGroup(Tr("settings.app.style_group"));
             const int styleIdx = (config_.themeStyle == ThemeStyle::CleanSolid || config_.appearance.backdrop == BackdropType::Solid) ? 3
                 : (config_.themeStyle == ThemeStyle::Win11Hybrid ? 2
                 : (config_.themeStyle == ThemeStyle::LiquidGlass ? 1 : 0));
             styleG.rows.push_back(makeDropdown(
-                0, L"appearance.style", L"Стиль поверхности",
-                L"Размытие фона, световая кромка и глубина карточек",
-                L"стекло жидкое тихое сплошной win11 blur liquid glass",
-                {L"Тихое стекло", L"Жидкое стекло", L"Родной Windows 11", L"Чистый сплошной"},
+                0, L"appearance.style", Tr("settings.app.style"),
+                Tr("settings.app.style_sub"),
+                Tr("settings.app.style_kw"),
+                {Tr("settings.app.style_quiet"), Tr("settings.app.style_liquid"),
+                 Tr("settings.app.style_win11"), Tr("settings.app.style_solid")},
                 styleIdx, [this](int idx) {
                     UserConfig next = config_;
                     if (idx == 1) { next.themeStyle = ThemeStyle::LiquidGlass; next.appearance.backdrop = BackdropType::Acrylic; }
@@ -911,9 +997,9 @@ private:
                 }));
 
             styleG.rows.push_back(makeSegmented(
-                0, L"appearance.theme", L"Цветовая тема", nullptr,
-                L"тема тёмная светлая системная dark light",
-                {L"Авто", L"Тёмная", L"Светлая"},
+                0, L"appearance.theme", Tr("settings.app.theme"), L"",
+                Tr("settings.app.theme_kw"),
+                {Tr("common.auto"), Tr("settings.app.theme_dark"), Tr("settings.app.theme_light")},
                 static_cast<int>(config_.appearance.theme), [this](int idx) {
                     UserConfig next = config_;
                     next.appearance.theme = static_cast<ThemeMode>(std::clamp(idx, 0, 2));
@@ -925,16 +1011,16 @@ private:
                 sw.key = L"appearance.accent";
                 sw.page = 0;
                 sw.kind = RowKind::AccentSwatches;
-                sw.title = L"Акцентный цвет";
-                sw.subtitle = L"Ползунки, активные режимы и тумблеры";
-                sw.keywords = L"цвет акцент палитра свой кобальт изумруд графит";
+                sw.title = Tr("settings.app.accent");
+                sw.subtitle = Tr("settings.app.accent_sub");
+                sw.keywords = Tr("settings.app.accent_kw");
                 styleG.rows.push_back(std::move(sw));
             }
 
             styleG.rows.push_back(makeDropdown(
-                0, L"appearance.font", L"Шрифт интерфейса", nullptr,
-                L"шрифт текст segoe inter golos onest ibm plex font",
-                {L"Segoe UI Variable (по умолчанию)", L"Inter", L"Golos Text", L"Onest", L"IBM Plex Sans"},
+                0, L"appearance.font", Tr("settings.app.font"), L"",
+                Tr("settings.app.font_kw"),
+                {Tr("settings.app.font_default"), L"Inter", L"Golos Text", L"Onest", L"IBM Plex Sans"},
                 FontFamilyToDropdownIndex(config_.appearance.fontFamily), [this](int idx) {
                     UserConfig next = config_;
                     next.appearance.fontFamily = DropdownIndexToFontFamily(idx);
@@ -942,8 +1028,8 @@ private:
                 }));
 
             styleG.rows.push_back(makeSegmented(
-                0, L"appearance.textScale", L"Размер текста", nullptr,
-                L"масштаб шрифта крупный компактный размер текста",
+                0, L"appearance.textScale", Tr("settings.app.text_scale"), L"",
+                Tr("settings.app.text_scale_kw"),
                 {L"92%", L"100%", L"110%"},
                 static_cast<int>(config_.appearance.textScale), [this](int idx) {
                     UserConfig next = config_;
@@ -951,14 +1037,14 @@ private:
                     Commit(std::move(next));
                 }));
 
-            auto& alphaG = addGroup(L"ПРОЗРАЧНОСТЬ И КАПСУЛА");
+            auto& alphaG = addGroup(Tr("settings.app.alpha_group"));
             const bool isSolid = (config_.themeStyle == ThemeStyle::CleanSolid || config_.appearance.backdrop == BackdropType::Solid);
             const int effPanelTint = static_cast<int>(std::lround(
                 BackdropTint(config_.themeStyle, IsDark(), config_.appearance.backdrop, config_.appearance.tintPercent) * 100.0f));
             alphaG.rows.push_back(makeSlider(
-                0, L"appearance.panelTint", L"Непрозрачность фона панели",
-                isSolid ? L"В сплошном стиле фон всегда непрозрачный (100%)" : nullptr,
-                L"плотность прозрачность фон панели blur opacity",
+                0, L"appearance.panelTint", Tr("settings.app.panel_tint"),
+                isSolid ? Tr("settings.app.panel_tint_solid") : L"",
+                Tr("settings.app.panel_tint_kw"),
                 0, 100, effPanelTint, L"%",
                 [this](int v) {
                     config_.appearance.tintPercent = v;
@@ -971,7 +1057,7 @@ private:
                 },
                 !isSolid,
                 !isSolid && config_.appearance.tintPercent >= 0,
-                L"Авто",
+                Tr("common.auto"),
                 [this]() {
                     UserConfig next = config_;
                     next.appearance.tintPercent = -1;
@@ -981,9 +1067,9 @@ private:
             const int capStyleIdx = config_.appearance.capsuleStyle == CapsuleStyle::Transparent ? 1
                 : config_.appearance.capsuleStyle == CapsuleStyle::Acrylic ? 2 : 0;
             alphaG.rows.push_back(makeSegmented(
-                0, L"appearance.capsuleStyle", L"Фон капсулы", nullptr,
-                L"капсула подложка прозрачная стекло акрил",
-                {L"Подложка", L"Без фона", L"Стекло"},
+                0, L"appearance.capsuleStyle", Tr("settings.app.capsule_style"), L"",
+                Tr("settings.app.capsule_style_kw"),
+                {Tr("settings.app.capsule_style_matte"), Tr("settings.app.capsule_style_transparent"), Tr("settings.app.capsule_style_glass")},
                 capStyleIdx, [this](int idx) {
                     UserConfig next = config_;
                     next.appearance.capsuleStyle = idx == 1 ? CapsuleStyle::Transparent
@@ -996,9 +1082,9 @@ private:
                 ? config_.appearance.capsuleTintPercent
                 : effPanelTint;
             alphaG.rows.push_back(makeSlider(
-                0, L"appearance.capsuleTint", L"Непрозрачность капсулы",
-                capTransparent ? L"Не используется в режиме «Без фона»" : nullptr,
-                L"плотность прозрачность капсулы",
+                0, L"appearance.capsuleTint", Tr("settings.app.capsule_tint"),
+                capTransparent ? Tr("settings.app.capsule_tint_unused") : L"",
+                Tr("settings.app.capsule_tint_kw"),
                 0, 100, effCapTint, L"%",
                 [this](int v) {
                     config_.appearance.capsuleTintPercent = v;
@@ -1011,47 +1097,47 @@ private:
                 },
                 !capTransparent,
                 !capTransparent && config_.appearance.capsuleTintPercent >= 0,
-                L"Как у панели",
+                Tr("settings.app.capsule_tint_same"),
                 [this]() {
                     UserConfig next = config_;
                     next.appearance.capsuleTintPercent = -1;
                     Commit(std::move(next));
                 }));
 
-            auto& animG = addGroup(L"АНИМАЦИИ");
+            auto& animG = addGroup(Tr("settings.app.anim_group"));
             animG.rows.push_back(makeToggle(
-                0, L"appearance.animate", L"Плавные переходы",
-                L"Открытие меню, подсветка кнопок и плавная прокрутка (~0% CPU в покое)",
-                L"анимация плавность движение",
+                0, L"appearance.animate", Tr("settings.app.animate"),
+                Tr("settings.app.animate_sub"),
+                Tr("settings.app.animate_kw"),
                 config_.appearance.animate, [this](bool v) {
                     UserConfig next = config_;
                     next.appearance.animate = v;
                     Commit(std::move(next));
                 }));
             animG.rows.push_back(makeToggle(
-                0, L"appearance.animateNumbers", L"Перетекание цифр",
-                L"Мягкое обновление громкости, заряда и ИИ-лимитов, а в панели — и датчиков",
-                L"анимация цифр перетекание",
+                0, L"appearance.animateNumbers", Tr("settings.app.animate_nums"),
+                Tr("settings.app.animate_nums_sub"),
+                Tr("settings.app.animate_nums_kw"),
                 config_.appearance.animateNumbers, [this](bool v) {
                     UserConfig next = config_;
                     next.appearance.animateNumbers = v;
                     Commit(std::move(next));
                 }, config_.appearance.animate));
             animG.rows.push_back(makeToggle(
-                0, L"appearance.musicEqualizer", L"Эквалайзер плеера",
-                L"Живые полоски в капсуле, пока играет музыка",
-                L"эквалайзер музыка плеер анимация",
+                0, L"appearance.musicEqualizer", Tr("settings.app.equalizer"),
+                Tr("settings.app.equalizer_sub"),
+                Tr("settings.app.equalizer_kw"),
                 config_.appearance.musicEqualizer, [this](bool v) {
                     UserConfig next = config_;
                     next.appearance.musicEqualizer = v;
                     Commit(std::move(next));
                 }, config_.appearance.animate));
         } else if (page == 1) {
-            auto& layoutG = addGroup(L"РАСПОЛОЖЕНИЕ И ВИД");
+            auto& layoutG = addGroup(Tr("settings.cap.layout_group"));
             layoutG.rows.push_back(makeDropdown(
-                1, L"capsule.placement", L"Положение на панели задач", nullptr,
-                L"положение слева справа трей угол капсула",
-                {L"Справа у трея", L"Слева в углу", L"Справа с переносом влево"},
+                1, L"capsule.placement", Tr("settings.cap.placement"), L"",
+                Tr("settings.cap.placement_kw"),
+                {Tr("settings.cap.place_right"), Tr("settings.cap.place_left"), Tr("settings.cap.place_auto")},
                 static_cast<int>(config_.placement), [this](int idx) {
                     UserConfig next = config_;
                     next.placement = static_cast<PlacementMode>(std::clamp(idx, 0, 2));
@@ -1059,10 +1145,10 @@ private:
                 }));
 
             layoutG.rows.push_back(makeSegmented(
-                1, L"capsule.monitors", L"Мониторы",
-                L"Дублировать капсулу на панелях задач дополнительных экранов",
-                L"мониторы экраны второй монитор мультимонитор дисплеи",
-                {L"Только основной", L"На всех экранах"},
+                1, L"capsule.monitors", Tr("settings.cap.monitors"),
+                Tr("settings.cap.monitors_sub"),
+                Tr("settings.cap.monitors_kw"),
+                {Tr("settings.cap.mon_primary"), Tr("settings.cap.mon_all")},
                 config_.capsule.monitorsMode == CapsuleMonitorsMode::AllMonitors ? 1 : 0, [this](int idx) {
                     UserConfig next = config_;
                     next.capsule.monitorsMode = (idx == 1)
@@ -1072,9 +1158,9 @@ private:
                 }));
 
             layoutG.rows.push_back(makeSegmented(
-                1, L"capsule.singleRow", L"Компоновка", nullptr,
-                L"строки одна две компактно капсула",
-                {L"Две строки", L"Одна строка"},
+                1, L"capsule.singleRow", Tr("settings.cap.rows"), L"",
+                Tr("settings.cap.rows_kw"),
+                {Tr("settings.cap.rows_two"), Tr("settings.cap.rows_one")},
                 config_.capsule.singleRow ? 1 : 0, [this](int idx) {
                     UserConfig next = config_;
                     next.capsule.singleRow = (idx == 1);
@@ -1084,9 +1170,9 @@ private:
             const int iconIdx = config_.capsule.iconPack == CapsuleIconPack::Phosphor ? 0
                 : config_.capsule.iconPack == CapsuleIconPack::Lucide ? 1 : 2;
             layoutG.rows.push_back(makeSegmented(
-                1, L"capsule.iconPack", L"Набор иконок",
-                L"Применяется к капсуле, панели, поповерам и настройкам",
-                L"иконки phosphor lucide fluent значки",
+                1, L"capsule.iconPack", Tr("settings.cap.icons"),
+                Tr("settings.cap.icons_sub"),
+                Tr("settings.cap.icons_kw"),
                 {L"Phosphor", L"Lucide", L"Fluent"},
                 iconIdx, [this](int idx) {
                     UserConfig next = config_;
@@ -1097,9 +1183,9 @@ private:
 
             const int capFontIdx = config_.capsule.customFont ? (FontFamilyToDropdownIndex(config_.capsule.fontFamily) + 1) : 0;
             layoutG.rows.push_back(makeDropdown(
-                1, L"capsule.font", L"Шрифт капсулы", nullptr,
-                L"шрифт капсулы segoe inter golos onest ibm plex",
-                {L"Как в панели", L"Segoe UI Variable", L"Inter", L"Golos Text", L"Onest", L"IBM Plex Sans"},
+                1, L"capsule.font", Tr("settings.cap.font"), L"",
+                Tr("settings.cap.font_kw"),
+                {Tr("settings.cap.font_same"), L"Segoe UI Variable", L"Inter", L"Golos Text", L"Onest", L"IBM Plex Sans"},
                 capFontIdx, [this](int idx) {
                     UserConfig next = config_;
                     if (idx <= 0) {
@@ -1112,8 +1198,8 @@ private:
                 }));
 
             layoutG.rows.push_back(makeSegmented(
-                1, L"capsule.textScale", L"Размер текста капсулы", nullptr,
-                L"размер масштаб шрифт капсулы",
+                1, L"capsule.textScale", Tr("settings.cap.text_scale"), L"",
+                Tr("settings.cap.text_scale_kw"),
                 {L"90%", L"100%", L"112%"},
                 static_cast<int>(config_.capsule.textScale), [this](int idx) {
                     UserConfig next = config_;
@@ -1121,12 +1207,12 @@ private:
                     Commit(std::move(next));
                 }));
 
-            auto& btnG = addGroup(L"КНОПКИ СЛЕВА");
+            auto& btnG = addGroup(Tr("settings.cap.buttons_group"));
             const int micIdx = config_.capsule.micToggleButton ? 0 : (config_.capsule.mic ? 1 : 2);
             btnG.rows.push_back(makeSegmented(
-                1, L"capsule.mic", L"Микрофон", nullptr,
-                L"микрофон mic mute кнопка капсула",
-                {L"Кнопка", L"Если выкл.", L"Скрыть"},
+                1, L"capsule.mic", Tr("settings.cap.mic"), L"",
+                Tr("settings.cap.mic_kw"),
+                {Tr("settings.cap.mic_btn"), Tr("settings.cap.mic_if_muted"), Tr("common.hide")},
                 micIdx, [this](int idx) {
                     UserConfig next = config_;
                     next.capsule.micToggleButton = (idx == 0);
@@ -1135,10 +1221,10 @@ private:
                 }));
 
             btnG.rows.push_back(makeSegmented(
-                1, L"capsule.camera", L"Камера",
-                L"Живой индикатор активности и быстрый переход в настройки Windows",
-                L"камера webcam индикатор капсула",
-                {L"Активна", L"Всегда", L"Скрыть"},
+                1, L"capsule.camera", Tr("settings.cap.camera"),
+                Tr("settings.cap.camera_sub"),
+                Tr("settings.cap.camera_kw"),
+                {Tr("settings.cap.cam_active"), Tr("settings.cap.cam_always"), Tr("common.hide")},
                 static_cast<int>(config_.capsule.cameraMode), [this](int idx) {
                     UserConfig next = config_;
                     next.capsule.cameraMode = static_cast<CapsuleCameraMode>(std::clamp(idx, 0, 2));
@@ -1153,54 +1239,54 @@ private:
                 sr.page = 1;
                 sr.kind = RowKind::CapsuleSlot;
                 sr.slotIndex = i;
-                sr.title = (i == 0) ? L"Кнопка 1" : L"Кнопка 2";
-                sr.keywords = L"слот кнопка handy диктовка команда программа капсула " + slot.label + L" " + slot.command;
+                sr.title = Tr(i == 0 ? "settings.cap.slot1" : "settings.cap.slot2");
+                sr.keywords = Tr("settings.cap.slot_kw") + L" " + slot.label + L" " + slot.command;
                 btnG.rows.push_back(std::move(sr));
             }
 
-            auto& sensG = addGroup(L"ДАТЧИКИ ПК В КАПСУЛЕ");
+            auto& sensG = addGroup(Tr("settings.cap.sensors_group"));
             sensG.rows.push_back(makeToggle(
-                1, L"capsule.cpu", L"Процессор (CPU)", nullptr,
-                L"процессор cpu датчик капсула", config_.capsule.cpu, [this](bool v) {
+                1, L"capsule.cpu", Tr("settings.cap.cpu"), L"",
+                Tr("settings.cap.cpu_kw"), config_.capsule.cpu, [this](bool v) {
                     UserConfig next = config_; next.capsule.cpu = v; Commit(std::move(next));
                 }));
             sensG.rows.push_back(makeToggle(
-                1, L"capsule.ram", L"Оперативная память (RAM)", nullptr,
-                L"память ram озу датчик капсула", config_.capsule.ram, [this](bool v) {
+                1, L"capsule.ram", Tr("settings.cap.ram"), L"",
+                Tr("settings.cap.ram_kw"), config_.capsule.ram, [this](bool v) {
                     UserConfig next = config_; next.capsule.ram = v; Commit(std::move(next));
                 }));
             sensG.rows.push_back(makeToggle(
-                1, L"capsule.vram", L"Видеопамять (VRAM)", nullptr,
-                L"видеопамять vram gpu датчик капсула", config_.capsule.vram, [this](bool v) {
+                1, L"capsule.vram", Tr("settings.cap.vram"), L"",
+                Tr("settings.cap.vram_kw"), config_.capsule.vram, [this](bool v) {
                     UserConfig next = config_; next.capsule.vram = v; Commit(std::move(next));
                 }));
             sensG.rows.push_back(makeToggle(
-                1, L"capsule.gpuTemp", L"Температура GPU", nullptr,
-                L"температура gpu видеокарта датчик капсула", config_.capsule.gpuTemp, [this](bool v) {
+                1, L"capsule.gpuTemp", Tr("settings.cap.gpu_temp"), L"",
+                Tr("settings.cap.gpu_temp_kw"), config_.capsule.gpuTemp, [this](bool v) {
                     UserConfig next = config_; next.capsule.gpuTemp = v; Commit(std::move(next));
                 }));
 
-            auto& ctrlG = addGroup(L"ПЛЕЕР И УПРАВЛЕНИЕ");
+            auto& ctrlG = addGroup(Tr("settings.cap.player_group"));
             ctrlG.rows.push_back(makeToggle(
-                1, L"capsule.player", L"Кнопка плеера справа",
-                L"1× пауза/плей · 2× след. трек · 3× пред. трек",
-                L"плеер музыка эквалайзер кнопка трек airpods капсула",
+                1, L"capsule.player", Tr("settings.cap.player"),
+                Tr("settings.cap.player_sub"),
+                Tr("settings.cap.player_kw"),
                 config_.capsule.player, [this](bool v) {
                     UserConfig next = config_; next.capsule.player = v; Commit(std::move(next));
                 }));
             ctrlG.rows.push_back(makeToggle(
-                1, L"capsule.wheelVolume", L"Громкость колёсиком мыши",
-                L"Прокрутка колёсиком над капсулой плавно меняет громкость Windows",
-                L"громкость звук колесико мышь капсула",
+                1, L"capsule.wheelVolume", Tr("settings.cap.wheel"),
+                Tr("settings.cap.wheel_sub"),
+                Tr("settings.cap.wheel_kw"),
                 config_.capsule.wheelVolume, [this](bool v) {
                     UserConfig next = config_; next.capsule.wheelVolume = v; Commit(std::move(next));
                 }));
         } else if (page == 2) {
-            auto& sizeG = addGroup(L"РАЗМЕР И ИНТЕРФЕЙС");
+            auto& sizeG = addGroup(Tr("settings.pop.size_group"));
             sizeG.rows.push_back(makeSegmented(
-                2, L"popup.density", L"Размер карточек", nullptr,
-                L"размер плотность карточек компактно обычно наглядно панель",
-                {L"Компактно", L"Обычно", L"Наглядно"},
+                2, L"popup.density", Tr("settings.pop.density"), L"",
+                Tr("settings.pop.density_kw"),
+                {Tr("settings.pop.dens_compact"), Tr("settings.pop.dens_normal"), Tr("settings.pop.dens_rich")},
                 std::clamp(config_.popup.density, 0, 2), [this](int idx) {
                     UserConfig next = config_;
                     next.popup.density = std::clamp(idx, 0, 2);
@@ -1208,8 +1294,8 @@ private:
                 }));
 
             sizeG.rows.push_back(makeSlider(
-                2, L"popup.width", L"Ширина панели", nullptr,
-                L"ширина размер окно панель",
+                2, L"popup.width", Tr("settings.pop.width"), L"",
+                Tr("settings.pop.width_kw"),
                 330, 420, config_.popup.widthDip, L" px",
                 [this](int v) {
                     config_.popup.widthDip = v;
@@ -1222,10 +1308,10 @@ private:
                 }));
 
             sizeG.rows.push_back(makeSegmented(
-                2, L"popup.footerMode", L"Нижняя строка статуса",
-                L"Расширенная добавляет полосу питания, батареи и живых статусов",
-                L"нижняя строка статус футер шапка компактная расширенная панель",
-                {L"Компактная", L"Расширенная"},
+                2, L"popup.footerMode", Tr("settings.pop.footer"),
+                Tr("settings.pop.footer_sub"),
+                Tr("settings.pop.footer_kw"),
+                {Tr("settings.pop.footer_compact"), Tr("settings.pop.footer_expanded")},
                 config_.popup.headerMode == PopupHeaderMode::Expanded ? 1 : 0, [this](int idx) {
                     UserConfig next = config_;
                     next.popup.headerMode = idx == 1 ? PopupHeaderMode::Expanded : PopupHeaderMode::Compact;
@@ -1233,10 +1319,10 @@ private:
                 }));
 
             sizeG.rows.push_back(makeSegmented(
-                2, L"popup.systemView", L"Блок «Система»",
-                L"Подробная сводка (диск, сеть, топ процессов) открывается по клику",
-                L"система датчики cpu ram gpu компактный карточки панель",
-                {L"Обычный", L"Компактный"},
+                2, L"popup.systemView", Tr("settings.pop.sys_view"),
+                Tr("settings.pop.sys_view_sub"),
+                Tr("settings.pop.sys_view_kw"),
+                {Tr("settings.pop.sys_normal"), Tr("settings.pop.sys_compact")},
                 config_.popup.compactSystem ? 1 : 0, [this](int idx) {
                     UserConfig next = config_;
                     next.popup.compactSystem = (idx == 1);
@@ -1245,10 +1331,10 @@ private:
 
             const int pmIdx = config_.popup.powerModeButton < 0 ? 0 : (config_.popup.powerModeButton == 0 ? 1 : 2);
             sizeG.rows.push_back(makeSegmented(
-                2, L"popup.powerMode", L"Режим питания Windows",
-                L"«Тихий / Баланс / Макс» — авто включено на ноутбуке и выключено на ПК",
-                L"питание режим тихий баланс макс ноутбук пк",
-                {L"Авто", L"Выкл.", L"Вкл."},
+                2, L"popup.powerMode", Tr("settings.pop.power_mode"),
+                Tr("settings.pop.power_mode_sub"),
+                Tr("settings.pop.power_mode_kw"),
+                {Tr("common.auto"), Tr("common.off_short"), Tr("common.on")},
                 pmIdx, [this](int idx) {
                     UserConfig next = config_;
                     next.popup.powerModeButton = (idx == 0) ? -1 : (idx == 1 ? 0 : 1);
@@ -1256,21 +1342,21 @@ private:
                 }));
 
             sizeG.rows.push_back(makeToggle(
-                2, L"popup.cameraBtn", L"Кнопка камеры в «Звуке»", nullptr,
-                L"камера кнопка звук панель", config_.popup.cameraButton, [this](bool v) {
+                2, L"popup.cameraBtn", Tr("settings.pop.camera_btn"), L"",
+                Tr("settings.pop.camera_btn_kw"), config_.popup.cameraButton, [this](bool v) {
                     UserConfig next = config_; next.popup.cameraButton = v; Commit(std::move(next));
                 }));
 
             if (brightnessSupported_) {
                 sizeG.rows.push_back(makeToggle(
-                    2, L"popup.brightness", L"Ползунок яркости экрана", nullptr,
-                    L"яркость экран ноутбук ползунок панель", config_.popup.brightnessSlider, [this](bool v) {
+                    2, L"popup.brightness", Tr("settings.pop.brightness"), L"",
+                    Tr("settings.pop.brightness_kw"), config_.popup.brightnessSlider, [this](bool v) {
                         UserConfig next = config_; next.popup.brightnessSlider = v; Commit(std::move(next));
                     }));
             }
 
             // Unified Blocks & Order list
-            auto& orderG = addGroup(L"БЛОКИ И ПОРЯДОК");
+            auto& orderG = addGroup(Tr("settings.pop.order_group"));
             auto order = config_.popup.blockOrder;
             NormalizePopupBlockOrder(order);
             for (size_t i = 0; i < order.size(); ++i) {
@@ -1288,7 +1374,7 @@ private:
                 br.page = 2;
                 br.kind = RowKind::BlockOrder;
                 br.title = PopupBlockLabel(bid);
-                br.keywords = L"блок порядок видимость панель " + br.title;
+                br.keywords = Tr("settings.pop.order_kw") + L" " + br.title;
                 br.hasLeadingIcon = true;
                 br.leadingIcon = PopupBlockIcon(bid);
                 br.toggleValue = visible;
@@ -1314,11 +1400,11 @@ private:
             }
 
             // Quick Action Slots (all 5 slots!)
-            auto& qaG = addGroup(L"БЫСТРЫЕ ДЕЙСТВИЯ ВНИЗУ");
+            auto& qaG = addGroup(Tr("settings.pop.qa_group"));
             qaG.rows.push_back(makeToggle(
-                2, L"popup.quickActions", L"Показывать ряд быстрых действий",
-                L"Нажмите на любой слот ниже, чтобы выбрать режим, страницу Windows или свою программу",
-                L"быстрые действия кнопки низ слоты панель",
+                2, L"popup.quickActions", Tr("settings.pop.qa_show"),
+                Tr("settings.pop.qa_show_sub"),
+                Tr("settings.pop.qa_show_kw"),
                 config_.popup.quickActions, [this](bool v) {
                     UserConfig next = config_; next.popup.quickActions = v; Commit(std::move(next));
                 }));
@@ -1331,128 +1417,115 @@ private:
                     qr.page = 2;
                     qr.kind = RowKind::QuickSlot;
                     qr.slotIndex = i;
-                    qr.title = L"Слот " + std::to_wstring(i + 1);
+                    qr.title = TrFmt("settings.pop.slot_n", {{"num", std::to_wstring(i + 1)}});
                     if (qslot.type == QuickActionType::CustomApp && !qslot.label.empty()) {
                         qr.title += L" · " + qslot.label;
                     }
-                    qr.keywords = std::wstring(L"быстрое действие кнопка слот программа иконка панель показать скрыть тумблер ") +
-                                  kQuickActionChoices[static_cast<size_t>(cIdx)].label + L" " + qslot.label;
+                    qr.keywords = Tr("settings.pop.slot_kw") + L" " +
+                                  Tr(kQuickActionChoices[static_cast<size_t>(cIdx)].labelKey) + L" " + qslot.label;
                     qaG.rows.push_back(std::move(qr));
                 }
             }
         } else if (page == 3) {
-            auto& batG = addGroup(L"СБОР И ОТОБРАЖЕНИЕ");
+            auto& batG = addGroup(Tr("settings.dev.collect_group"));
             batG.rows.push_back(makeToggle(
-                3, L"dev.enabled", L"Собирать заряд устройств",
-                L"Bluetooth, BLE-периферия, гарнитуры и контроллеры",
-                L"батарея заряд устройства bluetooth ble",
+                3, L"dev.enabled", Tr("settings.dev.enabled"),
+                Tr("settings.dev.enabled_sub"),
+                Tr("settings.dev.enabled_kw"),
                 config_.batteriesEnabled, [this](bool v) {
                     UserConfig next = config_; next.batteriesEnabled = v; Commit(std::move(next));
                 }));
             batG.rows.push_back(makeToggle(
-                3, L"dev.inCapsule", L"Показывать в капсуле", nullptr,
-                L"заряд капсула устройства", config_.batteriesShowInCapsule, [this](bool v) {
+                3, L"dev.inCapsule", Tr("settings.dev.in_capsule"), L"",
+                Tr("settings.dev.in_capsule_kw"), config_.batteriesShowInCapsule, [this](bool v) {
                     UserConfig next = config_; next.batteriesShowInCapsule = v; Commit(std::move(next));
                 }, config_.batteriesEnabled));
             batG.rows.push_back(makeToggle(
-                3, L"dev.inPopup", L"Показывать в панели", nullptr,
-                L"заряд панель устройства", config_.batteriesShowInPopup, [this](bool v) {
+                3, L"dev.inPopup", Tr("settings.dev.in_popup"), L"",
+                Tr("settings.dev.in_popup_kw"), config_.batteriesShowInPopup, [this](bool v) {
                     UserConfig next = config_; next.batteriesShowInPopup = v; Commit(std::move(next));
                 }, config_.batteriesEnabled));
             batG.rows.push_back(makeSegmented(
-                3, L"dev.capsuleMax", L"Максимум в капсуле", nullptr,
-                L"сколько устройств количество капсула батарея",
+                3, L"dev.capsuleMax", Tr("settings.dev.cap_max"), L"",
+                Tr("settings.dev.cap_max_kw"),
                 {L"0", L"1", L"2", L"3", L"4"},
                 std::clamp(config_.capsule.batteryCount, 0, 4), [this](int idx) {
                     UserConfig next = config_; next.capsule.batteryCount = std::clamp(idx, 0, 4); Commit(std::move(next));
                 }, config_.batteriesEnabled && config_.batteriesShowInCapsule));
             batG.rows.push_back(makeToggle(
-                3, L"dev.lowOnly", L"В капсуле только низкий заряд",
-                L"Скрывает заряженные устройства в капсуле, пока заряд выше порога",
-                L"низкий заряд фильтр капсула", config_.capsule.lowBatteryOnly, [this](bool v) {
+                3, L"dev.lowOnly", Tr("settings.dev.low_only"),
+                Tr("settings.dev.low_only_sub"),
+                Tr("settings.dev.low_only_kw"), config_.capsule.lowBatteryOnly, [this](bool v) {
                     UserConfig next = config_; next.capsule.lowBatteryOnly = v; Commit(std::move(next));
                 }, config_.batteriesEnabled && config_.batteriesShowInCapsule));
             batG.rows.push_back(makeToggle(
-                3, L"dev.logitech", L"Опрос ресиверов Logitech",
-                L"Поддержка Unifying и Bolt (HID++) без установки G HUB / Options+",
-                L"logitech unifying bolt мышь клавиатура ресивер",
+                3, L"dev.logitech", Tr("settings.dev.logitech"),
+                Tr("settings.dev.logitech_sub"),
+                Tr("settings.dev.logitech_kw"),
                 config_.logitechHidppEnabled, [this](bool v) {
                     UserConfig next = config_; next.logitechHidppEnabled = v; Commit(std::move(next));
                 }, config_.batteriesEnabled));
             batG.rows.push_back(makeToggle(
-                3, L"dev.wireless", L"Донглы 2.4 ГГц и геймпады",
-                L"Attack Shark, VGN, AULA, Razer, Rapoo, Logitech G435, DualSense, Xbox — только чтение заряда",
-                L"2.4 донгл ресивер attack shark vgn aula razer rapoo dualsense xbox геймпад",
+                3, L"dev.wireless", Tr("settings.dev.wireless"),
+                Tr("settings.dev.wireless_sub"),
+                Tr("settings.dev.wireless_kw"),
                 config_.wirelessHidEnabled, [this](bool v) {
                     UserConfig next = config_; next.wirelessHidEnabled = v; Commit(std::move(next));
                 }, config_.batteriesEnabled));
             batG.rows.push_back(makeToggle(
-                3, L"dev.wirelessExp", L"Расширенная поддержка USB-донглов (бета)",
-                L"SteelSeries, Corsair, HyperX, ASUS ROG, Glorious, EVision — включите, если устройство не определилось",
-                L"бета расширенная донгл steelseries corsair hyperx asus rog glorious cherry evision royuan machenike",
+                3, L"dev.wirelessExp", Tr("settings.dev.wireless_exp"),
+                Tr("settings.dev.wireless_exp_sub"),
+                Tr("settings.dev.wireless_exp_kw"),
                 config_.wirelessExperimentalEnabled, [this](bool v) {
                     UserConfig next = config_; next.wirelessExperimentalEnabled = v; Commit(std::move(next));
                 }, config_.batteriesEnabled && config_.wirelessHidEnabled));
             batG.rows.push_back(makeToggle(
-                3, L"dev.gamePause", L"Пауза опроса в полноэкранных играх",
-                L"Не обращаться к донглам во время игры: 4K/8K мыши без рывков",
-                L"игра полноэкранный пауза опрос 8k 4k мышь статтер",
+                3, L"dev.gamePause", Tr("settings.dev.game_pause"),
+                Tr("settings.dev.game_pause_sub"),
+                Tr("settings.dev.game_pause_kw"),
                 config_.batteryPauseInFullscreen, [this](bool v) {
                     UserConfig next = config_; next.batteryPauseInFullscreen = v; Commit(std::move(next));
                 }, config_.batteriesEnabled));
             batG.rows.push_back(makeToggle(
-                3, L"dev.appleBle", L"Наушники Apple (AirPods / Beats)",
-                L"Заряд левого, правого и кейса по сигналу самих наушников — только пока они подключены",
-                L"airpods beats apple наушники кейс левый правый bluetooth",
+                3, L"dev.appleBle", Tr("settings.dev.apple_ble"),
+                Tr("settings.dev.apple_ble_sub"),
+                Tr("settings.dev.apple_ble_kw"),
                 config_.appleBleEnabled, [this](bool v) {
                     UserConfig next = config_; next.appleBleEnabled = v; Commit(std::move(next));
                 }, config_.batteriesEnabled));
 
-            auto& forecastG = addGroup(L"ПОРОГ И ПРОГНОЗ");
+            auto& forecastG = addGroup(Tr("settings.dev.forecast_group"));
             forecastG.rows.push_back(makeSlider(
-                3, L"dev.lowThreshold", L"Порог низкого заряда", nullptr,
-                L"порог предупреждение низкий заряд батарея",
+                3, L"dev.lowThreshold", Tr("settings.dev.low_threshold"), L"",
+                Tr("settings.dev.low_threshold_kw"),
                 5, 50, config_.batteryLowThreshold, L"%",
                 [this](int v) { config_.batteryLowThreshold = v; },
                 [this](int v) { UserConfig next = config_; next.batteryLowThreshold = v; Commit(std::move(next)); },
                 config_.batteriesEnabled));
             forecastG.rows.push_back(makeSegmented(
-                3, L"dev.poll", L"Частота опроса заряда", nullptr,
-                L"интервал опрос частота батарея устройства",
-                {L"5 мин", L"3 мин", L"1 мин"},
+                3, L"dev.poll", Tr("settings.dev.poll"), L"",
+                Tr("settings.dev.poll_kw"),
+                {Tr("settings.dev.poll_5m"), Tr("settings.dev.poll_3m"), Tr("settings.dev.poll_1m")},
                 static_cast<int>(config_.batteryPollPreset), [this](int idx) {
                     UserConfig next = config_; next.batteryPollPreset = static_cast<BatteryPollPreset>(std::clamp(idx, 0, 2)); Commit(std::move(next));
                 }, config_.batteriesEnabled));
             forecastG.rows.push_back(makeToggle(
-                3, L"dev.forecast", L"Умный прогноз времени работы",
-                L"Учится на реальном расходе батареи и оценивает оставшееся время работы на этом ПК",
-                L"прогноз время работы батарея обучение",
+                3, L"dev.forecast", Tr("settings.dev.forecast"),
+                Tr("settings.dev.forecast_sub"),
+                Tr("settings.dev.forecast_kw"),
                 config_.batteryForecastEnabled, [this](bool v) {
                     UserConfig next = config_; next.batteryForecastEnabled = v; Commit(std::move(next));
                 }, config_.batteriesEnabled));
 
-            auto& listG = addGroup(L"ПОРЯДОК И ВИДИМОСТЬ УСТРОЙСТВ");
+            auto& listG = addGroup(Tr("settings.dev.list_group"));
             if (devices_.empty()) {
                 SettingsRow empty;
                 empty.key = L"dev.empty";
                 empty.page = 3;
                 empty.kind = RowKind::InfoNotice;
-                empty.title = L"Устройства с датчиком заряда пока не обнаружены";
-                empty.subtitle = L"Подключите беспроводную мышь, клавиатуру или гарнитуру — они появятся здесь автоматически.";
+                empty.title = Tr("settings.dev.empty_title");
+                empty.subtitle = Tr("settings.dev.empty_sub");
                 listG.rows.push_back(std::move(empty));
-                if (updateHooks_.onExportDiagnostics) {
-                    SettingsRow dr;
-                    dr.key = L"dev.diag";
-                    dr.page = 3;
-                    dr.kind = RowKind::ActionButtons;
-                    dr.subtitle = L"Донгл 2.4 ГГц не определился? Соберите безопасный отчёт и приложите его на GitHub.";
-                    dr.keywords = L"диагностика донгл не найден отчёт github";
-                    dr.buttons = {
-                        {L"dev.diag.export", L"Собрать диагностику", icons::IconId::Search, true, false, true, L"",
-                         [this]() { if (updateHooks_.onExportDiagnostics) updateHooks_.onExportDiagnostics(); }}
-                    };
-                    listG.rows.push_back(std::move(dr));
-                }
             } else {
                 for (size_t i = 0; i < devices_.size(); ++i) {
                     const auto& d = devices_[i];
@@ -1462,18 +1535,41 @@ private:
                     dr.page = 3;
                     dr.kind = RowKind::DeviceItem;
                     dr.title = d.label;
-                    dr.keywords = L"устройство батарея порядок скрыть " + d.label;
+                    if (d.percent < 0 && !d.note.empty()) {
+                        dr.subtitle = d.note;
+                    }
+                    dr.keywords = Tr("settings.dev.row_kw") + L" " + d.label + L" " + d.rawName + L" " + d.note;
                     dr.hasLeadingIcon = true;
                     dr.leadingIcon = icons::IconForDeviceCategory(d.category);
                     dr.deviceHidden = hidden;
+                    dr.deviceConnected = d.isConnected;
                     dr.devicePercent = d.percent;
                     dr.canMoveUp = (i > 0);
                     dr.canMoveDown = (i + 1 < devices_.size());
                     dr.onMoveUp = [this, i]() { MoveDevice(static_cast<int>(i), -1); };
                     dr.onMoveDown = [this, i]() { MoveDevice(static_cast<int>(i), +1); };
+                    dr.onDeviceRename = [this, i]() { OpenDeviceRenameEdit(static_cast<int>(i)); };
                     dr.onDeviceToggleHide = [this, i]() { ToggleHideDevice(static_cast<int>(i)); };
+                    if (!d.isConnected) {
+                        dr.onDeviceDelete = [this, i]() { DeleteDevice(static_cast<int>(i)); };
+                    }
                     listG.rows.push_back(std::move(dr));
                 }
+            }
+            if (updateHooks_.onExportDiagnostics) {
+                auto& diagG = addGroup(Tr("settings.dev.diag_group"));
+                SettingsRow dr;
+                dr.key = L"dev.diag";
+                dr.page = 3;
+                dr.kind = RowKind::ActionButtons;
+                dr.title = Tr("settings.dev.diag_title");
+                dr.subtitle = Tr("settings.dev.diag_sub");
+                dr.keywords = Tr("settings.dev.diag_kw");
+                dr.buttons = {
+                    {L"dev.diag.export", Tr("settings.dev.diag_btn"), icons::IconId::Search, true, false, true, L"",
+                     [this]() { if (updateHooks_.onExportDiagnostics) updateHooks_.onExportDiagnostics(); }}
+                };
+                diagG.rows.push_back(std::move(dr));
             }
         } else if (page == 4) {
             auto providerEnabled = [&](const char* id) {
@@ -1487,24 +1583,24 @@ private:
                 Commit(std::move(next));
             };
 
-            auto& srcG = addGroup(L"ИСТОЧНИКИ И ОБНОВЛЕНИЕ");
+            auto& srcG = addGroup(Tr("settings.ai.sources_group"));
             srcG.rows.push_back(makeToggle(
-                4, L"ai.enabled", L"Собирать ИИ-лимиты",
-                L"Пароли и токены не хранятся — используются только локальные сессии CLI",
-                L"ии квоты лимиты ai codex gemini antigravity opencode",
+                4, L"ai.enabled", Tr("settings.ai.enabled"),
+                Tr("settings.ai.enabled_sub"),
+                Tr("settings.ai.enabled_kw"),
                 config_.aiQuotasEnabled, [this](bool v) {
                     UserConfig next = config_; next.aiQuotasEnabled = v;
                     if (v) next.aiQuotasManualOptIn = true;
                     Commit(std::move(next));
                 }));
             srcG.rows.push_back(makeToggle(
-                4, L"ai.inCapsule", L"Показывать в капсуле", nullptr,
-                L"ии лимит капсула", config_.aiQuotasShowInCapsule, [this](bool v) {
+                4, L"ai.inCapsule", Tr("settings.ai.in_capsule"), L"",
+                Tr("settings.ai.in_capsule_kw"), config_.aiQuotasShowInCapsule, [this](bool v) {
                     UserConfig next = config_; next.aiQuotasShowInCapsule = v; Commit(std::move(next));
                 }, config_.aiQuotasEnabled));
             srcG.rows.push_back(makeToggle(
-                4, L"ai.inPopup", L"Показывать в панели", nullptr,
-                L"ии лимит панель", config_.aiQuotasShowInPopup, [this](bool v) {
+                4, L"ai.inPopup", Tr("settings.ai.in_popup"), L"",
+                Tr("settings.ai.in_popup_kw"), config_.aiQuotasShowInPopup, [this](bool v) {
                     UserConfig next = config_; next.aiQuotasShowInPopup = v;
                     if (v) next.aiQuotasManualOptIn = true;
                     Commit(std::move(next));
@@ -1517,24 +1613,20 @@ private:
                 return nullptr;
             };
             auto describeAiProvider = [&](const char* id, bool enabled, bool installed) -> std::wstring {
-                if (!config_.aiQuotasEnabled || !enabled) return L"Выключено";
+                if (!config_.aiQuotasEnabled || !enabled) return Tr("common.off");
                 const auto* snap = findAiSnap(id);
                 if (!installed) {
-                    return std::string(id) == "antigravity"
-                        ? L"Нужен официальный модуль agy — работать в консоли не придётся"
-                        : L"Нужен модуль Codex (или расширение VS Code)";
+                    return Tr(std::string(id) == "antigravity" ? "settings.ai.sub_agy_missing" : "settings.ai.sub_codex_missing");
                 }
-                if (!snap) return L"Модуль найден · ожидание опроса";
-                if (snap->status == AiQuotaStatus::Ok && !snap->stale) return L"Подключено · актуально";
+                if (!snap) return Tr("settings.ai.sub_waiting");
+                if (snap->status == AiQuotaStatus::Ok && !snap->stale) return Tr("settings.ai.sub_connected");
                 if (snap->status == AiQuotaStatus::AuthRequired) {
-                    return std::string(id) == "antigravity"
-                        ? L"Нужен вход в аккаунт Google (agy)"
-                        : L"Нужен вход в аккаунт ChatGPT (Codex)";
+                    return Tr(std::string(id) == "antigravity" ? "settings.ai.sub_agy_auth" : "settings.ai.sub_codex_auth");
                 }
-                if (snap->status == AiQuotaStatus::RateLimited) return L"Временная пауза по лимиту запросов (429)";
-                if (snap->stale || snap->status == AiQuotaStatus::Stale) return L"Данные устарели — попробуйте обновить";
+                if (snap->status == AiQuotaStatus::RateLimited) return Tr("settings.ai.sub_rate_limited");
+                if (snap->stale || snap->status == AiQuotaStatus::Stale) return Tr("settings.ai.sub_stale");
                 if (!snap->statusMessage.empty()) return snap->statusMessage;
-                return L"Модуль найден";
+                return Tr("settings.ai.sub_found");
             };
             const bool codexOn = providerEnabled("codex");
             const bool agyOn = providerEnabled("antigravity");
@@ -1543,14 +1635,14 @@ private:
             const std::wstring codexSub = describeAiProvider("codex", codexOn, codexCliInstalled_);
             const std::wstring agySub = describeAiProvider("antigravity", agyOn, agyCliInstalled_);
             {
-                auto r = makeToggle(4, L"ai.codex", L"Codex", codexSub.c_str(), L"codex openai ии вход установить",
+                auto r = makeToggle(4, L"ai.codex", L"Codex", codexSub, Tr("settings.ai.codex_kw"),
                                     codexOn, [setProviderEnabled](bool v) { setProviderEnabled("codex", v); },
                                     config_.aiQuotasEnabled);
                 r.aiProviderIcon = "codex";
                 srcG.rows.push_back(std::move(r));
             }
             {
-                auto r = makeToggle(4, L"ai.antigravity", L"Gemini · Antigravity", agySub.c_str(), L"gemini antigravity agy google ии вход установить",
+                auto r = makeToggle(4, L"ai.antigravity", L"Gemini · Antigravity", agySub, Tr("settings.ai.agy_kw"),
                                     agyOn, [setProviderEnabled](bool v) { setProviderEnabled("antigravity", v); },
                                     config_.aiQuotasEnabled);
                 r.aiProviderIcon = "antigravity";
@@ -1561,15 +1653,15 @@ private:
                 const bool codexNeedLogin = codexSnap && codexSnap->status == AiQuotaStatus::AuthRequired;
                 const bool agyNeedInstall = !agyCliInstalled_;
                 const bool agyNeedLogin = agySnap && agySnap->status == AiQuotaStatus::AuthRequired;
-                const std::wstring codexBtn = codexNeedInstall ? L"Установить Codex"
-                    : (codexNeedLogin ? L"Войти в Codex" : L"Сменить вход Codex");
-                const std::wstring agyBtn = agyNeedInstall ? L"Установить agy"
-                    : (agyNeedLogin ? L"Войти в Gemini" : L"Сменить вход Gemini");
+                const std::wstring codexBtn = Tr(codexNeedInstall ? "settings.ai.btn_install_codex"
+                    : (codexNeedLogin ? "settings.ai.btn_login_codex" : "settings.ai.btn_relogin_codex"));
+                const std::wstring agyBtn = Tr(agyNeedInstall ? "settings.ai.btn_install_agy"
+                    : (agyNeedLogin ? "settings.ai.btn_login_agy" : "settings.ai.btn_relogin_agy"));
                 SettingsRow br;
                 br.key = L"ai.setupButtons";
                 br.page = 4;
                 br.kind = RowKind::ActionButtons;
-                br.keywords = L"установить войти аккаунт codex gemini antigravity agy";
+                br.keywords = Tr("settings.ai.btns_kw");
                 br.buttons = {
                     {L"ai.setup.codex", codexBtn, codexNeedInstall ? icons::IconId::Download : icons::IconId::AppBrowser,
                      true, codexOn && (codexNeedInstall || codexNeedLogin), codexOn, L"",
@@ -1582,7 +1674,7 @@ private:
             }
             const bool ocOn = providerEnabled("opencode");
             srcG.rows.push_back(makeToggle(
-                4, L"ai.opencode", L"OpenCode", nullptr, L"opencode ии",
+                4, L"ai.opencode", L"OpenCode", L"", Tr("settings.ai.opencode_kw"),
                 ocOn, [setProviderEnabled](bool v) { setProviderEnabled("opencode", v); },
                 config_.aiQuotasEnabled));
 
@@ -1595,9 +1687,9 @@ private:
                     }
                 }
                 srcG.rows.push_back(makeSegmented(
-                    4, L"ai.opencodeSrc", L"Источник OpenCode", nullptr,
-                    L"opencode источник go локально",
-                    {L"Go", L"Локально"}, ocIdx, [this](int idx) {
+                    4, L"ai.opencodeSrc", Tr("settings.ai.opencode_src"), L"",
+                    Tr("settings.ai.opencode_src_kw"),
+                    {L"Go", Tr("settings.ai.opencode_local")}, ocIdx, [this](int idx) {
                         static constexpr const char* kSrc[] = {"go-api", "local-sqlite"};
                         UserConfig next = config_;
                         for (auto& p : next.aiProviders) {
@@ -1608,15 +1700,15 @@ private:
             }
 
             srcG.rows.push_back(makeSlider(
-                4, L"ai.poll", L"Обновлять каждые",
-                L"При простое ПК > 1 часа фоновый опрос ставится на паузу",
-                L"интервал обновление частота минут ии",
-                1, 60, config_.aiQuotasPollMinutes, L" мин",
+                4, L"ai.poll", Tr("settings.ai.poll"),
+                Tr("settings.ai.poll_sub"),
+                Tr("settings.ai.poll_kw"),
+                1, 60, config_.aiQuotasPollMinutes, Tr("settings.ai.poll_suffix"),
                 [this](int v) { config_.aiQuotasPollMinutes = v; },
                 [this](int v) { UserConfig next = config_; next.aiQuotasPollMinutes = v; Commit(std::move(next)); },
                 config_.aiQuotasEnabled));
 
-            auto& capG = addGroup(L"ОТОБРАЖЕНИЕ В КАПСУЛЕ");
+            auto& capG = addGroup(Tr("settings.ai.capsule_group"));
             const bool capAiOn = config_.aiQuotasEnabled && config_.aiQuotasShowInCapsule;
             int qpIdx = 0;
             if (config_.capsuleQuotaProvider == "codex") qpIdx = 1;
@@ -1624,9 +1716,9 @@ private:
             else if (config_.capsuleQuotaProvider == "both") qpIdx = 3;
             else if (config_.capsuleQuotaProvider == "opencode") qpIdx = 4;
             capG.rows.push_back(makeDropdown(
-                4, L"ai.capProvider", L"Провайдер в капсуле", nullptr,
-                L"провайдер капсула codex gemini оба opencode",
-                {L"Авто (минимальный)", L"Codex", L"Gemini", L"Оба (Codex + Gemini)", L"OpenCode"},
+                4, L"ai.capProvider", Tr("settings.ai.cap_provider"), L"",
+                Tr("settings.ai.cap_provider_kw"),
+                {Tr("settings.ai.cap_prov_auto"), L"Codex", L"Gemini", Tr("settings.ai.cap_prov_both"), L"OpenCode"},
                 qpIdx, [this](int idx) {
                     static constexpr const char* kModes[] = {"", "codex", "antigravity", "both", "opencode"};
                     UserConfig next = config_;
@@ -1637,9 +1729,9 @@ private:
             const int qwIdx = config_.capsuleQuotaWindowMode == CapsuleQuotaWindowMode::Weekly ? 1
                 : config_.capsuleQuotaWindowMode == CapsuleQuotaWindowMode::Both ? 2 : 0;
             capG.rows.push_back(makeSegmented(
-                4, L"ai.capWindow", L"Окно лимита", nullptr,
-                L"окно лимита 5 часов неделя оба капсула",
-                {L"5 часов", L"Неделя", L"Оба"},
+                4, L"ai.capWindow", Tr("settings.ai.cap_window"), L"",
+                Tr("settings.ai.cap_window_kw"),
+                {Tr("settings.ai.cap_win_5h"), Tr("settings.ai.cap_win_week"), Tr("settings.ai.cap_win_both")},
                 qwIdx, [this](int idx) {
                     UserConfig next = config_;
                     next.capsuleQuotaWindowMode = idx == 1 ? CapsuleQuotaWindowMode::Weekly
@@ -1649,9 +1741,9 @@ private:
                 }, capAiOn));
 
             capG.rows.push_back(makeSegmented(
-                4, L"ai.capIconStyle", L"Значки провайдеров", nullptr,
-                L"иконки значки цветные стиль ии капсула",
-                {L"Цветные", L"В стиль иконок"},
+                4, L"ai.capIconStyle", Tr("settings.ai.cap_icons"), L"",
+                Tr("settings.ai.cap_icons_kw"),
+                {Tr("settings.ai.cap_icons_color"), Tr("settings.ai.cap_icons_pack")},
                 static_cast<int>(config_.capsule.aiIconStyle), [this](int idx) {
                     UserConfig next = config_;
                     next.capsule.aiIconStyle = static_cast<CapsuleAiIconStyle>(std::clamp(idx, 0, 1));
@@ -1659,54 +1751,215 @@ private:
                 }, capAiOn));
 
             capG.rows.push_back(makeDropdown(
-                4, L"ai.capLayout", L"Расположение в 2 строки", nullptr,
-                L"расположение столбцом строка автобаланс ии капсула",
-                {L"Автобаланс по строкам", L"Столбцом справа (2 строки)", L"В одну строку снизу"},
+                4, L"ai.capLayout", Tr("settings.ai.cap_layout"), L"",
+                Tr("settings.ai.cap_layout_kw"),
+                {Tr("settings.ai.cap_lay_auto"), Tr("settings.ai.cap_lay_right"), Tr("settings.ai.cap_lay_bottom")},
                 static_cast<int>(config_.capsule.aiLayout), [this](int idx) {
                     UserConfig next = config_;
                     next.capsule.aiLayout = static_cast<CapsuleAiLayout>(std::clamp(idx, 0, 2));
                     Commit(std::move(next));
                 }, capAiOn));
         } else if (page == 5) {
-            auto& sysG = addGroup(L"СИСТЕМА И ПРОИЗВОДИТЕЛЬНОСТЬ");
+            auto& sysG = addGroup(Tr("settings.gen.system_group"));
+            {
+                const auto locales = AvailableLocales();
+                const std::string autoCode = ResolveAutoLanguage(GetUserDefaultUILanguage());
+                std::wstring autoName = (autoCode == "ru") ? L"\u0420\u0443\u0441\u0441\u043a\u0438\u0439" : L"English";
+                for (const auto& loc : locales) {
+                    if (loc.code == autoCode) { autoName = loc.nativeName; break; }
+                }
+                std::vector<std::wstring> langOpts;
+                std::vector<std::string> langCodes;
+                langOpts.reserve(locales.size() + 1);
+                langCodes.reserve(locales.size() + 1);
+                langOpts.push_back(TrFmt("settings.gen.language_auto", {{"lang", autoName}}));
+                langCodes.push_back("auto");
+                int langSel = 0;
+                for (const auto& loc : locales) {
+                    if (config_.language == loc.code) {
+                        langSel = static_cast<int>(langCodes.size());
+                    }
+                    langOpts.push_back(loc.nativeName);
+                    langCodes.push_back(loc.code);
+                }
+                sysG.rows.push_back(makeDropdown(
+                    5, L"gen.language", Tr("settings.gen.language"),
+                    Tr("settings.gen.language_sub"),
+                    Tr("settings.gen.language_kw"),
+                    std::move(langOpts), langSel,
+                    [this, langCodes = std::move(langCodes)](int idx) {
+                        if (idx < 0 || idx >= static_cast<int>(langCodes.size())) return;
+                        UserConfig next = config_;
+                        next.language = langCodes[static_cast<size_t>(idx)];
+                        Commit(std::move(next));
+                    }));
+            }
             sysG.rows.push_back(makeToggle(
-                5, L"gen.autostart", L"Запускать вместе с Windows",
-                L"Тихий старт при входе в систему без прав администратора",
-                L"автозапуск старт windows система",
+                5, L"gen.autostart", Tr("settings.gen.autostart"),
+                Tr("settings.gen.autostart_sub"),
+                Tr("settings.gen.autostart_kw"),
                 config_.autoStart, [this](bool v) {
                     UserConfig next = config_; next.autoStart = v; Commit(std::move(next));
                 }));
             sysG.rows.push_back(makeSegmented(
-                5, L"gen.sensorPoll", L"Частота обновления датчиков",
-                L"Одинаково честно работает и в панели, и в капсуле",
-                L"частота датчики опрос cpu ram gpu секунд производительность",
-                {L"3 сек", L"1,5 сек", L"1 сек"},
+                5, L"gen.sensorPoll", Tr("settings.gen.sensor_poll"),
+                Tr("settings.gen.sensor_poll_sub"),
+                Tr("settings.gen.sensor_poll_kw"),
+                {Tr("settings.gen.poll_3s"), Tr("settings.gen.poll_15s"), Tr("settings.gen.poll_1s")},
                 static_cast<int>(config_.sensorPollPreset), [this](int idx) {
                     UserConfig next = config_;
                     next.sensorPollPreset = static_cast<SensorPollPreset>(std::clamp(idx, 0, 2));
                     Commit(std::move(next));
                 }));
 
-            auto& updG = addGroup(L"ОБНОВЛЕНИЯ");
-            const std::wstring updMsg = updateState_.message.empty()
-                ? L"Проверка релизов на GitHub (tamado-app/tamado) с проверкой SHA-256."
-                : updateState_.message;
-            updG.rows.push_back(makeToggle(
-                5, L"gen.dailyUpdate", L"Тихо проверять обновления раз в сутки",
-                updMsg.c_str(),
-                L"обновление github версия проверка скачать",
-                config_.checkUpdatesDaily, [this](bool v) {
-                    UserConfig next = config_; next.checkUpdatesDaily = v; Commit(std::move(next));
+            auto& notifG = addGroup(Tr("settings.gen.notif_group"));
+            const bool notifOn = config_.notifications.enabled;
+            notifG.rows.push_back(makeToggle(
+                5, L"gen.notifEnabled", Tr("settings.gen.notif_enabled"),
+                Tr("settings.gen.notif_enabled_sub"),
+                Tr("settings.gen.notif_enabled_kw"),
+                notifOn, [this](bool v) {
+                    UserConfig next = config_;
+                    next.notifications.enabled = v;
+                    Commit(std::move(next));
                 }));
-            updG.rows.push_back(makeToggle(
-                5, L"gen.updateToast", L"Показывать уведомление о новой версии",
-                L"Одно тихое сообщение на релиз; молчит в полноэкранных играх и видео",
-                L"уведомление тост обновление новая версия релиз тихо полноэкранный",
-                config_.notifications.enabled && config_.notifications.updates, [this](bool v) {
+            notifG.rows.push_back(makeToggle(
+                5, L"gen.notifUpdates", Tr("settings.gen.notif_updates"),
+                Tr("settings.gen.notif_updates_sub"),
+                Tr("settings.gen.notif_updates_kw"),
+                config_.notifications.updates, [this](bool v) {
                     UserConfig next = config_;
                     next.notifications.updates = v;
-                    if (v) next.notifications.enabled = true;
                     Commit(std::move(next));
+                }, notifOn));
+            notifG.rows.push_back(makeToggle(
+                5, L"gen.notifLowBat", Tr("settings.gen.notif_low_bat"),
+                Tr("settings.gen.notif_low_bat_sub"),
+                Tr("settings.gen.notif_low_bat_kw"),
+                config_.notifications.lowBattery, [this](bool v) {
+                    UserConfig next = config_;
+                    next.notifications.lowBattery = v;
+                    Commit(std::move(next));
+                }, notifOn));
+            notifG.rows.push_back(makeToggle(
+                5, L"gen.notifFullBat", Tr("settings.gen.notif_full_bat"),
+                Tr("settings.gen.notif_full_bat_sub"),
+                Tr("settings.gen.notif_full_bat_kw"),
+                config_.notifications.fullBattery, [this](bool v) {
+                    UserConfig next = config_;
+                    next.notifications.fullBattery = v;
+                    Commit(std::move(next));
+                }, notifOn));
+            notifG.rows.push_back(makeToggle(
+                5, L"gen.notifAi", Tr("settings.gen.notif_ai"),
+                Tr("settings.gen.notif_ai_sub"),
+                Tr("settings.gen.notif_ai_kw"),
+                config_.notifications.aiQuotas, [this](bool v) {
+                    UserConfig next = config_;
+                    next.notifications.aiQuotas = v;
+                    Commit(std::move(next));
+                }, notifOn));
+            notifG.rows.push_back(makeToggle(
+                5, L"gen.notifFullscreen", Tr("settings.gen.notif_fullscreen"),
+                Tr("settings.gen.notif_fullscreen_sub"),
+                Tr("settings.gen.notif_fullscreen_kw"),
+                config_.notifications.muteInFullscreen, [this](bool v) {
+                    UserConfig next = config_;
+                    next.notifications.muteInFullscreen = v;
+                    Commit(std::move(next));
+                }, notifOn));
+            notifG.rows.push_back(makeSegmented(
+                5, L"gen.notifSound", Tr("settings.gen.notif_sound"),
+                Tr("settings.gen.notif_sound_sub"),
+                Tr("settings.gen.notif_sound_kw"),
+                {Tr("settings.gen.notif_sound_silent"), Tr("settings.gen.notif_sound_chime")},
+                static_cast<int>(config_.notifications.soundMode), [this](int idx) {
+                    UserConfig next = config_;
+                    next.notifications.soundMode = static_cast<NotificationSoundMode>(std::clamp(idx, 0, 1));
+                    Commit(std::move(next));
+                }, notifOn));
+
+            auto& hkG = addGroup(Tr("settings.gen.hotkeys_group"));
+            struct HotkeyRowDef {
+                HotkeyAction action;
+                const wchar_t* key;
+                const char* titleKey;
+                const char* subKey;
+                const char* kwKey;
+            };
+            static constexpr std::array<HotkeyRowDef, kHotkeyActionCount> kHkRows = {{
+                {HotkeyAction::TogglePopup,      L"gen.hk.popup", "settings.gen.hk_toggle_popup", "settings.gen.hk_toggle_popup_sub", "settings.gen.hk_toggle_popup_kw"},
+                {HotkeyAction::ToggleMic,        L"gen.hk.mic",   "settings.gen.hk_toggle_mic",   "settings.gen.hk_toggle_mic_sub",   "settings.gen.hk_toggle_mic_kw"},
+                {HotkeyAction::CycleAudioOutput, L"gen.hk.audio", "settings.gen.hk_cycle_audio",  "settings.gen.hk_cycle_audio_sub",  "settings.gen.hk_cycle_audio_kw"},
+                {HotkeyAction::ToggleFocus,      L"gen.hk.focus", "settings.gen.hk_toggle_focus", "settings.gen.hk_toggle_focus_sub", "settings.gen.hk_toggle_focus_kw"}
+            }};
+            for (const auto& def : kHkRows) {
+                const size_t idx = static_cast<size_t>(def.action);
+                const std::string& raw = GetHotkeySetting(config_.hotkeys, def.action);
+                const std::wstring disp = FormatHotkeyDisplay(raw);
+                const bool recording = (capturingHotkey_ == static_cast<int>(def.action));
+                const HotkeyRegStatus st = hotkeyStatuses_[idx];
+                const bool conflict = !recording && !disp.empty() &&
+                    (st == HotkeyRegStatus::ConflictOther || st == HotkeyRegStatus::ConflictApp);
+
+                SettingsRow hr;
+                hr.key = def.key;
+                hr.page = 5;
+                hr.kind = RowKind::Hotkey;
+                hr.hotkeyAction = def.action;
+                hr.title = Tr(def.titleKey);
+                hr.keywords = Tr(def.kwKey) + (disp.empty() ? L"" : (L" " + disp));
+                hr.hotkeyHasValue = !disp.empty();
+                hr.hotkeyRecording = recording;
+                hr.hotkeyConflict = conflict;
+
+                if (recording) {
+                    const std::wstring preview = FormatHotkeyModifiersPreview(captureModifiers_);
+                    hr.hotkeyDisplay = preview.empty() ? Tr("settings.gen.hk_press") : preview;
+                    if (!captureError_.empty()) {
+                        hr.subtitle = captureError_;
+                        hr.subtitleIsError = true;
+                    } else {
+                        hr.subtitle = Tr("settings.gen.hk_recording_hint");
+                        hr.subtitleIsAccent = true;
+                    }
+                } else {
+                    hr.hotkeyDisplay = disp.empty() ? Tr("settings.gen.hk_unset") : disp;
+                    if (st == HotkeyRegStatus::ConflictOther && !disp.empty()) {
+                        hr.subtitle = Tr("settings.gen.hk_conflict_other");
+                        hr.subtitleIsError = true;
+                    } else if (st == HotkeyRegStatus::ConflictApp && !disp.empty()) {
+                        hr.subtitle = Tr("settings.gen.hk_conflict_app");
+                        hr.subtitleIsError = true;
+                    } else {
+                        hr.subtitle = Tr(def.subKey);
+                    }
+                }
+
+                const HotkeyAction act = def.action;
+                hr.onHotkeyClick = [this, act]() {
+                    if (capturingHotkey_ == static_cast<int>(act)) {
+                        CancelHotkeyCapture(true);
+                    } else {
+                        StartHotkeyCapture(act);
+                    }
+                };
+                hr.onHotkeyClear = [this, act]() {
+                    ClearHotkey(act);
+                };
+                hkG.rows.push_back(std::move(hr));
+            }
+
+            auto& updG = addGroup(Tr("settings.gen.updates_group"));
+            const std::wstring updMsg = updateState_.message.empty()
+                ? Tr("settings.gen.updates_default_sub")
+                : updateState_.message;
+            updG.rows.push_back(makeToggle(
+                5, L"gen.dailyUpdate", Tr("settings.gen.daily_update"),
+                updMsg,
+                Tr("settings.gen.daily_update_kw"),
+                config_.checkUpdatesDaily, [this](bool v) {
+                    UserConfig next = config_; next.checkUpdatesDaily = v; Commit(std::move(next));
                 }));
             {
                 const bool busy = updateState_.status == UpdateStatus::Checking ||
@@ -1715,18 +1968,18 @@ private:
                 const bool canInstall = (updateState_.status == UpdateStatus::Available) &&
                                         !updateState_.release.assetDownloadUrl.empty() &&
                                         static_cast<bool>(updateHooks_.onInstallUpdate);
-                std::wstring installLabel = L"Скачать и установить";
+                std::wstring installLabel = Tr("settings.gen.install_update");
                 if (updateState_.status == UpdateStatus::Available && !updateState_.release.version.empty()) {
-                    installLabel = L"Обновить до v" +
-                        std::wstring(updateState_.release.version.begin(), updateState_.release.version.end());
+                    installLabel = TrFmt("settings.gen.update_to_ver",
+                        {{"version", std::wstring(updateState_.release.version.begin(), updateState_.release.version.end())}});
                 }
                 SettingsRow br;
                 br.key = L"gen.updateButtons";
                 br.page = 5;
                 br.kind = RowKind::ActionButtons;
-                br.keywords = L"проверить обновление скачать установить github";
+                br.keywords = Tr("settings.gen.update_btns_kw");
                 br.buttons = {
-                    {L"upd.check", busy ? L"Проверяем…" : L"Проверить сейчас", icons::IconId::Refresh, true, false,
+                    {L"upd.check", Tr(busy ? "settings.gen.checking" : "settings.gen.check_now"), icons::IconId::Refresh, true, false,
                      !busy && static_cast<bool>(updateHooks_.onCheckNow), L"",
                      [this]() { if (updateHooks_.onCheckNow) updateHooks_.onCheckNow(); }},
                     {L"upd.install", installLabel, icons::IconId::Download, true, canInstall, canInstall, L"",
@@ -1735,55 +1988,54 @@ private:
                 updG.rows.push_back(std::move(br));
             }
 
-            auto& bkG = addGroup(L"РЕЗЕРВНАЯ КОПИЯ НАСТРОЕК");
+            auto& bkG = addGroup(Tr("settings.gen.backup_group"));
             {
                 SettingsRow br;
                 br.key = L"gen.backupButtons";
                 br.page = 5;
                 br.kind = RowKind::ActionButtons;
-                br.subtitle = L"Сохраняются только настройки вида и модулей — без паролей и токенов.";
-                br.keywords = L"экспорт импорт резервная копия бэкап папка данных json";
+                br.subtitle = Tr("settings.gen.backup_sub");
+                br.keywords = Tr("settings.gen.backup_kw");
                 br.buttons = {
-                    {L"bk.export", L"Экспорт…", icons::IconId::ArrowUp, true, false, true, L"",
+                    {L"bk.export", Tr("settings.gen.export"), icons::IconId::ArrowUp, true, false, true, L"",
                      [this]() { ExportSettingsDialog(); }},
-                    {L"bk.import", L"Импорт…", icons::IconId::ArrowDown, true, false, true, L"",
+                    {L"bk.import", Tr("settings.gen.import"), icons::IconId::ArrowDown, true, false, true, L"",
                      [this]() { ImportSettingsDialog(); }},
-                    {L"bk.folder", L"Папка данных", icons::IconId::AppFolder, true, false, true, L"",
+                    {L"bk.folder", Tr("settings.gen.data_folder"), icons::IconId::AppFolder, true, false, true, L"",
                      [this]() { ShellExecuteW(hwnd_, L"open", GetAppDataDir().c_str(), nullptr, nullptr, SW_SHOWNORMAL); }}
                 };
                 bkG.rows.push_back(std::move(br));
             }
 
             if (updateHooks_.onExportDiagnostics) {
-                auto& diagG = addGroup(L"ДИАГНОСТИКА");
+                auto& diagG = addGroup(Tr("settings.gen.diag_group"));
                 SettingsRow dr;
                 dr.key = L"gen.diag";
                 dr.page = 5;
                 dr.kind = RowKind::ActionButtons;
-                dr.subtitle = L"Отчёт для GitHub без личных данных: донглы и HID-устройства, звук, экраны, видеокарта. "
-                              L"Перед отправкой его можно прочитать.";
-                dr.keywords = L"диагностика экспорт отчёт github ошибка донгл устройство";
+                dr.subtitle = Tr("settings.gen.diag_sub");
+                dr.keywords = Tr("settings.gen.diag_kw");
                 dr.buttons = {
-                    {L"gen.diag.export", L"Экспорт диагностики", icons::IconId::Download, true, false, true, L"",
+                    {L"gen.diag.export", Tr("settings.gen.diag_btn"), icons::IconId::Download, true, false, true, L"",
                      [this]() { if (updateHooks_.onExportDiagnostics) updateHooks_.onExportDiagnostics(); }}
                 };
                 diagG.rows.push_back(std::move(dr));
             }
 
-            auto& aboutG = addGroup(L"О ПРОГРАММЕ");
+            auto& aboutG = addGroup(Tr("settings.gen.about_group"));
             {
                 SettingsRow ab;
                 ab.key = L"gen.about";
                 ab.page = 5;
                 ab.kind = RowKind::AboutCard;
                 ab.title = std::wstring(L"Tamado v") + kAppVersion;
-                ab.subtitle = std::wstring(IsPortableMode() ? L"Портативный режим" : L"Установленная версия") +
-                              L"  ·  GNU GPL v3.0\nЛёгкая нативная капсула для Windows 11 (C++20, ~0% CPU в простое).";
-                ab.keywords = L"о программе версия лицензия github поддержать tamado";
+                ab.subtitle = Tr(IsPortableMode() ? "settings.gen.about_portable" : "settings.gen.about_installed") +
+                              L"  ·  GNU GPL v3.0\n" + Tr("settings.gen.about_desc");
+                ab.keywords = Tr("settings.gen.about_kw");
                 ab.buttons = {
-                    {L"ab.github", L"Открыть GitHub", icons::IconId::AppCode, true, false, true, L"",
+                    {L"ab.github", Tr("settings.gen.open_github"), icons::IconId::AppCode, true, false, true, L"",
                      [this]() { ShellExecuteW(hwnd_, L"open", kGitHubUrl, nullptr, nullptr, SW_SHOWNORMAL); }},
-                    {L"ab.support", L"Поддержать проект", icons::IconId::AppStar, true, false, true, L"",
+                    {L"ab.support", Tr("settings.gen.support"), icons::IconId::AppStar, true, false, true, L"",
                      [this]() { ShellExecuteW(hwnd_, L"open", kSupportUrl, nullptr, nullptr, SW_SHOWNORMAL); }}
                 };
                 aboutG.rows.push_back(std::move(ab));
@@ -1803,7 +2055,7 @@ private:
             std::vector<SettingsGroup> pageGroups;
             BuildPageRows(p, pageGroups);
             SettingsGroup matchG;
-            matchG.title = kTabs[static_cast<size_t>(p)].title;
+            matchG.title = Tr(kTabs[static_cast<size_t>(p)].titleKey);
             matchG.jumpPage = p;
             for (auto& g : pageGroups) {
                 for (auto& r : g.rows) {
@@ -1941,7 +2193,7 @@ private:
                 } else if (r.kind == RowKind::AccentSwatches) {
                     const float dotD = DipF(22.0f);
                     const float gap = DipF(8.0f);
-                    const float customBtnW = std::max(DipF(64.0f), canvas_.MeasureText(L"Свой", DipF(11.0f * scale), DWRITE_FONT_WEIGHT_MEDIUM) + DipF(30.0f));
+                    const float customBtnW = std::max(DipF(64.0f), canvas_.MeasureText(Tr("settings.accent.custom").c_str(), DipF(11.0f * scale), DWRITE_FONT_WEIGHT_MEDIUM) + DipF(30.0f));
                     const float swatchesW = static_cast<float>(kAccentSwatches.size()) * (dotD + gap) + customBtnW;
                     const bool stacked = (innerW - swatchesW - DipF(14.0f)) < DipF(135.0f);
                     const float textW = stacked ? innerW : (innerW - swatchesW - DipF(14.0f));
@@ -1995,16 +2247,31 @@ private:
                     r.subRects = {upRect, downRect};
                     y += h;
                 } else if (r.kind == RowKind::DeviceItem) {
-                    const float h = DipF(46.0f);
+                    const bool hasSub = !r.subtitle.empty();
+                    const float h = hasSub ? DipF(58.0f) : DipF(46.0f);
                     r.rowRect = D2D1::RectF(cardX, rowTop, cardX + cardW, rowTop + h);
                     const float cy = rowTop + h * 0.5f;
                     const float btnS = DipF(26.0f), gap = DipF(6.0f);
-                    const float hideW = std::max(DipF(74.0f), canvas_.MeasureText(L"Вернуть", ctrlPx, DWRITE_FONT_WEIGHT_MEDIUM) + DipF(22.0f));
-                    const D2D1_RECT_F hideRect = D2D1::RectF(innerR - hideW, cy - btnS * 0.5f, innerR, cy + btnS * 0.5f);
-                    const D2D1_RECT_F downRect = D2D1::RectF(hideRect.left - DipF(8.0f) - btnS, cy - btnS * 0.5f, hideRect.left - DipF(8.0f), cy + btnS * 0.5f);
+                    const float hideW = std::max(DipF(74.0f), std::max(
+                        canvas_.MeasureText(Tr("common.restore").c_str(), ctrlPx, DWRITE_FONT_WEIGHT_MEDIUM),
+                        canvas_.MeasureText(Tr("common.hide").c_str(), ctrlPx, DWRITE_FONT_WEIGHT_MEDIUM)) + DipF(22.0f));
+                    const bool canDelete = !r.deviceConnected;
+                    float rightEdge = innerR;
+                    D2D1_RECT_F delRect{};
+                    if (canDelete) {
+                        delRect = D2D1::RectF(rightEdge - btnS, cy - btnS * 0.5f, rightEdge, cy + btnS * 0.5f);
+                        rightEdge = delRect.left - gap;
+                    }
+                    const D2D1_RECT_F hideRect = D2D1::RectF(rightEdge - hideW, cy - btnS * 0.5f, rightEdge, cy + btnS * 0.5f);
+                    const D2D1_RECT_F renRect = D2D1::RectF(hideRect.left - gap - btnS, cy - btnS * 0.5f, hideRect.left - gap, cy + btnS * 0.5f);
+                    const D2D1_RECT_F downRect = D2D1::RectF(renRect.left - gap - btnS, cy - btnS * 0.5f, renRect.left - gap, cy + btnS * 0.5f);
                     const D2D1_RECT_F upRect = D2D1::RectF(downRect.left - gap - btnS, cy - btnS * 0.5f, downRect.left - gap, cy + btnS * 0.5f);
+                    const D2D1_RECT_F editRect = D2D1::RectF(innerL + DipF(26.0f), cy - DipF(14.0f), upRect.left - DipF(8.0f), cy + DipF(14.0f));
                     r.controlRect = hideRect;
-                    r.subRects = {upRect, downRect, hideRect};
+                    r.subRects = {upRect, downRect, renRect, hideRect, editRect};
+                    if (canDelete) {
+                        r.subRects.push_back(delRect);
+                    }
                     y += h;
                 } else if (r.kind == RowKind::CapsuleSlot) {
                     const auto& slot = config_.capsule.quickActions[static_cast<size_t>(r.slotIndex)];
@@ -2132,6 +2399,24 @@ private:
                     const float h = padV * 2.0f + tH + sH;
                     r.rowRect = D2D1::RectF(cardX, rowTop, cardX + cardW, rowTop + h);
                     y += h;
+                } else if (r.kind == RowKind::Hotkey) {
+                    const float clearS = DipF(26.0f);
+                    const float gap = DipF(6.0f);
+                    const float ctrlH = DipF(30.0f);
+                    const float boxW = std::min(DipF(176.0f), innerW * 0.42f);
+                    const float rightTotalW = boxW + gap + clearS;
+                    const float textW = std::max(DipF(120.0f), innerW - rightTotalW - DipF(14.0f));
+                    const float tH = canvas_.MeasureWrappedTextHeight(r.title.c_str(), textW, titlePx, DWRITE_FONT_WEIGHT_MEDIUM);
+                    const float sH = r.subtitle.empty() ? 0.0f
+                        : (DipF(3.0f) + canvas_.MeasureWrappedTextHeight(r.subtitle.c_str(), textW, subPx, DWRITE_FONT_WEIGHT_REGULAR));
+                    const float h = std::max(DipF(48.0f), padV * 2.0f + tH + sH);
+                    r.rowRect = D2D1::RectF(cardX, rowTop, cardX + cardW, rowTop + h);
+                    const float cy = rowTop + h * 0.5f;
+                    const D2D1_RECT_F clearRect = D2D1::RectF(innerR - clearS, cy - clearS * 0.5f, innerR, cy + clearS * 0.5f);
+                    const D2D1_RECT_F boxRect = D2D1::RectF(clearRect.left - gap - boxW, cy - ctrlH * 0.5f, clearRect.left - gap, cy + ctrlH * 0.5f);
+                    r.controlRect = boxRect;
+                    r.subRects = {clearRect};
+                    y += h;
                 }
             }
             g.cardRect = D2D1::RectF(cardX, cardTop, cardX + cardW, y);
@@ -2166,7 +2451,7 @@ private:
         sidebarFooterSepY_ = statusRect_.top - DipF(10.0f);
 
         // Header subtle reset button in top-right of active tab header (hidden in search mode)
-        const float resetTextW = canvas_.MeasureText(L"Сбросить раздел", DipF(11.5f * scale), DWRITE_FONT_WEIGHT_MEDIUM);
+        const float resetTextW = canvas_.MeasureText(Tr("settings.reset_section").c_str(), DipF(11.5f * scale), DWRITE_FONT_WEIGHT_MEDIUM);
         const float resetRight = std::min(static_cast<float>(clientW_) - DipF(12.0f), cardX + cardW);
         const float resetW = std::min((resetRight - sidebarW) * 0.48f, resetTextW + DipF(38.0f));
         const float resetH = DipF(28.0f);
@@ -2186,10 +2471,10 @@ private:
     void RebuildHitTargets() {
         hits_.clear();
         // Search box
-        hits_.push_back({L"sb.search", searchBoxRect_, false, L"Поиск по всем настройкам (Ctrl+F)", true,
+        hits_.push_back({L"sb.search", searchBoxRect_, false, Tr("settings.search.tip"), true,
                          [this]() { OpenSearchEdit(); }});
         if (!searchQuery_.empty()) {
-            hits_.push_back({L"sb.searchClear", searchClearRect_, false, L"Очистить поиск", true,
+            hits_.push_back({L"sb.searchClear", searchClearRect_, false, Tr("settings.search.clear_tip"), true,
                              [this]() { DestroyInlineEdit(false); SetSearchQuery(L""); }});
         }
         // Nav tabs
@@ -2199,7 +2484,7 @@ private:
         }
         // Reset section button (only active outside search mode)
         if (searchQuery_.empty()) {
-            hits_.push_back({L"sb.reset", resetBtnRect_, false, L"Сбросить настройки текущего раздела к стандартным", true,
+            hits_.push_back({L"sb.reset", resetBtnRect_, false, Tr("settings.reset_section_tip"), true,
                              [this]() { ResetCurrentSection(); }});
         }
 
@@ -2209,7 +2494,7 @@ private:
                 const auto hr = ToScreenRect(g.headerRect);
                 if (hr.bottom >= scrollViewport_.top && hr.top <= scrollViewport_.bottom) {
                     const int jp = g.jumpPage;
-                    hits_.push_back({L"jump." + std::to_wstring(jp), hr, true, L"Открыть весь раздел", true,
+                    hits_.push_back({L"jump." + std::to_wstring(jp), hr, true, Tr("settings.search.jump_tip"), true,
                                      [this, jp]() { SelectPage(jp); }});
                 }
             }
@@ -2237,7 +2522,7 @@ private:
                     for (size_t i = 0; i < kAccentSwatches.size() && i < r.subRects.size(); ++i) {
                         const auto preset = kAccentSwatches[i].preset;
                         hits_.push_back({r.key + L".sw" + std::to_wstring(i), ToScreenRect(r.subRects[i]), true,
-                                         kAccentSwatches[i].name, true,
+                                         Tr(kAccentSwatches[i].nameKey), true,
                                          [this, preset]() {
                                              UserConfig next = config_;
                                              next.appearance.accent = preset;
@@ -2246,64 +2531,73 @@ private:
                     }
                     if (r.subRects.size() > kAccentSwatches.size()) {
                         hits_.push_back({r.key + L".custom", ToScreenRect(r.subRects.back()), true,
-                                         L"Выбрать произвольный цвет в палитре Windows", true,
+                                         Tr("settings.accent.custom_tip"), true,
                                          [this]() { PickCustomAccent(); }});
                     }
                 } else if (r.kind == RowKind::Slider && r.enabled) {
                     if (r.sliderShowReset && !r.subRects.empty()) {
                         hits_.push_back({r.key + L".reset", ToScreenRect(r.subRects[0]), true,
-                                         L"Вернуть стандартное значение", true, r.onSliderReset});
+                                         Tr("settings.slider_reset_tip"), true, r.onSliderReset});
                     }
                     // Slider track handled directly via slider hit check in mouse down/move
                 } else if (r.kind == RowKind::BlockOrder) {
                     if (r.subRects.size() >= 2) {
                         if (r.canMoveUp) {
-                            hits_.push_back({r.key + L".up", ToScreenRect(r.subRects[0]), true, L"Поднять выше", true, r.onMoveUp});
+                            hits_.push_back({r.key + L".up", ToScreenRect(r.subRects[0]), true, Tr("settings.block.up_tip"), true, r.onMoveUp});
                         }
                         if (r.canMoveDown) {
-                            hits_.push_back({r.key + L".down", ToScreenRect(r.subRects[1]), true, L"Опустить ниже", true, r.onMoveDown});
+                            hits_.push_back({r.key + L".down", ToScreenRect(r.subRects[1]), true, Tr("settings.block.down_tip"), true, r.onMoveDown});
                         }
                     }
                     hits_.push_back({r.key + L".tog", ToScreenRect(r.controlRect), true,
-                                     r.toggleValue ? L"Скрыть блок в панели" : L"Показать блок в панели", true,
+                                     Tr(r.toggleValue ? "settings.block.hide_tip" : "settings.block.show_tip"), true,
                                      [fn = r.onToggle, v = !r.toggleValue]() { if (fn) fn(v); }});
                 } else if (r.kind == RowKind::DeviceItem) {
-                    if (r.subRects.size() >= 3) {
+                    if (r.subRects.size() >= 4) {
                         if (r.canMoveUp) {
-                            hits_.push_back({r.key + L".up", ToScreenRect(r.subRects[0]), true, L"Поднять приоритет", true, r.onMoveUp});
+                            hits_.push_back({r.key + L".up", ToScreenRect(r.subRects[0]), true, Tr("settings.dev.up_tip"), true, r.onMoveUp});
                         }
                         if (r.canMoveDown) {
-                            hits_.push_back({r.key + L".down", ToScreenRect(r.subRects[1]), true, L"Понизить приоритет", true, r.onMoveDown});
+                            hits_.push_back({r.key + L".down", ToScreenRect(r.subRects[1]), true, Tr("settings.dev.down_tip"), true, r.onMoveDown});
                         }
-                        hits_.push_back({r.key + L".hide", ToScreenRect(r.subRects[2]), true,
-                                         r.deviceHidden ? L"Вернуть устройство в панель" : L"Скрыть устройство", true,
+                        hits_.push_back({r.key + L".rename", ToScreenRect(r.subRects[2]), true,
+                                         Tr("settings.dev.rename_tip"), true, r.onDeviceRename});
+                        hits_.push_back({r.key + L".hide", ToScreenRect(r.subRects[3]), true,
+                                         Tr(r.deviceHidden ? "settings.dev.restore_tip" : "settings.dev.hide_tip"), true,
                                          r.onDeviceToggleHide});
+                        if (r.subRects.size() >= 6 && r.onDeviceDelete) {
+                            hits_.push_back({r.key + L".del", ToScreenRect(r.subRects[5]), true,
+                                             Tr("settings.dev.forget_tip"), true,
+                                             r.onDeviceDelete});
+                        }
                     }
                 } else if (r.kind == RowKind::CapsuleSlot) {
                     const int idx = r.slotIndex;
                     const auto& slot = config_.capsule.quickActions[static_cast<size_t>(idx)];
                     const auto cr = ToScreenRect(r.controlRect);
                     const int curKind = static_cast<int>(slot.kind);
-                    hits_.push_back({r.key + L".dd", cr, true, L"Выбрать назначение кнопки в капсуле", true,
+                    hits_.push_back({r.key + L".dd", cr, true, Tr("settings.cap.slot_dd_tip"), true,
                                      [this, key = r.key, cr, curKind, idx]() {
-                                         OpenDropdown(key, cr, {L"Скрыто", L"Handy (диктовка)", L"Своя программа"}, curKind,
+                                         OpenDropdown(key, cr,
+                                                      {Tr("settings.cap.slot_hidden"), Tr("settings.cap.slot_handy"), Tr("settings.cap.slot_custom")},
+                                                      curKind,
                                                       [this, idx](int sel) { SetCapsuleSlotKind(idx, sel); });
                                      }});
                     if (slot.kind == CapsuleActionKind::Handy && !r.subRects.empty()) {
                         hits_.push_back({r.key + L".handyPath", ToScreenRect(r.subRects[0]), true,
-                                         L"Указать путь к Handy.exe вручную", true,
+                                         Tr("settings.cap.handy_path_tip"), true,
                                          [this, idx]() { BrowseCapsuleSlot(idx); }});
                         if (r.subRects.size() >= 2) {
                             hits_.push_back({r.key + L".installHandy", ToScreenRect(r.subRects[1]), true,
-                                             L"Открыть страницу установки Handy", true,
+                                             Tr("settings.cap.handy_install_tip"), true,
                                              [this]() { LaunchHandyInstaller(); }});
                         }
                     } else if (slot.kind == CapsuleActionKind::CustomCommand && r.subRects.size() >= 3) {
-                        hits_.push_back({r.key + L".cmd", ToScreenRect(r.subRects[0]), true, L"Путь к программе (.exe)", true,
+                        hits_.push_back({r.key + L".cmd", ToScreenRect(r.subRects[0]), true, Tr("settings.pop.field_program_tip"), true,
                                          [this, idx]() { OpenCapsuleSlotEdit(idx, false); }});
-                        hits_.push_back({r.key + L".browse", ToScreenRect(r.subRects[1]), true, L"Выбрать файл .exe", true,
+                        hits_.push_back({r.key + L".browse", ToScreenRect(r.subRects[1]), true, Tr("settings.pop.field_browse_tip"), true,
                                          [this, idx]() { BrowseCapsuleSlot(idx); }});
-                        hits_.push_back({r.key + L".args", ToScreenRect(r.subRects[2]), true, L"Аргументы запуска (необязательно)", true,
+                        hits_.push_back({r.key + L".args", ToScreenRect(r.subRects[2]), true, Tr("settings.pop.field_args_tip_opt"), true,
                                          [this, idx]() { OpenCapsuleSlotEdit(idx, true); }});
                     }
                 } else if (r.kind == RowKind::QuickSlot) {
@@ -2312,9 +2606,9 @@ private:
                     const auto cr = ToScreenRect(r.controlRect);
                     std::vector<std::wstring> opts;
                     opts.reserve(kQuickActionChoices.size());
-                    for (const auto& c : kQuickActionChoices) opts.push_back(c.label);
+                    for (const auto& c : kQuickActionChoices) opts.push_back(Tr(c.labelKey));
                     const int curIdx = QuickActionChoiceIndex(slot.type);
-                    hits_.push_back({r.key + L".dd", cr, true, L"Назначить действие для слота", true,
+                    hits_.push_back({r.key + L".dd", cr, true, Tr("settings.pop.slot_dd_tip"), true,
                                      [this, key = r.key, cr, opts = std::move(opts), curIdx, idx]() {
                                          OpenDropdown(key, cr, opts, curIdx,
                                                       [this, idx](int sel) { SetQuickSlotType(idx, sel); });
@@ -2322,8 +2616,7 @@ private:
                     if (!r.subRects.empty()) {
                         const bool canToggle = (slot.type != QuickActionType::None);
                         hits_.push_back({r.key + L".tog", ToScreenRect(r.subRects[0]), true,
-                                         slot.enabled ? L"Скрыть кнопку с панели (настройки слота сохранятся)"
-                                                      : L"Показать кнопку в панели",
+                                         Tr(slot.enabled ? "settings.pop.slot_hide_tip" : "settings.pop.slot_show_tip"),
                                          canToggle,
                                          [this, idx, canToggle]() {
                                              if (!canToggle) return;
@@ -2336,15 +2629,15 @@ private:
                                          }});
                     }
                     if (slot.enabled && slot.type == QuickActionType::CustomApp && r.subRects.size() >= 6) {
-                        hits_.push_back({r.key + L".name", ToScreenRect(r.subRects[1]), true, L"Название для подсказки", true,
+                        hits_.push_back({r.key + L".name", ToScreenRect(r.subRects[1]), true, Tr("settings.pop.field_name_tip"), true,
                                          [this, idx]() { OpenQuickSlotEdit(idx, 0); }});
-                        hits_.push_back({r.key + L".path", ToScreenRect(r.subRects[2]), true, L"Путь к программе (.exe)", true,
+                        hits_.push_back({r.key + L".path", ToScreenRect(r.subRects[2]), true, Tr("settings.pop.field_program_tip"), true,
                                          [this, idx]() { OpenQuickSlotEdit(idx, 1); }});
-                        hits_.push_back({r.key + L".browse", ToScreenRect(r.subRects[3]), true, L"Выбрать файл .exe", true,
+                        hits_.push_back({r.key + L".browse", ToScreenRect(r.subRects[3]), true, Tr("settings.pop.field_browse_tip"), true,
                                          [this, idx]() { BrowseQuickSlot(idx); }});
-                        hits_.push_back({r.key + L".args", ToScreenRect(r.subRects[4]), true, L"Аргументы запуска", true,
+                        hits_.push_back({r.key + L".args", ToScreenRect(r.subRects[4]), true, Tr("settings.pop.field_args_tip"), true,
                                          [this, idx]() { OpenQuickSlotEdit(idx, 2); }});
-                        hits_.push_back({r.key + L".exeIcon", ToScreenRect(r.subRects[5]), true, L"Брать родную иконку из .exe", true,
+                        hits_.push_back({r.key + L".exeIcon", ToScreenRect(r.subRects[5]), true, Tr("settings.pop.exe_icon_tip"), true,
                                          [this, idx]() {
                                              UserConfig next = config_;
                                              EnsureFiveQuickSlots(next);
@@ -2356,7 +2649,7 @@ private:
                             const auto& spec = icons::GetIconSpec(userIcons[ic]);
                             const std::string keyStr = spec.key;
                             hits_.push_back({r.key + L".ic" + std::to_wstring(ic), ToScreenRect(r.subRects[6 + ic]), true,
-                                             spec.label, true,
+                                             icons::GetIconLabel(userIcons[ic]), true,
                                              [this, idx, keyStr]() {
                                                  UserConfig next = config_;
                                                  EnsureFiveQuickSlots(next);
@@ -2371,6 +2664,13 @@ private:
                         if (!r.buttons[i].enabled) continue;
                         hits_.push_back({r.buttons[i].id, ToScreenRect(r.subRects[i]), true,
                                          r.buttons[i].tooltip, true, r.buttons[i].onClick});
+                    }
+                } else if (r.kind == RowKind::Hotkey) {
+                    hits_.push_back({r.key + L".hk", ToScreenRect(r.controlRect), true,
+                                     Tr("settings.gen.hk_record_tip"), true, r.onHotkeyClick});
+                    if (!r.subRects.empty() && (r.hotkeyHasValue || r.hotkeyRecording)) {
+                        hits_.push_back({r.key + L".clr", ToScreenRect(r.subRects[0]), true,
+                                         Tr("settings.gen.hk_clear_tip"), true, r.onHotkeyClear});
                     }
                 }
             }
@@ -2429,13 +2729,20 @@ private:
         }
     }
 
-    void DrawIconBtn(D2D1_RECT_F rect, icons::IconId icon, bool enabled, bool hovered, const SettingsColors& c) {
+    void DrawIconBtn(D2D1_RECT_F rect, icons::IconId icon, bool enabled, bool hovered, const SettingsColors& c, bool danger = false) {
         const float w = rect.right - rect.left;
         const float h = rect.bottom - rect.top;
-        const D2D1_COLOR_F bg = enabled ? (hovered ? c.controlHover : c.controlBg) : D2D1::ColorF(0, 0, 0, 0);
-        const D2D1_COLOR_F fg = enabled ? c.textSecondary : c.textDisabled;
+        const D2D1_COLOR_F dangerBg = D2D1::ColorF(c.critical.r, c.critical.g, c.critical.b, c.dark ? 0.22f : 0.14f);
+        const D2D1_COLOR_F dangerBorder = D2D1::ColorF(c.critical.r, c.critical.g, c.critical.b, 0.55f);
+        const D2D1_COLOR_F bg = enabled
+            ? (hovered ? (danger ? dangerBg : c.controlHover) : c.controlBg)
+            : D2D1::ColorF(0, 0, 0, 0);
+        const D2D1_COLOR_F border = (enabled && hovered && danger) ? dangerBorder : c.controlBorder;
+        const D2D1_COLOR_F fg = enabled
+            ? ((hovered && danger) ? c.critical : c.textSecondary)
+            : c.textDisabled;
         if (bg.a > 0.001f) {
-            canvas_.FillRoundedRect(rect.left, rect.top, w, h, DipF(7.0f), bg, c.controlBorder, 1.0f);
+            canvas_.FillRoundedRect(rect.left, rect.top, w, h, DipF(7.0f), bg, border, 1.0f);
         }
         canvas_.DrawVectorIcon(icon, config_.capsule.iconPack, rect.left + w * 0.5f, rect.top + h * 0.5f, DipF(12.5f), fg);
     }
@@ -2544,15 +2851,15 @@ private:
         // Right side: Live taskbar strip + capsule slot
         const float rightX = popX + popW + DipF(16.0f);
         const float rightW = std::max(DipF(120.0f), x + w - rightX - DipF(14.0f));
-        const wchar_t* styleName = config_.themeStyle == ThemeStyle::LiquidGlass ? L"Жидкое стекло"
-            : config_.themeStyle == ThemeStyle::Win11Hybrid ? L"Родной Windows 11"
-            : config_.themeStyle == ThemeStyle::CleanSolid ? L"Чистый сплошной" : L"Тихое стекло";
-        canvas_.DrawTextBlock(styleName, D2D1::RectF(rightX, popY + DipF(8.0f), rightX + rightW, popY + DipF(28.0f)),
+        const std::wstring styleName = Tr(config_.themeStyle == ThemeStyle::LiquidGlass ? "settings.app.style_liquid"
+            : config_.themeStyle == ThemeStyle::Win11Hybrid ? "settings.app.style_win11"
+            : config_.themeStyle == ThemeStyle::CleanSolid ? "settings.app.style_solid" : "settings.app.style_quiet");
+        canvas_.DrawTextBlock(styleName.c_str(), D2D1::RectF(rightX, popY + DipF(8.0f), rightX + rightW, popY + DipF(28.0f)),
                               dark ? D2DColor(245, 248, 255, 0.96f) : D2DColor(18, 24, 38, 0.94f),
                               DipF(13.5f), DWRITE_FONT_WEIGHT_SEMI_BOLD,
                               DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         const std::wstring metaLine = std::wstring(UiFontDisplayName(config_.appearance.fontFamily)) + L"  ·  " +
-                                      (dark ? L"Тёмная" : L"Светлая");
+                                      Tr(dark ? "settings.app.theme_dark" : "settings.app.theme_light");
         canvas_.DrawTextBlock(metaLine.c_str(), D2D1::RectF(rightX, popY + DipF(28.0f), rightX + rightW, popY + DipF(46.0f)),
                               dark ? D2DColor(210, 222, 244, 0.80f) : D2DColor(48, 60, 82, 0.84f),
                               DipF(11.0f), DWRITE_FONT_WEIGHT_REGULAR,
@@ -2629,7 +2936,8 @@ private:
                                    DipF(13.0f), active ? c.accent : c.textMuted);
             if (!active) {
                 const bool empty = searchQuery_.empty();
-                canvas_.DrawTextBlock(empty ? L"Поиск настроек…" : searchQuery_.c_str(),
+                const std::wstring phStr = Tr("settings.search.placeholder");
+                canvas_.DrawTextBlock(empty ? phStr.c_str() : searchQuery_.c_str(),
                                       D2D1::RectF(searchBoxRect_.left + DipF(30.0f), searchBoxRect_.top,
                                                   searchBoxRect_.right - (empty ? DipF(10.0f) : DipF(28.0f)), searchBoxRect_.bottom),
                                       empty ? c.textMuted : c.textPrimary,
@@ -2677,7 +2985,7 @@ private:
             const D2D1_COLOR_F txCol = active ? c.textPrimary : c.textSecondary;
             canvas_.DrawVectorIcon(kTabs[i].icon, config_.capsule.iconPack,
                                    nr.left + DipF(20.0f), nr.top + nh * 0.5f, DipF(15.0f), icCol, active);
-            canvas_.DrawTextBlock(kTabs[i].title,
+            canvas_.DrawTextBlock(Tr(kTabs[i].titleKey).c_str(),
                                   D2D1::RectF(nr.left + DipF(36.0f), nr.top, nr.right - DipF(8.0f), nr.bottom),
                                   txCol, DipF(13.0f * scale),
                                   active ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
@@ -2688,10 +2996,7 @@ private:
         const float sbPad = DipF(14.0f);
         canvas_.DrawLine(sbPad, sidebarFooterSepY_, sidebarW - sbPad, sidebarFooterSepY_, c.sidebarSep, 1.0f);
         {
-            const bool isError = statusText_.find(L"Ошибка") != std::wstring::npos ||
-                                 statusText_.find(L"Не удалось") != std::wstring::npos ||
-                                 statusText_.find(L"Неверный") != std::wstring::npos ||
-                                 statusText_.find(L"Файл не") != std::wstring::npos;
+            const bool isError = statusIsError_;
             const D2D1_COLOR_F dotCol = isError ? c.critical : c.good;
             const float dotCy = (statusRect_.top + statusRect_.bottom) * 0.5f;
             canvas_.FillCircle(statusRect_.left + DipF(4.0f), dotCy, DipF(3.0f), dotCol);
@@ -2712,14 +3017,15 @@ private:
             const float bodyW = static_cast<float>(clientW_) - sidebarW;
             const float cardW = std::min(DipF(kContentMaxWidthDip), std::max(DipF(320.0f), bodyW - DipF(48.0f)));
             const float headX = sidebarW + (bodyW - cardW) * 0.5f;
+            const int foundCnt = inSearch ? SearchResultCount() : 0;
             const std::wstring headTitle = inSearch
-                ? (L"Поиск: «" + searchQuery_ + L"»")
-                : std::wstring(kTabs[static_cast<size_t>(page_)].title);
+                ? TrFmt("settings.search.header", {{"query", searchQuery_}})
+                : Tr(kTabs[static_cast<size_t>(page_)].titleKey);
             const std::wstring headSub = inSearch
-                ? (SearchResultCount() > 0
-                    ? (L"Найдено параметров: " + std::to_wstring(SearchResultCount()) + L" · можно переключать прямо здесь")
-                    : L"Попробуйте другое слово, например: шрифт, стекло, камера, заряд")
-                : std::wstring(kTabs[static_cast<size_t>(page_)].subtitle);
+                ? (foundCnt > 0
+                    ? TrPlural("settings.search.found", foundCnt)
+                    : Tr("settings.search.empty_hint"))
+                : Tr(kTabs[static_cast<size_t>(page_)].subtitleKey);
             const float titleRight = inSearch ? (headX + cardW) : std::max(headX + DipF(120.0f), resetBtnRect_.left - DipF(12.0f));
             canvas_.DrawTextBlock(headTitle.c_str(), D2D1::RectF(headX, DipF(12.0f), titleRight, DipF(40.0f)),
                                   c.textPrimary, DipF(19.5f * scale), DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -2736,12 +3042,13 @@ private:
                 const D2D1_COLOR_F rCol = (rHov || rDown) ? c.textPrimary : c.textMuted;
                 const float rCy = resetBtnRect_.top + rh * 0.5f;
                 const float icS = DipF(12.5f);
-                const float txW = canvas_.MeasureText(L"Сбросить раздел", DipF(11.5f * scale), DWRITE_FONT_WEIGHT_MEDIUM);
+                const std::wstring resetStr = Tr("settings.reset_section");
+                const float txW = canvas_.MeasureText(resetStr.c_str(), DipF(11.5f * scale), DWRITE_FONT_WEIGHT_MEDIUM);
                 const float totalContentW = icS + DipF(6.0f) + txW;
                 const float sx = resetBtnRect_.left + std::max(DipF(6.0f), (rw - totalContentW) * 0.5f);
                 canvas_.DrawVectorIcon(icons::IconId::Refresh, config_.capsule.iconPack,
                                        sx + icS * 0.5f, rCy, icS, rCol);
-                canvas_.DrawTextBlock(L"Сбросить раздел",
+                canvas_.DrawTextBlock(resetStr.c_str(),
                                       D2D1::RectF(sx + icS + DipF(6.0f), resetBtnRect_.top, resetBtnRect_.right - DipF(4.0f), resetBtnRect_.bottom),
                                       rCol, DipF(11.5f * scale), DWRITE_FONT_WEIGHT_MEDIUM,
                                       DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -2760,7 +3067,7 @@ private:
             const float cx = (scrollViewport_.left + scrollViewport_.right) * 0.5f;
             const float cy = scrollViewport_.top + DipF(120.0f);
             canvas_.DrawVectorIcon(icons::IconId::Search, config_.capsule.iconPack, cx, cy - DipF(18.0f), DipF(28.0f), c.textMuted);
-            canvas_.DrawTextBlock(L"Ничего не найдено",
+            canvas_.DrawTextBlock(Tr("settings.search.empty_title").c_str(),
                                   D2D1::RectF(scrollViewport_.left + DipF(24.0f), cy + DipF(6.0f), scrollViewport_.right - DipF(24.0f), cy + DipF(30.0f)),
                                   c.textSecondary, DipF(14.0f * scale), DWRITE_FONT_WEIGHT_SEMI_BOLD,
                                   DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -2942,7 +3249,7 @@ private:
                                                 DipF(13.0f), sel ? c.accentSoft : (hov ? c.controlHover : c.controlBg),
                                                 sel ? c.accent : c.controlBorder, sel ? 1.4f : 1.0f);
                         canvas_.FillCircle(custR.left + DipF(12.0f), (custR.top + custR.bottom) * 0.5f, DipF(5.5f), custFill);
-                        canvas_.DrawTextBlock(L"Свой", D2D1::RectF(custR.left + DipF(21.0f), custR.top, custR.right - DipF(5.0f), custR.bottom),
+                        canvas_.DrawTextBlock(Tr("settings.accent.custom").c_str(), D2D1::RectF(custR.left + DipF(21.0f), custR.top, custR.right - DipF(5.0f), custR.bottom),
                                               sel ? c.textPrimary : c.textSecondary, DipF(11.0f * scale),
                                               DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING,
                                               DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -3019,33 +3326,56 @@ private:
                     canvas_.DrawVectorIcon(r.leadingIcon, config_.capsule.iconPack, innerL + DipF(9.0f), cy, DipF(15.5f), icCol);
                     const auto upR = ToScreenRect(r.subRects[0]);
                     const auto downR = ToScreenRect(r.subRects[1]);
-                    const auto hideR = ToScreenRect(r.subRects[2]);
-                    std::wstring disp = r.title;
-                    if (r.devicePercent >= 0) disp += L"  ·  " + std::to_wstring(r.devicePercent) + L"%";
-                    if (r.deviceHidden) disp += L"  (скрыто)";
-                    canvas_.DrawTextBlock(disp.c_str(), D2D1::RectF(innerL + DipF(28.0f), rr.top, upR.left - DipF(8.0f), rr.bottom),
-                                          txCol, titlePx, DWRITE_FONT_WEIGHT_MEDIUM,
-                                          DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, nullptr, true, true);
+                    const auto renR = ToScreenRect(r.subRects[2]);
+                    const auto hideR = ToScreenRect(r.subRects[3]);
+                    const auto editR = ToScreenRect(r.subRects[4]);
+                    const bool editing = inlineEdit_ && inlineEditKey_ == (r.key + L".rename");
+                    if (editing) {
+                        DrawTextFieldBox(editR, r.title, Tr("settings.dev.rename_ph").c_str(), true, false, c);
+                    } else {
+                        std::wstring disp = r.title;
+                        if (r.devicePercent >= 0) disp += L"  ·  " + std::to_wstring(r.devicePercent) + L"%";
+                        if (!r.deviceConnected && r.title != Tr("settings.dev.offline_unknown")) disp += Tr("settings.dev.disconnected_tag");
+                        if (r.deviceHidden) disp += Tr("settings.dev.hidden_tag");
+                        if (!r.subtitle.empty()) {
+                            const float topPad = DipF(9.0f);
+                            const float titleH = DipF(20.0f);
+                            canvas_.DrawTextBlock(disp.c_str(), D2D1::RectF(innerL + DipF(28.0f), rr.top + topPad, upR.left - DipF(8.0f), rr.top + topPad + titleH),
+                                                  txCol, titlePx, DWRITE_FONT_WEIGHT_MEDIUM,
+                                                  DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, nullptr, true, true);
+                            canvas_.DrawTextBlock(r.subtitle.c_str(), D2D1::RectF(innerL + DipF(28.0f), rr.top + topPad + titleH + DipF(2.0f), upR.left - DipF(8.0f), rr.bottom - DipF(6.0f)),
+                                                  c.textMuted, subPx, DWRITE_FONT_WEIGHT_REGULAR,
+                                                  DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                        } else {
+                            canvas_.DrawTextBlock(disp.c_str(), D2D1::RectF(innerL + DipF(28.0f), rr.top, upR.left - DipF(8.0f), rr.bottom),
+                                                  txCol, titlePx, DWRITE_FONT_WEIGHT_MEDIUM,
+                                                  DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, nullptr, true, true);
+                        }
+                    }
                     DrawIconBtn(upR, icons::IconId::ChevronUp, r.canMoveUp, hoverId_ == (r.key + L".up"), c);
                     DrawIconBtn(downR, icons::IconId::ChevronDown, r.canMoveDown, hoverId_ == (r.key + L".down"), c);
-                    DrawButtonTile(hideR, r.deviceHidden ? L"Вернуть" : L"Скрыть", false, icons::IconId::EyeOff,
+                    DrawIconBtn(renR, icons::IconId::Edit, true, hoverId_ == (r.key + L".rename"), c);
+                    DrawButtonTile(hideR, Tr(r.deviceHidden ? "common.restore" : "common.hide").c_str(), false, icons::IconId::EyeOff,
                                    false, true, hoverId_ == (r.key + L".hide"), pressedId_ == (r.key + L".hide"), c);
+                    if (r.subRects.size() >= 6) {
+                        DrawIconBtn(ToScreenRect(r.subRects[5]), icons::IconId::Trash, true,
+                                    hoverId_ == (r.key + L".del"), c, true);
+                    }
                 } else if (r.kind == RowKind::CapsuleSlot) {
                     const auto& slot = config_.capsule.quickActions[static_cast<size_t>(r.slotIndex)];
                     const auto cr = ToScreenRect(r.controlRect);
                     const float topMidY = rr.top + DipF(23.0f);
-                    const wchar_t* kindLbl = slot.kind == CapsuleActionKind::Handy ? L"Handy (диктовка)"
-                        : slot.kind == CapsuleActionKind::CustomCommand ? L"Своя программа" : L"Скрыто";
+                    const std::wstring kindLbl = Tr(slot.kind == CapsuleActionKind::Handy ? "settings.cap.slot_handy"
+                        : slot.kind == CapsuleActionKind::CustomCommand ? "settings.cap.slot_custom" : "settings.cap.slot_hidden");
                     canvas_.DrawTextBlock(r.title.c_str(), D2D1::RectF(innerL, rr.top, cr.left - DipF(10.0f), rr.top + DipF(46.0f)),
                                           c.textPrimary, titlePx, DWRITE_FONT_WEIGHT_MEDIUM,
                                           DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                    DrawDropdownButton(cr, kindLbl, true, hoverId_ == (r.key + L".dd"),
+                    DrawDropdownButton(cr, kindLbl.c_str(), true, hoverId_ == (r.key + L".dd"),
                                        dropdown_.active && dropdown_.key == r.key, c);
                     if (slot.kind == CapsuleActionKind::Handy) {
                         const bool found = !FindHandyExecutable(slot.command).empty();
                         const float subY = rr.top + DipF(46.0f);
-                        const std::wstring st = found ? L"Handy найден на ПК — кнопка активна в капсуле"
-                                                      : L"Handy не найден на ПК (кнопка скрыта автоматически)";
+                        const std::wstring st = Tr(found ? "settings.cap.handy_found" : "settings.cap.handy_missing");
                         float rightLim = innerR;
                         if (!r.subRects.empty()) {
                             rightLim = ToScreenRect(r.subRects.back()).left - DipF(8.0f);
@@ -3054,12 +3384,12 @@ private:
                                               found ? c.good : c.textMuted, subPx, DWRITE_FONT_WEIGHT_REGULAR,
                                               DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                         if (!r.subRects.empty()) {
-                            DrawButtonTile(ToScreenRect(r.subRects[0]), L"Путь…", false, icons::IconId::AppFolder,
+                            DrawButtonTile(ToScreenRect(r.subRects[0]), Tr("settings.cap.handy_path_btn").c_str(), false, icons::IconId::AppFolder,
                                            false, true, hoverId_ == (r.key + L".handyPath"),
                                            pressedId_ == (r.key + L".handyPath"), c);
                         }
                         if (!found && r.subRects.size() >= 2) {
-                            DrawButtonTile(ToScreenRect(r.subRects[1]), L"Установить Handy", false, icons::IconId::Download,
+                            DrawButtonTile(ToScreenRect(r.subRects[1]), Tr("settings.cap.handy_install_btn").c_str(), false, icons::IconId::Download,
                                            false, true, hoverId_ == (r.key + L".installHandy"),
                                            pressedId_ == (r.key + L".installHandy"), c);
                         }
@@ -3067,18 +3397,18 @@ private:
                         const auto pR = ToScreenRect(r.subRects[0]);
                         const auto bR = ToScreenRect(r.subRects[1]);
                         const auto aR = ToScreenRect(r.subRects[2]);
-                        canvas_.DrawTextBlock(L"Программа", D2D1::RectF(innerL, pR.top, pR.left - DipF(6.0f), pR.bottom),
+                        canvas_.DrawTextBlock(Tr("settings.pop.field_program").c_str(), D2D1::RectF(innerL, pR.top, pR.left - DipF(6.0f), pR.bottom),
                                               c.textMuted, subPx, DWRITE_FONT_WEIGHT_REGULAR,
                                               DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                        DrawTextFieldBox(pR, slot.command, L"Путь к .exe",
+                        DrawTextFieldBox(pR, slot.command, Tr("settings.pop.field_program_ph").c_str(),
                                          inlineEdit_ && inlineEditKey_ == (r.key + L".cmd"),
                                          hoverId_ == (r.key + L".cmd"), c);
-                        DrawButtonTile(bR, L"Обзор…", false, icons::IconId::AppFolder, false, true,
+                        DrawButtonTile(bR, Tr("common.browse").c_str(), false, icons::IconId::AppFolder, false, true,
                                        hoverId_ == (r.key + L".browse"), pressedId_ == (r.key + L".browse"), c);
-                        canvas_.DrawTextBlock(L"Аргументы", D2D1::RectF(innerL, aR.top, aR.left - DipF(6.0f), aR.bottom),
+                        canvas_.DrawTextBlock(Tr("settings.pop.field_args").c_str(), D2D1::RectF(innerL, aR.top, aR.left - DipF(6.0f), aR.bottom),
                                               c.textMuted, subPx, DWRITE_FONT_WEIGHT_REGULAR,
                                               DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                        DrawTextFieldBox(aR, slot.arguments, L"Необязательно (например: --minimized)",
+                        DrawTextFieldBox(aR, slot.arguments, Tr("settings.pop.field_args_ph_ex").c_str(),
                                          inlineEdit_ && inlineEditKey_ == (r.key + L".args"),
                                          hoverId_ == (r.key + L".args"), c);
                     }
@@ -3104,7 +3434,7 @@ private:
                                           slotActive ? c.textPrimary : c.textMuted, titlePx, DWRITE_FONT_WEIGHT_MEDIUM,
                                           DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                     const int curIdx = QuickActionChoiceIndex(slot.type);
-                    DrawDropdownButton(cr, kQuickActionChoices[static_cast<size_t>(curIdx)].label, slotActive || slot.type == QuickActionType::None,
+                    DrawDropdownButton(cr, Tr(kQuickActionChoices[static_cast<size_t>(curIdx)].labelKey).c_str(), slotActive || slot.type == QuickActionType::None,
                                        hoverId_ == (r.key + L".dd"), dropdown_.active && dropdown_.key == r.key, c);
                     if (!r.subRects.empty()) {
                         const bool canToggle = (slot.type != QuickActionType::None);
@@ -3118,30 +3448,30 @@ private:
                         const auto aR = ToScreenRect(r.subRects[4]);
                         const auto swR = ToScreenRect(r.subRects[5]);
 
-                        canvas_.DrawTextBlock(L"Название", D2D1::RectF(innerL, nR.top, nR.left - DipF(6.0f), nR.bottom),
+                        canvas_.DrawTextBlock(Tr("settings.pop.field_name").c_str(), D2D1::RectF(innerL, nR.top, nR.left - DipF(6.0f), nR.bottom),
                                               c.textMuted, subPx, DWRITE_FONT_WEIGHT_REGULAR,
                                               DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                        DrawTextFieldBox(nR, slot.label, L"Подпись в подсказке",
+                        DrawTextFieldBox(nR, slot.label, Tr("settings.pop.field_name_ph").c_str(),
                                          inlineEdit_ && inlineEditKey_ == (r.key + L".name"),
                                          hoverId_ == (r.key + L".name"), c);
 
-                        canvas_.DrawTextBlock(L"Программа", D2D1::RectF(innerL, pR.top, pR.left - DipF(6.0f), pR.bottom),
+                        canvas_.DrawTextBlock(Tr("settings.pop.field_program").c_str(), D2D1::RectF(innerL, pR.top, pR.left - DipF(6.0f), pR.bottom),
                                               c.textMuted, subPx, DWRITE_FONT_WEIGHT_REGULAR,
                                               DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                        DrawTextFieldBox(pR, slot.target, L"Путь к .exe",
+                        DrawTextFieldBox(pR, slot.target, Tr("settings.pop.field_program_ph").c_str(),
                                          inlineEdit_ && inlineEditKey_ == (r.key + L".path"),
                                          hoverId_ == (r.key + L".path"), c);
-                        DrawButtonTile(bR, L"Обзор…", false, icons::IconId::AppFolder, false, true,
+                        DrawButtonTile(bR, Tr("common.browse").c_str(), false, icons::IconId::AppFolder, false, true,
                                        hoverId_ == (r.key + L".browse"), pressedId_ == (r.key + L".browse"), c);
 
-                        canvas_.DrawTextBlock(L"Аргументы", D2D1::RectF(innerL, aR.top, aR.left - DipF(6.0f), aR.bottom),
+                        canvas_.DrawTextBlock(Tr("settings.pop.field_args").c_str(), D2D1::RectF(innerL, aR.top, aR.left - DipF(6.0f), aR.bottom),
                                               c.textMuted, subPx, DWRITE_FONT_WEIGHT_REGULAR,
                                               DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                        DrawTextFieldBox(aR, slot.arguments, L"Необязательно",
+                        DrawTextFieldBox(aR, slot.arguments, Tr("common.optional").c_str(),
                                          inlineEdit_ && inlineEditKey_ == (r.key + L".args"),
                                          hoverId_ == (r.key + L".args"), c);
 
-                        canvas_.DrawTextBlock(L"Родная иконка из .exe", D2D1::RectF(innerL, swR.top, swR.left - DipF(8.0f), swR.bottom),
+                        canvas_.DrawTextBlock(Tr("settings.pop.exe_icon").c_str(), D2D1::RectF(innerL, swR.top, swR.left - DipF(8.0f), swR.bottom),
                                               c.textSecondary, subPx, DWRITE_FONT_WEIGHT_MEDIUM,
                                               DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                         DrawToggle(swR, slot.useExeIcon, hoverId_ == (r.key + L".exeIcon"), true, c);
@@ -3189,6 +3519,46 @@ private:
                     if (!r.subtitle.empty()) {
                         canvas_.DrawWrappedText(r.subtitle.c_str(), D2D1::RectF(innerL, rr.top + padV + tH + DipF(4.0f), innerR, rr.bottom - DipF(4.0f)),
                                                 c.textMuted, subPx, DWRITE_FONT_WEIGHT_REGULAR);
+                    }
+                } else if (r.kind == RowKind::Hotkey) {
+                    const auto boxR = ToScreenRect(r.controlRect);
+                    const float textR = boxR.left - DipF(12.0f);
+                    const D2D1_COLOR_F subCol = r.subtitleIsError ? c.critical
+                        : (r.subtitleIsAccent ? c.accent : sCol);
+                    if (r.subtitle.empty()) {
+                        canvas_.DrawTextBlock(r.title.c_str(), D2D1::RectF(innerL, rr.top, textR, rr.bottom),
+                                              tCol, titlePx, DWRITE_FONT_WEIGHT_MEDIUM,
+                                              DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    } else {
+                        const float tH = canvas_.MeasureWrappedTextHeight(r.title.c_str(), std::max(DipF(80.0f), textR - innerL), titlePx, DWRITE_FONT_WEIGHT_MEDIUM);
+                        canvas_.DrawWrappedText(r.title.c_str(), D2D1::RectF(innerL, rr.top + padV, textR, rr.top + padV + tH + DipF(2.0f)),
+                                                tCol, titlePx, DWRITE_FONT_WEIGHT_MEDIUM);
+                        canvas_.DrawWrappedText(r.subtitle.c_str(), D2D1::RectF(innerL, rr.top + padV + tH + DipF(3.0f), textR, rr.bottom - DipF(4.0f)),
+                                                subCol, subPx, r.subtitleIsError ? DWRITE_FONT_WEIGHT_MEDIUM : DWRITE_FONT_WEIGHT_REGULAR);
+                    }
+
+                    const bool boxHov = (hoverId_ == (r.key + L".hk"));
+                    const bool boxDown = (pressedId_ == (r.key + L".hk"));
+                    D2D1_COLOR_F bg = r.hotkeyRecording ? c.accentSoft
+                        : (boxDown ? c.controlPress : (boxHov ? c.controlHover : c.controlBg));
+                    D2D1_COLOR_F border = r.hotkeyRecording ? c.accent
+                        : (r.hotkeyConflict ? c.critical : c.controlBorder);
+                    const float borderW = (r.hotkeyRecording || r.hotkeyConflict) ? 1.4f : 1.0f;
+                    canvas_.FillRoundedRect(boxR.left, boxR.top, boxR.right - boxR.left, boxR.bottom - boxR.top,
+                                            DipF(8.0f), bg, border, borderW);
+                    const D2D1_COLOR_F valCol = r.hotkeyRecording ? c.accent
+                        : (r.hotkeyConflict ? c.critical : (r.hotkeyHasValue ? c.textPrimary : c.textMuted));
+                    canvas_.DrawTextBlock(r.hotkeyDisplay.c_str(),
+                                          D2D1::RectF(boxR.left + DipF(8.0f), boxR.top, boxR.right - DipF(8.0f), boxR.bottom),
+                                          valCol, DipF(11.8f * scale),
+                                          (r.hotkeyHasValue || r.hotkeyRecording) ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_REGULAR,
+                                          DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+                    if (!r.subRects.empty()) {
+                        const auto clrR = ToScreenRect(r.subRects[0]);
+                        const bool canClear = r.hotkeyHasValue || r.hotkeyRecording;
+                        DrawIconBtn(clrR, icons::IconId::Close, canClear,
+                                    canClear && hoverId_ == (r.key + L".clr"), c, false);
                     }
                 }
             }
@@ -3335,6 +3705,7 @@ private:
             Render();
             return;
         }
+        CancelHotkeyCapture(true);
         DestroyInlineEdit(true);
         tooltip_.Hide();
         dropdown_.active = true;
@@ -3465,6 +3836,7 @@ private:
     }
 
     void OpenSearchEdit() {
+        CancelHotkeyCapture(true);
         if (inlineEdit_ && inlineEditIsSearch_) {
             SetFocus(inlineEdit_);
             return;
@@ -3525,10 +3897,13 @@ private:
 
     void BrowseCapsuleSlot(int idx) {
         wchar_t fileBuf[MAX_PATH]{};
+        const std::wstring filter = BuildFileFilter(
+            Tr("settings.dialog.exe_filter_apps"), L"*.exe",
+            Tr("settings.dialog.all_files"), L"*.*");
         OPENFILENAMEW ofn{};
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = hwnd_;
-        ofn.lpstrFilter = L"Программы (*.exe)\0*.exe\0Все файлы (*.*)\0*.*\0";
+        ofn.lpstrFilter = filter.c_str();
         ofn.lpstrFile = fileBuf;
         ofn.nMaxFile = MAX_PATH;
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
@@ -3552,7 +3927,7 @@ private:
             s.enabled = true;
         }
         if (s.type != QuickActionType::CustomApp) {
-            s.label = QuickActionDefaultLabel(s.type);
+            s.label.clear();
             s.target.clear();
             s.arguments.clear();
             s.useExeIcon = false;
@@ -3565,10 +3940,13 @@ private:
 
     void BrowseQuickSlot(int idx) {
         wchar_t fileBuf[MAX_PATH]{};
+        const std::wstring filter = BuildFileFilter(
+            Tr("settings.dialog.exe_filter_apps"), L"*.exe",
+            Tr("settings.dialog.all_files"), L"*.*");
         OPENFILENAMEW ofn{};
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = hwnd_;
-        ofn.lpstrFilter = L"Программы (*.exe)\0*.exe\0Все файлы (*.*)\0*.*\0";
+        ofn.lpstrFilter = filter.c_str();
         ofn.lpstrFile = fileBuf;
         ofn.nMaxFile = MAX_PATH;
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
@@ -3577,7 +3955,7 @@ private:
             EnsureFiveQuickSlots(next);
             auto& s = next.quickSlots[static_cast<size_t>(idx)];
             s.target = fileBuf;
-            if (s.label.empty() || s.label == L"Своя программа") {
+            if (s.label.empty() || s.label == QuickActionDefaultLabel(QuickActionType::CustomApp)) {
                 std::wstring p(fileBuf);
                 const auto slash = p.find_last_of(L"\\/");
                 std::wstring base = (slash != std::wstring::npos) ? p.substr(slash + 1) : p;
@@ -3617,6 +3995,53 @@ private:
         std::erase(next.hiddenBatteryIds, id);
         if (next.hiddenBatteryIds.size() == oldSz) next.hiddenBatteryIds.push_back(id);
         Commit(std::move(next));
+    }
+
+    void DeleteDevice(int idx) {
+        if (idx < 0 || idx >= static_cast<int>(devices_.size())) return;
+        const std::wstring id = devices_[static_cast<size_t>(idx)].id;
+        DestroyInlineEdit(false);
+        std::erase_if(initialDevices_, [&](const DeviceChoice& d) { return d.id == id; });
+        UserConfig next = config_;
+        std::erase(next.hiddenBatteryIds, id);
+        std::erase(next.hiddenCapsuleBatteryIds, id);
+        std::erase(next.batteryPriorityIds, id);
+        next.customBatteryNames.erase(id);
+        Commit(std::move(next));
+        if (updateHooks_.onForgetDevice) {
+            updateHooks_.onForgetDevice(id);
+        }
+    }
+
+    void OpenDeviceRenameEdit(int idx) {
+        if (idx < 0 || idx >= static_cast<int>(devices_.size())) return;
+        const std::wstring rowKey = L"dev.item." + std::to_wstring(idx);
+        D2D1_RECT_F target{};
+        for (const auto& g : groups_) {
+            for (const auto& r : g.rows) {
+                if (r.key == rowKey && r.subRects.size() >= 5) {
+                    target = ToScreenRect(r.subRects[4]);
+                    break;
+                }
+            }
+        }
+        if (target.right <= target.left) return;
+        const std::wstring devId = devices_[static_cast<size_t>(idx)].id;
+        const std::wstring currentLabel = devices_[static_cast<size_t>(idx)].label;
+        CreateInlineEdit(rowKey + L".rename", target, currentLabel, false, 48,
+                         [this, devId](const std::wstring& val) {
+                             std::wstring trimmed = val;
+                             while (!trimmed.empty() && std::iswspace(trimmed.front())) trimmed.erase(trimmed.begin());
+                             while (!trimmed.empty() && std::iswspace(trimmed.back())) trimmed.pop_back();
+                             if (trimmed.size() > 64) trimmed.resize(64);
+                             UserConfig next = config_;
+                             if (trimmed.empty()) {
+                                 next.customBatteryNames.erase(devId);
+                             } else {
+                                 next.customBatteryNames[devId] = std::move(trimmed);
+                             }
+                             Commit(std::move(next));
+                         });
     }
 
     void PickCustomAccent() {
@@ -3678,6 +4103,7 @@ private:
             next.batteryForecastEnabled = def.batteryForecastEnabled;
             next.hiddenBatteryIds.clear();
             next.hiddenCapsuleBatteryIds.clear();
+            next.customBatteryNames.clear();
             next.batteryPriorityIds.clear();
             devices_ = initialDevices_;
             break;
@@ -3695,22 +4121,33 @@ private:
             next.capsule.aiLayout = def.capsule.aiLayout;
             break;
         case 5:
+            CancelHotkeyCapture(true);
             next.sensorPollPreset = def.sensorPollPreset;
             next.checkUpdatesDaily = def.checkUpdatesDaily;
+            next.notifications.enabled = def.notifications.enabled;
+            next.notifications.muteInFullscreen = def.notifications.muteInFullscreen;
             next.notifications.updates = def.notifications.updates;
+            next.notifications.lowBattery = def.notifications.lowBattery;
+            next.notifications.fullBattery = def.notifications.fullBattery;
+            next.notifications.aiQuotas = def.notifications.aiQuotas;
+            next.notifications.soundMode = def.notifications.soundMode;
+            next.hotkeys = def.hotkeys;
             break;
         default:
             return;
         }
-        Commit(std::move(next), L"Раздел сброшен");
+        Commit(std::move(next), Tr("settings.status.section_reset"));
     }
 
     void ExportSettingsDialog() {
         wchar_t fileBuf[MAX_PATH] = L"Tamado-settings.json";
+        const std::wstring filter = BuildFileFilter(
+            Tr("settings.dialog.json_filter"), L"*.json",
+            Tr("settings.dialog.all_files"), L"*.*");
         OPENFILENAMEW ofn{};
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = hwnd_;
-        ofn.lpstrFilter = L"Настройки Tamado (*.json)\0*.json\0Все файлы (*.*)\0*.*\0";
+        ofn.lpstrFilter = filter.c_str();
         ofn.lpstrFile = fileBuf;
         ofn.nMaxFile = MAX_PATH;
         ofn.lpstrDefExt = L"json";
@@ -3721,44 +4158,50 @@ private:
         const std::wstring dest(fileBuf);
         const std::wstring tmp = dest + L".tmp";
         std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
-        if (!ofs) { statusText_ = L"Ошибка записи файла"; Render(); return; }
+        if (!ofs) { statusText_ = Tr("settings.status.export_write_err"); statusIsError_ = true; Render(); return; }
         ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
         ofs.close();
         if (ofs && MoveFileExW(tmp.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-            statusText_ = L"Экспортировано";
+            statusText_ = Tr("settings.status.exported");
+            statusIsError_ = false;
         } else {
             DeleteFileW(tmp.c_str());
-            statusText_ = L"Ошибка сохранения";
+            statusText_ = Tr("settings.status.export_save_err");
+            statusIsError_ = true;
         }
         Render();
     }
 
     void ImportSettingsDialog() {
         wchar_t fileBuf[MAX_PATH]{};
+        const std::wstring filter = BuildFileFilter(
+            Tr("settings.dialog.json_filter"), L"*.json",
+            Tr("settings.dialog.all_files"), L"*.*");
         OPENFILENAMEW ofn{};
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = hwnd_;
-        ofn.lpstrFilter = L"Настройки Tamado (*.json)\0*.json\0Все файлы (*.*)\0*.*\0";
+        ofn.lpstrFilter = filter.c_str();
         ofn.lpstrFile = fileBuf;
         ofn.nMaxFile = MAX_PATH;
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
         if (!GetOpenFileNameW(&ofn)) return;
 
         std::ifstream ifs(fileBuf, std::ios::binary | std::ios::ate);
-        if (!ifs) { statusText_ = L"Не удалось открыть файл"; Render(); return; }
+        if (!ifs) { statusText_ = Tr("settings.status.import_open_err"); statusIsError_ = true; Render(); return; }
         const auto sz = ifs.tellg();
-        if (sz <= 0 || sz > 1024 * 1024) { statusText_ = L"Неверный размер файла"; Render(); return; }
+        if (sz <= 0 || sz > 1024 * 1024) { statusText_ = Tr("settings.status.import_size_err"); statusIsError_ = true; Render(); return; }
         ifs.seekg(0, std::ios::beg);
         std::string content(static_cast<size_t>(sz), '\0');
         ifs.read(content.data(), sz);
 
         UserConfig next = config_;
         if (!ImportConfigJson(content, next, true)) {
-            statusText_ = L"Файл не от Tamado";
+            statusText_ = Tr("settings.status.import_invalid");
+            statusIsError_ = true;
             Render();
             return;
         }
-        Commit(std::move(next), L"Настройки импортированы");
+        Commit(std::move(next), Tr("settings.status.imported"));
     }
 
     // ---- Sliders & Smooth Scrolling (Event-driven Timer, 0% CPU Idle) ------
@@ -3843,6 +4286,129 @@ private:
 
         if (!needMore) StopAnimTimer();
         Render();
+    }
+
+    // ---- Global Hotkey Recording -------------------------------------------
+
+    static uint32_t ReadCurrentHotkeyModifiers(LPARAM lParam = 0) {
+        uint32_t mods = 0;
+        if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) mods |= MOD_CONTROL;
+        if ((GetKeyState(VK_MENU) & 0x8000) != 0 || (lParam & (1LL << 29)) != 0) mods |= MOD_ALT;
+        if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) mods |= MOD_SHIFT;
+        if ((GetKeyState(VK_LWIN) & 0x8000) != 0 || (GetKeyState(VK_RWIN) & 0x8000) != 0) mods |= MOD_WIN;
+        return mods;
+    }
+
+    static std::wstring HotkeyValidationMessage(HotkeyValidationError err) {
+        switch (err) {
+        case HotkeyValidationError::MissingModifier: return Tr("settings.gen.hk_err_mod");
+        case HotkeyValidationError::ShiftOnlyTyping: return Tr("settings.gen.hk_err_shift");
+        case HotkeyValidationError::ForbiddenSystem: return Tr("settings.gen.hk_err_system");
+        case HotkeyValidationError::UnsupportedKey:
+        default:                                     return Tr("settings.gen.hk_err_key");
+        }
+    }
+
+    void StartHotkeyCapture(HotkeyAction action) {
+        DestroyInlineEdit(true);
+        CloseDropdown();
+        tooltip_.Hide();
+        const bool wasCapturing = (capturingHotkey_ >= 0);
+        capturingHotkey_ = static_cast<int>(action);
+        captureModifiers_ = 0;
+        captureError_.clear();
+        if (!wasCapturing && hotkeyHooks_.onSuspendHotkeys) {
+            hotkeyHooks_.onSuspendHotkeys(true);
+        }
+        if (hwnd_) SetFocus(hwnd_);
+        RebuildAll();
+        Render();
+    }
+
+    void CancelHotkeyCapture(bool resumeHotkeys = true) {
+        if (capturingHotkey_ < 0) return;
+        capturingHotkey_ = -1;
+        captureModifiers_ = 0;
+        captureError_.clear();
+        if (resumeHotkeys && hotkeyHooks_.onSuspendHotkeys) {
+            hotkeyHooks_.onSuspendHotkeys(false);
+        }
+        if (hwnd_ && IsWindow(hwnd_)) {
+            RebuildAll();
+            Render();
+        }
+    }
+
+    void ClearHotkey(HotkeyAction action) {
+        if (capturingHotkey_ == static_cast<int>(action)) {
+            CancelHotkeyCapture(true);
+        }
+        if (GetHotkeySetting(config_.hotkeys, action).empty()) return;
+        UserConfig next = config_;
+        SetHotkeySetting(next.hotkeys, action, {});
+        Commit(std::move(next));
+    }
+
+    void HandleHotkeyCaptureKeyUp() {
+        if (capturingHotkey_ < 0) return;
+        const uint32_t mods = ReadCurrentHotkeyModifiers(0);
+        if (mods != captureModifiers_) {
+            captureModifiers_ = mods;
+            RebuildAll();
+            Render();
+        }
+    }
+
+    void HandleHotkeyCaptureKeyDown(uint32_t vk, LPARAM lParam) {
+        if (capturingHotkey_ < 0) return;
+        const uint32_t mods = ReadCurrentHotkeyModifiers(lParam);
+        if (vk == VK_ESCAPE && mods == 0) {
+            CancelHotkeyCapture(true);
+            return;
+        }
+        if (IsModifierVirtualKey(vk)) {
+            captureModifiers_ = mods;
+            captureError_.clear();
+            RebuildAll();
+            Render();
+            return;
+        }
+
+        const HotkeyBinding candidate{mods, vk};
+        const HotkeyValidationError err = ValidateHotkeyBinding(candidate);
+        if (err != HotkeyValidationError::None) {
+            captureModifiers_ = mods;
+            captureError_ = HotkeyValidationMessage(err);
+            RebuildAll();
+            Render();
+            return;
+        }
+
+        const std::string canonical = FormatHotkeyCanonical(candidate);
+        const auto action = static_cast<HotkeyAction>(capturingHotkey_);
+        for (size_t i = 0; i < kHotkeyActionCount; ++i) {
+            const auto other = static_cast<HotkeyAction>(i);
+            if (other == action) continue;
+            HotkeyBinding existing{};
+            if (ParseHotkeyString(GetHotkeySetting(config_.hotkeys, other), existing) &&
+                !existing.IsEmpty() && existing == candidate) {
+                captureModifiers_ = mods;
+                captureError_ = Tr("settings.gen.hk_conflict_app");
+                RebuildAll();
+                Render();
+                return;
+            }
+        }
+
+        capturingHotkey_ = -1;
+        captureModifiers_ = 0;
+        captureError_.clear();
+        if (hotkeyHooks_.onSuspendHotkeys) {
+            hotkeyHooks_.onSuspendHotkeys(false);
+        }
+        UserConfig next = config_;
+        SetHotkeySetting(next.hotkeys, action, canonical);
+        Commit(std::move(next));
     }
 
     // ---- Win32 Message Handling --------------------------------------------
@@ -3973,7 +4539,32 @@ private:
             }
             break;
 
+        case WM_ACTIVATE:
+            if (LOWORD(wParam) == WA_INACTIVE && capturingHotkey_ >= 0) {
+                CancelHotkeyCapture(true);
+            }
+            break;
+
+        case WM_SYSKEYDOWN:
+            if (capturingHotkey_ >= 0) {
+                HandleHotkeyCaptureKeyDown(static_cast<uint32_t>(wParam), lParam);
+                return 0;
+            }
+            break;
+
+        case WM_KEYUP:
+        case WM_SYSKEYUP:
+            if (capturingHotkey_ >= 0) {
+                HandleHotkeyCaptureKeyUp();
+                return 0;
+            }
+            break;
+
         case WM_KEYDOWN: {
+            if (capturingHotkey_ >= 0) {
+                HandleHotkeyCaptureKeyDown(static_cast<uint32_t>(wParam), lParam);
+                return 0;
+            }
             const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             if (ctrl && (wParam == 'F' || wParam == 'f')) {
                 OpenSearchEdit();
@@ -4176,10 +4767,18 @@ private:
             for (auto it = hits_.rbegin(); it != hits_.rend(); ++it) {
                 if (it->inScrollArea && !PtInRectF(scrollViewport_, x, y)) continue;
                 if (PtInRectF(it->rect, x, y)) {
+                    const bool isHotkeyTarget =
+                        it->id.ends_with(L".hk") || it->id.ends_with(L".clr");
+                    if (capturingHotkey_ >= 0 && !isHotkeyTarget) {
+                        CancelHotkeyCapture(true);
+                    }
                     pressedId_ = it->id;
                     Render();
                     return 0;
                 }
+            }
+            if (capturingHotkey_ >= 0) {
+                CancelHotkeyCapture(true);
             }
             return 0;
         }
@@ -4228,11 +4827,16 @@ private:
             return 0;
 
         case WM_CLOSE:
+            CancelHotkeyCapture(true);
             DestroyInlineEdit(!inlineEditIsSearch_);
             DestroyWindow(hwnd_);
             return 0;
 
         case WM_NCDESTROY:
+            if (capturingHotkey_ >= 0) {
+                capturingHotkey_ = -1;
+                if (hotkeyHooks_.onSuspendHotkeys) hotkeyHooks_.onSuspendHotkeys(false);
+            }
             StopAnimTimer();
             DestroyInlineEdit(false);
             tooltip_.Destroy();
@@ -4271,6 +4875,11 @@ private:
     UpdateState updateState_;
     SettingsAiHooks aiHooks_;
     AiQuotaSnapshot aiQuotaState_;
+    SettingsHotkeyHooks hotkeyHooks_;
+    HotkeyStatusArray hotkeyStatuses_{};
+    int capturingHotkey_ = -1;
+    uint32_t captureModifiers_ = 0;
+    std::wstring captureError_;
     bool codexCliInstalled_ = false;
     bool agyCliInstalled_ = false;
     bool applying_ = false;
@@ -4281,6 +4890,7 @@ private:
     int page_ = 0;
     std::wstring searchQuery_;
     std::wstring statusText_;
+    bool statusIsError_ = false;
 
     std::vector<DeviceChoice> initialDevices_;
     std::vector<DeviceChoice> devices_;
@@ -4340,7 +4950,8 @@ bool SettingsWindow::Show(HINSTANCE instance, HWND owner, const UserConfig& conf
                           const CapsuleWindow* capsulePreview, PreviewTint previewCapsuleTint,
                           PreviewTint previewWidth, bool brightnessSupported,
                           SettingsUpdateHooks updateHooks,
-                          SettingsAiHooks aiHooks) {
+                          SettingsAiHooks aiHooks,
+                          SettingsHotkeyHooks hotkeyHooks) {
     if (hwnd_ && IsWindow(hwnd_)) {
         if (IsIconic(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
         if (activate) SetForegroundWindow(hwnd_);
@@ -4364,13 +4975,14 @@ bool SettingsWindow::Show(HINSTANCE instance, HWND owner, const UserConfig& conf
     auto session = std::make_unique<SettingsSession>(
         hwnd_, config, batteries, std::move(apply), std::move(previewTint),
         capsulePreview, std::move(previewCapsuleTint), std::move(previewWidth),
-        brightnessSupported, std::move(updateHooks), std::move(aiHooks));
+        brightnessSupported, std::move(updateHooks), std::move(aiHooks), std::move(hotkeyHooks));
 
     // Normal standalone Windows 11 window: no owner, no TOPMOST, has Minimize/Maximize & taskbar icon.
     constexpr DWORD kStyle = WS_OVERLAPPEDWINDOW;
     constexpr DWORD kExStyle = WS_EX_APPWINDOW;
+    const std::wstring winTitle = Tr("settings.window_title");
     hwnd_ = CreateWindowExW(
-        kExStyle, kWindowClass, L"Tamado · Настройки", kStyle,
+        kExStyle, kWindowClass, winTitle.c_str(), kStyle,
         CW_USEDEFAULT, CW_USEDEFAULT, kDefaultWidthDip, kDefaultHeightDip,
         nullptr, nullptr, instance, session.get());
     if (!hwnd_) return false;
@@ -4409,6 +5021,13 @@ void SettingsWindow::SetAiQuotaState(const AiQuotaSnapshot& snapshot) {
     if (!hwnd_) return;
     if (auto* session = reinterpret_cast<SettingsSession*>(GetWindowLongPtrW(hwnd_, GWLP_USERDATA))) {
         session->SetAiQuotaState(snapshot);
+    }
+}
+
+void SettingsWindow::SetHotkeyStatuses(const HotkeyStatusArray& statuses) {
+    if (!hwnd_) return;
+    if (auto* session = reinterpret_cast<SettingsSession*>(GetWindowLongPtrW(hwnd_, GWLP_USERDATA))) {
+        session->SetHotkeyStatuses(statuses);
     }
 }
 

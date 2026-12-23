@@ -6,6 +6,7 @@
 #include <string>
 
 #include "ai/AiQuotaLogic.h"
+#include "app/I18n.h"
 #include "app/QuickActions.h"
 #include "app/WinTheme.h"
 #include "sensors/SensorFormat.h"
@@ -110,11 +111,19 @@ void CapsuleWindow::Destroy() {
 void CapsuleWindow::UpdateMetrics(const CapsuleMetrics& metrics) {
     if (metrics_ == metrics) return;
     metrics_ = metrics;
-    std::wstring accessible = L"Tamado. Процессор " + std::to_wstring(metrics_.cpuPercent) +
-        L" процентов. Оперативная память " + std::to_wstring(metrics_.ramPercent) + L" процентов.";
-    if (metrics_.vramPercent >= 0) accessible += L" Видеопамять " + std::to_wstring(metrics_.vramPercent) + L" процентов.";
-    for (const auto& device : metrics_.batteries) accessible += L" " + device.name + L" " +
-        (device.percent < 0 ? L"нет данных" : std::to_wstring(device.percent) + L" процентов") + L".";
+    std::wstring accessible = TrFmt("capsule.a11y.base", {
+        {"cpu", std::to_wstring(metrics_.cpuPercent)},
+        {"ram", std::to_wstring(metrics_.ramPercent)}
+    });
+    if (metrics_.vramPercent >= 0) {
+        accessible += TrFmt("capsule.a11y.vram", {{"vram", std::to_wstring(metrics_.vramPercent)}});
+    }
+    for (const auto& device : metrics_.batteries) {
+        accessible += L" " + device.name + L" " +
+            (device.percent < 0
+                ? Tr("capsule.a11y.device_na")
+                : TrFmt("capsule.a11y.device_pct", {{"percent", std::to_wstring(device.percent)}})) + L".";
+    }
     SetWindowTextW(hwnd_, accessible.c_str());
     if (visible_) {
         UpdateEqTimer();
@@ -386,19 +395,16 @@ void CapsuleWindow::UpdateTooltip(POINT point) {
     RECT logicalAnchor = pillRect_;
     if (!IsRectEmpty(&micButtonRect_) && PtInRect(&micButtonRect_, point)) {
         logicalAnchor = micButtonRect_;
-        text = metrics_.micMuted
-            ? L"Микрофон выключен\nНажмите, чтобы включить"
-            : L"Микрофон включён\nНажмите, чтобы выключить";
+        text = Tr(metrics_.micMuted ? "capsule.tip.mic_muted" : "capsule.tip.mic_on");
     } else if (!IsRectEmpty(&cameraButtonRect_) && PtInRect(&cameraButtonRect_, point)) {
         logicalAnchor = cameraButtonRect_;
         if (!metrics_.cameraAccessAllowed) {
-            text = L"Камера отключена в Windows\nНажмите, чтобы открыть настройки";
+            text = Tr("capsule.tip.cam_blocked");
         } else if (metrics_.cameraInUse) {
-            text = L"Камера активна" +
-                (metrics_.cameraActiveApp.empty() ? L"" : L" · " + metrics_.cameraActiveApp) +
-                L"\nНажмите, чтобы открыть настройки камеры";
+            const std::wstring appPart = metrics_.cameraActiveApp.empty() ? L"" : (L" · " + metrics_.cameraActiveApp);
+            text = TrFmt("capsule.tip.cam_active", {{"app", appPart}});
         } else {
-            text = L"Камера не используется\nНажмите, чтобы открыть настройки камеры";
+            text = Tr("capsule.tip.cam_idle");
         }
     } else if (!IsRectEmpty(&quickActionRects_[0]) && PtInRect(&quickActionRects_[0], point)) {
         logicalAnchor = quickActionRects_[0];
@@ -414,12 +420,10 @@ void CapsuleWindow::UpdateTooltip(POINT point) {
                 if (!track.empty()) track += L" — ";
                 track += metrics_.mediaArtist;
             }
-            if (track.empty()) track = metrics_.mediaPlaying ? L"Сейчас играет" : L"Музыка на паузе";
-            text = track + (metrics_.mediaPlaying
-                ? L"\n1× пауза · 2× след. · 3× пред."
-                : L"\nНа паузе · 1× продолжить · 2× след. · 3× пред.");
+            if (track.empty()) track = Tr(metrics_.mediaPlaying ? "capsule.tip.now_playing" : "capsule.tip.music_paused");
+            text = track + Tr(metrics_.mediaPlaying ? "capsule.tip.media_playing_hint" : "capsule.tip.media_paused_hint");
         } else {
-            text = L"Плеер не активен\nНажмите, чтобы открыть панель";
+            text = Tr("capsule.tip.media_idle");
         }
     } else {
         for (const auto& area : hitAreas_) {
@@ -500,12 +504,12 @@ bool CapsuleWindow::DrawCapsule(int w, int h) {
     const float devCol = iconW + iconGap + pctW;
     const float statusW = std::round(px(15.0f * iconScale));
 
-    struct Metric { const wchar_t* id; const wchar_t* name; int value; std::wstring text; };
+    struct Metric { const wchar_t* id; std::wstring name; int value; std::wstring text; };
     std::vector<Metric> metrics;
-    if (settings_.cpu) metrics.push_back({L"cpu", L"Процессор", metrics_.cpuPercent, metrics_.cpuPercent < 0 ? L"—" : std::to_wstring(metrics_.cpuPercent)});
-    if (settings_.ram) metrics.push_back({L"ram", L"Оперативная память", metrics_.ramPercent, std::to_wstring(metrics_.ramPercent)});
-    if (settings_.vram) metrics.push_back({L"vram", L"Видеопамять", metrics_.vramPercent, metrics_.vramPercent < 0 ? L"—" : std::to_wstring(metrics_.vramPercent)});
-    if (settings_.gpuTemp) metrics.push_back({L"gpu", L"Температура видеокарты", metrics_.gpuTempC, metrics_.gpuTempC > 0 ? std::to_wstring(metrics_.gpuTempC) + L"°" : L"—"});
+    if (settings_.cpu) metrics.push_back({L"cpu", Tr("capsule.metric.cpu"), metrics_.cpuPercent, metrics_.cpuPercent < 0 ? L"—" : std::to_wstring(metrics_.cpuPercent)});
+    if (settings_.ram) metrics.push_back({L"ram", Tr("capsule.metric.ram"), metrics_.ramPercent, std::to_wstring(metrics_.ramPercent)});
+    if (settings_.vram) metrics.push_back({L"vram", Tr("capsule.metric.vram"), metrics_.vramPercent, metrics_.vramPercent < 0 ? L"—" : std::to_wstring(metrics_.vramPercent)});
+    if (settings_.gpuTemp) metrics.push_back({L"gpu", Tr("capsule.metric.gpu_temp"), metrics_.gpuTempC, metrics_.gpuTempC > 0 ? std::to_wstring(metrics_.gpuTempC) + L"°" : L"—"});
     const int maxDevices = density_ == CapsuleDensity::Full ? 4 : density_ == CapsuleDensity::Compact ? 3 : 2;
     int devices = std::min({settings_.batteryCount, static_cast<int>(metrics_.batteries.size()), maxDevices});
 
@@ -590,10 +594,10 @@ bool CapsuleWindow::DrawCapsule(int w, int h) {
     const float effectiveMediaReserve = hasMediaBtn ? (fitTimerZone ? (dockBtnW + timerGapRight) : mediaReserve) : 0.f;
     const float timerReserve = fitTimerZone ? (timerZoneW + timerGapLeft) : 0.f;
 
-    struct Status { icons::IconId iconId; PanelSection section; const wchar_t* label; D2D1_COLOR_F color; };
+    struct Status { icons::IconId iconId; PanelSection section; std::wstring label; D2D1_COLOR_F color; };
     std::vector<Status> statuses;
-    if (settings_.mic && !hasMicBtn && metrics_.hasMic && metrics_.micMuted) statuses.push_back({icons::IconId::MicOff, PanelSection::Audio, L"Микрофон выключен", danger});
-    if (settings_.player && !hasMediaBtn && metrics_.mediaPlaying) statuses.push_back({icons::IconId::Music, PanelSection::Media, L"Сейчас играет", secondary});
+    if (settings_.mic && !hasMicBtn && metrics_.hasMic && metrics_.micMuted) statuses.push_back({icons::IconId::MicOff, PanelSection::Audio, Tr("capsule.status.mic_muted"), danger});
+    if (settings_.player && !hasMediaBtn && metrics_.mediaPlaying) statuses.push_back({icons::IconId::Music, PanelSection::Media, Tr("capsule.status.now_playing"), secondary});
 
     // Resolve AI items for capsule (prefer aiItems; fall back to legacy aiQuota for test compatibility).
     std::vector<CapsuleAiItem> aiItems;
@@ -874,8 +878,8 @@ bool CapsuleWindow::DrawCapsule(int w, int h) {
             drawFadeNumber(L"bat/" + d.id, percent(d.percent), d.percent,
                 D2D1::RectF(left + iconW + iconGap, top, left + cellW + px(2), top + rowH),
                 color, font, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-            addArea(left, top, cellW, {PanelSection::Devices, d.id}, (d.name.empty() ? L"Устройство" : d.name) + L" · " +
-                percent(d.percent) + (d.isCharging ? L" · заряжается" : L""));
+            addArea(left, top, cellW, {PanelSection::Devices, d.id}, (d.name.empty() ? Tr("common.device") : d.name) + L" · " +
+                percent(d.percent) + (d.isCharging ? Tr("capsule.tip.charging_suffix") : L""));
         } else {
             const auto& m = metrics[index];
             const float effIconW = metricIconAdvance(m.id);
@@ -926,10 +930,10 @@ bool CapsuleWindow::DrawCapsule(int w, int h) {
             if (!item.primaryWindowLabel.empty()) tip += L" · " + item.primaryWindowLabel;
             tip += L": " + std::to_wstring(item.primaryPercent) + L"%";
             if (item.secondaryPercent >= 0) {
-                tip += L" · " + (item.secondaryWindowLabel.empty() ? L"Нед" : item.secondaryWindowLabel) +
+                tip += L" · " + (item.secondaryWindowLabel.empty() ? Tr("unit.week_short") : item.secondaryWindowLabel) +
                     L": " + std::to_wstring(item.secondaryPercent) + L"%";
             }
-            tip += L" осталось";
+            tip += Tr("capsule.tip.ai_remaining_suffix");
         } else {
             tip += L" · " + FormatQuotaStatus(item.status);
         }
@@ -1112,20 +1116,20 @@ bool CapsuleWindow::DrawCapsule(int w, int h) {
         };
 
         auto makeFocusTip = [&]() {
-            std::wstring tip = metrics_.focusIsBreak ? L"Перерыв" : L"Фокус";
-            tip += L" · осталось " + metrics_.focusText;
-            if (metrics_.focusPaused) tip += L" (на паузе)";
-            tip += L"\nНажмите для управления";
+            const std::wstring phase = Tr(metrics_.focusIsBreak ? "capsule.tip.focus_break" : "capsule.tip.focus_work");
+            std::wstring tip = TrFmt("capsule.tip.focus_remaining", {{"phase", phase}, {"time", metrics_.focusText}});
+            if (metrics_.focusPaused) tip += Tr("capsule.tip.paused_suffix");
+            tip += Tr("capsule.tip.click_manage");
             return tip;
         };
 
         auto makeAwakeTip = [&]() {
-            std::wstring tip = metrics_.keepAwakeDisplay
-                ? L"Не спать · экран не гаснет"
-                : L"Не спать · ПК не уснёт";
+            std::wstring tip = Tr(metrics_.keepAwakeDisplay
+                ? "capsule.tip.keep_awake_display"
+                : "capsule.tip.keep_awake_system");
             if (metrics_.keepAwakeText != L"∞") tip += L" · " + metrics_.keepAwakeText;
-            else tip += L" · без таймера";
-            tip += L"\nНажмите для управления";
+            else tip += Tr("capsule.tip.no_timer_suffix");
+            tip += Tr("capsule.tip.click_manage");
             return tip;
         };
 

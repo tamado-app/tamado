@@ -1,5 +1,7 @@
 #include "ui/VectorIcons.h"
 
+#include "app/I18n.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -173,6 +175,11 @@ const IconSpec& GetIconSpec(IconId id) {
     return kIconTable[static_cast<size_t>(IconId::PowerMax)];
 }
 
+std::wstring GetIconLabel(IconId id) {
+    const auto& spec = GetIconSpec(id);
+    return Tr(std::string("icon.") + spec.key);
+}
+
 IconId IconIdFromKey(const std::string& key, IconId fallback) {
     if (key.empty()) return fallback;
     for (size_t i = 0; i < kIconTable.size(); ++i) {
@@ -195,6 +202,25 @@ IconId IconForDeviceCategory(DeviceCategory category) {
     case DeviceCategory::Controller: return IconId::Gamepad;
     case DeviceCategory::Other:
     default:                         return IconId::Bluetooth;
+    }
+}
+
+IconId IconForBatterySource(BatterySource source) {
+    switch (source) {
+    case BatterySource::BluetoothLe:
+    case BatterySource::BluetoothClassic:
+    case BatterySource::AppleBle:
+        return IconId::Bluetooth;
+    case BatterySource::LogitechHidpp:
+    case BatterySource::Receiver24:
+        return IconId::Wireless24;
+    case BatterySource::HidStandard:
+        return IconId::Usb;
+    case BatterySource::Gamepad:
+        return IconId::Gamepad;
+    case BatterySource::Unknown:
+    default:
+        return IconId::Wireless24;
     }
 }
 

@@ -4,6 +4,8 @@
 #include <iomanip>
 #include <sstream>
 
+#include "app/I18n.h"
+
 namespace tamado {
 
 MetricLevel EvaluateUsageLevel(int percent) {
@@ -23,27 +25,27 @@ std::wstring FormatNetworkSpeed(double bytesPerSec) {
     const double kbPerSec = safe / 1024.0;
     std::wostringstream oss;
     if (kbPerSec < 1.0) {
-        return L"0 КБ/с";
+        return L"0 " + Tr("unit.kb_s");
     }
     if (kbPerSec < 1024.0) {
-        oss << static_cast<int>(kbPerSec + 0.5) << L" КБ/с";
+        oss << static_cast<int>(kbPerSec + 0.5) << L" " << Tr("unit.kb_s");
         return oss.str();
     }
     const double mbPerSec = kbPerSec / 1024.0;
-    oss << std::fixed << std::setprecision(1) << mbPerSec << L" МБ/с";
+    oss << std::fixed << std::setprecision(1) << mbPerSec << L" " << Tr("unit.mb_s");
     return oss.str();
 }
 
 std::wstring FormatRamSummary(double usedGb, double totalGb) {
     std::wostringstream oss;
     oss << std::fixed << std::setprecision(1)
-        << std::max(0.0, usedGb) << L" / " << std::max(0.0, totalGb) << L" ГБ";
+        << std::max(0.0, usedGb) << L" / " << std::max(0.0, totalGb) << L" " << Tr("unit.gb");
     return oss.str();
 }
 
 std::wstring FormatTempC(int tempC) {
     if (tempC <= 0) {
-        return L"н/д";
+        return Tr("common.na");
     }
     return std::to_wstring(tempC) + L"°C";
 }

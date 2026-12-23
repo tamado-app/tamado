@@ -17,6 +17,7 @@
 #include <winrt/Windows.Devices.Bluetooth.Advertisement.h>
 #include <winrt/Windows.Storage.Streams.h>
 
+#include "app/I18n.h"
 #include "battery/AppleProximity.h"
 
 namespace tamado {
@@ -239,6 +240,17 @@ std::vector<BatteryReading> AppleBleAdapter::Query(const std::vector<BatteryRead
         r.hasBatteryReport = true;
         r.updatedAtUnixSec = nowSec - static_cast<int64_t>((now - best->tick) / 1000);
         r.parts = FormatApplePodsParts(best->status);
+        if (!best->status.singleUnit) {
+            if (best->status.left >= 0) {
+                r.partList.push_back({Tr("battery.part.left"), best->status.left, best->status.leftCharging});
+            }
+            if (best->status.right >= 0) {
+                r.partList.push_back({Tr("battery.part.right"), best->status.right, best->status.rightCharging});
+            }
+            if (best->status.casePercent >= 0) {
+                r.partList.push_back({Tr("battery.part.case"), best->status.casePercent, best->status.caseCharging});
+            }
+        }
         out.push_back(std::move(r));
     }
     return out;
