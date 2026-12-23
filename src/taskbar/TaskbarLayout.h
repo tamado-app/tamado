@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string_view>
 #include <vector>
 
 #include "app/AppConfig.h"
@@ -36,6 +37,7 @@ struct TaskbarGeometry {
     bool isTaskbarHidden = false;
     bool isFullscreenActive = false;
     bool hasReliableBounds = false;
+    bool isClassicTaskbar = false;  // no XAML bridge: StartAllBack / ExplorerPatcher "Windows 10" taskbar
     uintptr_t taskbarHandle = 0;
     uintptr_t monitorHandle = 0;
     bool isPrimary = true;
@@ -83,5 +85,58 @@ CapsuleLayoutResult StabilizeCapsuleLayout(
     const CapsuleLayoutResult& candidate,
     const CapsuleLayoutResult& previous,
     int dpi);
+
+// Win32 window geometry of a classic taskbar (StartAllBack / ExplorerPatcher "Windows 10" style):
+// no XAML bridge, so the tray is the TrayNotifyWnd window and the app buttons live in MSTaskListWClass.
+struct ClassicTaskbarParts {
+    RectI taskbar{};
+    RectI tray{};                // TrayNotifyWnd (primary) or the clock (secondary); empty = none
+    RectI taskList{};            // MSTaskListWClass
+    std::vector<RectI> buttons;  // UI Automation bounds of the app buttons inside the task list
+    bool isPrimary = true;
+};
+
+// Fills the edge fields of `geom` and sets hasReliableBounds. Returns false (geometry untouched) while
+// Explorer is still starting (empty rects), for a vertical taskbar, or when the buttons reach the tray.
+bool ComputeClassicTaskbarEdges(const ClassicTaskbarParts& parts, int dpi, TaskbarGeometry& geom);
+
+// A capsule that could not be placed is retried at the watchdog pace for the first few seconds
+// (a one-frame UI Automation miss must recover at once), then every 2 s instead of every 300 ms.
+int HiddenCapsuleRetryIntervalMs(int failedAttempts);
+
+enum class AutoHideAction {
+    HideNow,        // taskbar hidden or sliding away: hide capsule immediately (keep popup open)
+    ShowCached,     // taskbar visible/sliding in with matching cached geometry: show/shift immediately
+    NeedFullLayout  // taskbar visible without matching cached layout: run full UIA layout
+};
+
+struct AutoHideStepResult {
+    AutoHideAction action = AutoHideAction::NeedFullLayout;
+    int visibleHeightPx = 0;
+    bool slidingIn = false;
+    bool settled = false;
+    CapsuleLayoutResult shiftedLayout{};
+};
+
+// Fast pure state step for auto-hide taskbars (no UIA calls).
+AutoHideStepResult EvaluateAutoHideStep(
+    const RectI& taskbarRect,
+    const RectI& monitorRect,
+    int dpi,
+    int prevVisibleHeightPx,
+    const TaskbarGeometry& lastVisibleGeom,
+    const CapsuleLayoutResult& lastVisibleLayout);
+
+// Whether an open PopupWindow should be closed after a layout update.
+// Auto-hiding the taskbar while the user moves the pointer up into the popup must NOT close the popup.
+bool ShouldClosePopupOnLayout(
+    bool hasActiveSlot,
+    bool layoutVisible,
+    bool taskbarHidden,
+    bool fullscreenActive);
+
+// Windows 11 shell flyout classes (Quick Settings / Control Center, Notification Center, Start, Tray overflow)
+// that can re-assert Shell_TrayWnd above the capsule during their close animation.
+bool IsShellFlyoutClassName(std::wstring_view className);
 
 } // namespace tamado

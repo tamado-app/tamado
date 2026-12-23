@@ -6,12 +6,18 @@
 
 namespace tamado {
 
+// Values are persisted as integers (battery_model.json): append new sources at the end only.
 enum class BatterySource {
     BluetoothLe,
     BluetoothClassic,
     LogitechHidpp,
-    Unknown
+    Unknown,
+    Receiver24,   // vendor 2.4 GHz receivers (CompX, Beken, Rapoo, SONiX, Razer, G435 rev.2 ...)
+    Gamepad,      // DualSense / DualShock 4 (HID), Xbox (Windows.Gaming.Input / XInput)
+    HidStandard,  // Battery Strength / RemainingCapacity of the HID descriptor
+    AppleBle,     // AirPods / Beats proximity advertisements (listen only)
 };
+inline constexpr int kLastBatterySourceValue = static_cast<int>(BatterySource::AppleBle);
 
 enum class BatteryAccuracy {
     Exact,
@@ -45,6 +51,8 @@ struct BatteryReading {
     bool isConnected = false;
     int64_t updatedAtUnixSec = 0;
     bool hasBatteryReport = false;
+    std::wstring note;  // short hint instead of a level ("подключите по Bluetooth", "заряжается по кабелю")
+    std::wstring parts; // levels of the parts of one device ("Л 80 · П 70 · Кейс 40"), shown under the name
 };
 
 struct BatteryDeviceView {
@@ -64,6 +72,8 @@ struct BatteryDeviceView {
     std::wstring forecastText;
     std::wstring forecastStatusText;
     int forecastSamples = 0;
+    std::wstring note;
+    std::wstring parts;  // "Л 80 · П 70 · Кейс 40" for AirPods-like devices
 };
 
 struct BatterySnapshot {
@@ -77,9 +87,14 @@ struct BatteryModuleConfig {
     bool showInCapsule = true;
     bool showInPopup = true;
     bool enableLogitechHidpp = true;
+    bool enableWirelessHid = true;        // 2.4 GHz receivers, gamepads and the standard HID battery
+    bool enableWirelessExperimental = false;  // active requests of the unproven Wave 2 families
+    bool pauseActiveInFullscreen = true;  // no output / feature requests while a game is fullscreen
+    bool enableAppleBle = true;           // AirPods / Beats levels from their BLE advertisements
     int lowThresholdPercent = 20;
     int staleAfterSec = 600;
     int pollIntervalSec = 180;
+    std::wstring profilesPath;            // optional device_profiles.json in the data folder
 };
 
 } // namespace tamado

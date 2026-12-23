@@ -16,6 +16,7 @@
 #include "sensors/SystemSensors.h"
 #include "ui/Animation.h"
 #include "ui/SoftD2DCanvas.h"
+#include "ui/TooltipWindow.h"
 
 namespace tamado {
 
@@ -194,6 +195,8 @@ private:
     int LayoutContent(bool draw);
     void RenderGdi(HDC targetDc);
     int HitTestIndex(POINT pt) const;
+    std::wstring TooltipForTarget(const HitTarget& t) const;
+    void UpdateHoverTooltip(int index);
     void ActivateTarget(const HitTarget& t);
     void HandleAppSliderAt(uint32_t pid, int x, bool forceCommit);
     float AnimateValue(const std::wstring& key, float target, uint64_t durationMs = 130, float springBounce = 0.0f);
@@ -238,6 +241,7 @@ private:
     bool ignoringDeactivate_ = false;
 
     std::vector<HitTarget> targets_;
+    TooltipWindow tooltip_;  // full device names behind the short labels
     std::map<uint32_t, RECT> appSliderRects_;
     int hoveredIndex_ = -1;
     int pressedIndex_ = -1;

@@ -3,7 +3,7 @@ if(POLICY CMP0141)
     cmake_policy(SET CMP0141 NEW)
     set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<IF:$<CONFIG:Debug>,Embedded,>")
 endif()
-project(Tamado VERSION 1.0.0 LANGUAGES CXX RC)
+project(Tamado VERSION 1.1.0 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -27,8 +27,15 @@ add_library(tamado_core STATIC
     src/app/ConfigStore.cpp
     src/app/QuickActions.h
     src/app/QuickActions.cpp
+    src/app/SystemPaths.h
+    src/app/InstallLogic.h
+    src/app/InstallLogic.cpp
     src/app/UpdateLogic.h
     src/app/UpdateLogic.cpp
+    src/app/NotificationPolicy.h
+    src/app/NotificationPolicy.cpp
+    src/audio/AudioNaming.h
+    src/audio/AudioNaming.cpp
     src/audio/FocusTimer.h
     src/audio/FocusTimer.cpp
     src/battery/BatteryTypes.h
@@ -38,10 +45,29 @@ add_library(tamado_core STATIC
     src/battery/BatteryForecast.cpp
     src/battery/HidppProtocol.h
     src/battery/HidppProtocol.cpp
+    src/battery/wireless/HidCollection.h
+    src/battery/wireless/WirelessProtocols.h
+    src/battery/wireless/WirelessProtocols.cpp
+    src/battery/wireless/WirelessProtocolsWave2.h
+    src/battery/wireless/WirelessProtocolsWave2.cpp
+    src/battery/AppleProximity.h
+    src/battery/AppleProximity.cpp
+    src/battery/wireless/DeviceProfiles.h
+    src/battery/wireless/DeviceProfiles.cpp
+    src/battery/wireless/BatterySanitizer.h
+    src/battery/wireless/BatterySanitizer.cpp
+    src/diag/DiagSanitize.h
+    src/diag/DiagSanitize.cpp
+    src/diag/EventLog.h
+    src/diag/EventLog.cpp
     src/taskbar/TaskbarLayout.h
     src/taskbar/TaskbarLayout.cpp
     src/sensors/SensorFormat.h
     src/sensors/SensorFormat.cpp
+    src/sensors/SensorMath.h
+    src/sensors/SensorMath.cpp
+    src/app/SystemActivity.h
+    src/app/SystemActivity.cpp
 )
 
 target_include_directories(tamado_core PUBLIC
@@ -66,6 +92,35 @@ if(MSVC)
     target_compile_options(tamado_core PUBLIC /W4 /utf-8 /permissive- /EHsc)
 endif()
 
+# Windows and drawing, compiled once for Tamado.exe and the UI tests.
+add_library(tamado_ui STATIC
+    src/app/WinTheme.h
+    src/app/WinTheme.cpp
+    src/ui/UiFonts.h
+    src/ui/UiFonts.cpp
+    src/ui/VectorIcons.h
+    src/ui/VectorIcons.cpp
+    src/ui/TooltipWindow.h
+    src/ui/TooltipWindow.cpp
+    src/ui/PopoverWindow.h
+    src/ui/PopoverWindow.cpp
+    src/ui/ToastWindow.h
+    src/ui/ToastWindow.cpp
+    src/ui/FocusToastWindow.h
+    src/ui/FocusToastWindow.cpp
+    src/ui/CapsuleWindow.h
+    src/ui/CapsuleWindow.cpp
+    src/ui/SettingsWindow.h
+    src/ui/SettingsWindow.cpp
+    src/ui/PopupWindow.h
+    src/ui/PopupWindow.cpp
+    src/ui/SoftD2DCanvas.h
+    src/ui/SoftD2DCanvas.cpp
+    src/ui/D2DSurface.h
+    src/ui/D2DSurface.cpp
+)
+target_link_libraries(tamado_ui PUBLIC tamado_core)
+
 add_executable(Tamado WIN32
     src/main.cpp
     src/app/AppCli.h
@@ -74,14 +129,17 @@ add_executable(Tamado WIN32
     src/app/AppController.cpp
     src/app/UpdateClient.h
     src/app/UpdateClient.cpp
-    src/app/WinTheme.h
-    src/app/WinTheme.cpp
+    src/app/WinrtAwait.h
     src/app/MemoryStats.h
     src/app/MemoryStats.cpp
     src/taskbar/TaskbarTracker.h
     src/taskbar/TaskbarTracker.cpp
     src/sensors/SystemSensors.h
     src/sensors/SystemSensors.cpp
+    src/sensors/GpuVendorTemp.h
+    src/sensors/GpuVendorTemp.cpp
+    src/sensors/vendor/AdlxMinimal.h
+    src/sensors/vendor/LevelZeroMinimal.h
     src/audio/PolicyConfigTest.h
     src/audio/PolicyConfigTest.cpp
     src/audio/AudioController.h
@@ -100,8 +158,20 @@ add_executable(Tamado WIN32
     src/battery/BluetoothLeAdapter.cpp
     src/battery/LogitechHidppAdapter.h
     src/battery/LogitechHidppAdapter.cpp
+    src/battery/GamepadAdapter.h
+    src/battery/GamepadAdapter.cpp
+    src/battery/wireless/HidAccess.h
+    src/battery/wireless/HidAccess.cpp
+    src/battery/wireless/WirelessHidAdapter.h
+    src/battery/wireless/WirelessHidAdapter.cpp
+    src/battery/wireless/WirelessHidWave2.h
+    src/battery/wireless/WirelessHidWave2.cpp
+    src/battery/AppleBleAdapter.h
+    src/battery/AppleBleAdapter.cpp
     src/battery/BatteryManager.h
     src/battery/BatteryManager.cpp
+    src/diag/DiagnosticsExport.h
+    src/diag/DiagnosticsExport.cpp
     src/ai/IAiQuotaProvider.h
     src/ai/HttpClient.h
     src/ai/HttpClient.cpp
@@ -118,27 +188,7 @@ add_executable(Tamado WIN32
     src/ui/GdiCanvas.h
     src/ui/GdiCanvas.cpp
     src/ui/DesignTokens.h
-    src/ui/UiFonts.h
-    src/ui/UiFonts.cpp
     src/ui/VectorIconData.h
-    src/ui/VectorIcons.h
-    src/ui/VectorIcons.cpp
-    src/ui/SoftD2DCanvas.h
-    src/ui/SoftD2DCanvas.cpp
-    src/ui/D2DSurface.h
-    src/ui/D2DSurface.cpp
-    src/ui/TooltipWindow.h
-    src/ui/TooltipWindow.cpp
-    src/ui/PopoverWindow.h
-    src/ui/PopoverWindow.cpp
-    src/ui/FocusToastWindow.h
-    src/ui/FocusToastWindow.cpp
-    src/ui/CapsuleWindow.h
-    src/ui/CapsuleWindow.cpp
-    src/ui/PopupWindow.h
-    src/ui/PopupWindow.cpp
-    src/ui/SettingsWindow.h
-    src/ui/SettingsWindow.cpp
     src/ui/TrayIcon.h
     src/ui/TrayIcon.cpp
     src/resources/Tamado.rc
@@ -146,6 +196,7 @@ add_executable(Tamado WIN32
 )
 
 target_link_libraries(Tamado PRIVATE
+    tamado_ui
     tamado_core
     user32
     gdi32
@@ -178,16 +229,20 @@ target_link_libraries(Tamado PRIVATE
     windowscodecs
     powrprof
     wbemuuid
+    xinput
+    wtsapi32
 )
 
 if(MSVC)
     target_compile_options(Tamado PRIVATE /bigobj)
     target_link_options(Tamado PRIVATE
+        /DELAYLOAD:xinput1_4.dll
         /DELAYLOAD:d3d11.dll
         /DELAYLOAD:dxgi.dll
         /DELAYLOAD:d2d1.dll
         /DELAYLOAD:dwrite.dll
         /DELAYLOAD:dcomp.dll
+        /DEPENDENTLOADFLAG:0x800  # imported DLLs only from System32, never from the program folder
         /MANIFEST:EMBED
         $<$<CONFIG:Release>:/DEBUG:NONE>
     )
@@ -208,6 +263,7 @@ set_source_files_properties("${TAMADO_SETUP_RC}" PROPERTIES
 
 add_executable(TamadoSetup WIN32
     src/installer/TamadoSetup.cpp
+    src/app/InstallLogic.cpp
     "${TAMADO_SETUP_RC}"
     src/installer/TamadoSetup.manifest
 )
@@ -217,10 +273,10 @@ target_compile_definitions(TamadoSetup PRIVATE UNICODE _UNICODE NOMINMAX WIN32_L
 target_link_libraries(TamadoSetup PRIVATE
     user32
     gdi32
-    gdiplus
-    comctl32
+    d2d1
+    dwrite
+    windowscodecs
     dwmapi
-    uxtheme
     ole32
     shell32
     advapi32
@@ -229,6 +285,7 @@ target_link_libraries(TamadoSetup PRIVATE
 if(MSVC)
     target_compile_options(TamadoSetup PRIVATE /W4 /utf-8 /permissive- /EHsc)
     target_link_options(TamadoSetup PRIVATE
+        /DEPENDENTLOADFLAG:0x800
         /MANIFEST:EMBED
         $<$<CONFIG:Release>:/DEBUG:NONE>
     )
@@ -246,6 +303,48 @@ add_executable(Tamado_Stage2Tests
 target_link_libraries(Tamado_Stage2Tests PRIVATE tamado_core)
 add_test(NAME Stage2CoreTests COMMAND Tamado_Stage2Tests)
 
+add_executable(Tamado_V11Stage1Tests
+    tests/V11Stage1Tests.cpp
+)
+target_link_libraries(Tamado_V11Stage1Tests PRIVATE tamado_core)
+add_test(NAME V11Stage1Tests COMMAND Tamado_V11Stage1Tests)
+
+add_executable(Tamado_V11Stage2Tests
+    tests/V11Stage2Tests.cpp
+)
+target_link_libraries(Tamado_V11Stage2Tests PRIVATE tamado_core)
+add_test(NAME V11Stage2Tests COMMAND Tamado_V11Stage2Tests)
+
+add_executable(Tamado_V11Stage3Tests
+    tests/V11Stage3Tests.cpp
+)
+target_link_libraries(Tamado_V11Stage3Tests PRIVATE tamado_core)
+add_test(NAME V11Stage3Tests COMMAND Tamado_V11Stage3Tests)
+
+add_executable(Tamado_V11Stage4Tests
+    tests/V11Stage4Tests.cpp
+)
+target_link_libraries(Tamado_V11Stage4Tests PRIVATE tamado_core)
+add_test(NAME V11Stage4Tests COMMAND Tamado_V11Stage4Tests)
+
+add_executable(Tamado_AuditFixTests
+    tests/AuditFixTests.cpp
+)
+target_link_libraries(Tamado_AuditFixTests PRIVATE tamado_core)
+add_test(NAME AuditFixTests COMMAND Tamado_AuditFixTests)
+
+add_executable(Tamado_InstallLogicTests
+    tests/InstallLogicTests.cpp
+)
+target_link_libraries(Tamado_InstallLogicTests PRIVATE tamado_core)
+add_test(NAME InstallLogicTests COMMAND Tamado_InstallLogicTests)
+
+add_executable(Tamado_NotificationPolicyTests
+    tests/NotificationPolicyTests.cpp
+)
+target_link_libraries(Tamado_NotificationPolicyTests PRIVATE tamado_core)
+add_test(NAME NotificationPolicyTests COMMAND Tamado_NotificationPolicyTests)
+
 add_executable(Tamado_Stage3Tests
     tests/Stage3BatteryTests.cpp
 )
@@ -261,20 +360,11 @@ add_test(NAME Stage4AiQuotaTests COMMAND Tamado_Stage4Tests)
 
 add_executable(Tamado_Stage5Tests
     tests/Stage5SettingsTests.cpp
-    src/app/WinTheme.cpp
-    src/ui/UiFonts.cpp
-    src/ui/VectorIcons.cpp
-    src/ui/TooltipWindow.cpp
-    src/ui/PopoverWindow.cpp
-    src/ui/CapsuleWindow.cpp
     src/resources/Tamado.rc
     src/resources/Tamado.manifest
-    src/ui/PopupWindow.cpp
-    src/ui/SoftD2DCanvas.cpp
-    src/ui/D2DSurface.cpp
 )
 target_link_libraries(Tamado_Stage5Tests PRIVATE
-    tamado_core user32 gdi32 msimg32 dwmapi d2d1 dwrite d3d11 dxgi dcomp comctl32 windowscodecs powrprof wbemuuid ole32 oleaut32
+    tamado_ui tamado_core user32 gdi32 msimg32 dwmapi d2d1 dwrite d3d11 dxgi dcomp comctl32 windowscodecs powrprof wbemuuid ole32 oleaut32
 )
 add_test(NAME Stage5SettingsTests COMMAND Tamado_Stage5Tests)
 
@@ -282,21 +372,13 @@ add_executable(Tamado_Stage6Tests
     tests/Stage6UiTests.cpp
     src/ai/HttpClient.cpp
     src/app/UpdateClient.cpp
-    src/app/WinTheme.cpp
-    src/ui/UiFonts.cpp
-    src/ui/VectorIcons.cpp
-    src/ui/TooltipWindow.cpp
-    src/ui/PopoverWindow.cpp
-    src/ui/FocusToastWindow.cpp
-    src/ui/CapsuleWindow.cpp
-    src/ui/SettingsWindow.cpp
-    src/ui/PopupWindow.cpp
-    src/ui/SoftD2DCanvas.cpp
-    src/ui/D2DSurface.cpp
     src/resources/Tamado.rc
     src/resources/Tamado.manifest
 )
 target_link_libraries(Tamado_Stage6Tests PRIVATE
-    tamado_core user32 gdi32 msimg32 comctl32 comdlg32 uxtheme ole32 oleaut32 dwmapi d2d1 dwrite d3d11 dxgi dcomp gdiplus windowscodecs powrprof wbemuuid winhttp
+    tamado_ui tamado_core user32 gdi32 msimg32 comctl32 comdlg32 uxtheme ole32 oleaut32 dwmapi d2d1 dwrite d3d11 dxgi dcomp gdiplus windowscodecs powrprof wbemuuid winhttp
 )
 add_test(NAME Stage6UiTests COMMAND Tamado_Stage6Tests)
+
+# ctest runs in parallel; the two suites that create windows share one hidden desktop, so never together.
+set_tests_properties(Stage5SettingsTests Stage6UiTests PROPERTIES RESOURCE_LOCK desktop)

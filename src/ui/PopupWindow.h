@@ -43,6 +43,7 @@ struct PopupActions {
     std::function<void()> onMediaPlayPause;
     std::function<void()> onMediaNext;
     std::function<void()> onRefreshBatteries;
+    std::function<void()> onExportDiagnostics;
     std::function<void()> onRefreshAiQuotas;
     std::function<void(KeepAwakeMode)> onSetKeepAwake;
     std::function<void(KeepAwakeMode, int)> onSetKeepAwakeTimed;
@@ -112,6 +113,7 @@ public:
     void SetMixerExpanded(bool expanded);
     void RefreshTheme();
     void Render();
+    void SetAvailableUpdateVersion(const std::wstring& version);
 
     HWND Hwnd() const { return hwnd_; }
     HWND PopoverHwnd() const { return popover_.Hwnd(); }
@@ -172,7 +174,8 @@ private:
         SelectDevice,
         SelectProvider,
         RefreshAll,
-        CyclePowerMode
+        CyclePowerMode,
+        ExportDiagnostics
     };
 
     static bool IsFooterKind(HitKind kind) {
@@ -288,6 +291,7 @@ private:
     std::vector<std::wstring> hiddenCapsuleBatteryIds_;
     std::vector<std::wstring> batteryPriorityIds_;
     std::string capsuleQuotaProvider_;
+    std::wstring availableUpdateVersion_;
     PopupActions actions_{};
 
     std::vector<HitTarget> targets_;

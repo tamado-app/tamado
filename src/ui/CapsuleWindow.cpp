@@ -8,6 +8,7 @@
 #include "ai/AiQuotaLogic.h"
 #include "app/QuickActions.h"
 #include "app/WinTheme.h"
+#include "sensors/SensorFormat.h"
 #include "ui/DesignTokens.h"
 
 namespace tamado {
@@ -140,8 +141,14 @@ void CapsuleWindow::PreviewTint(int percent) {
     if (visible_) Render();
 }
 
+void CapsuleWindow::SetSystemPaused(bool paused) {
+    if (systemPaused_ == paused) return;
+    systemPaused_ = paused;
+    RefreshTheme();  // recomputes systemMotion_: running animations and the equalizer stop at once
+}
+
 void CapsuleWindow::RefreshTheme() {
-    systemMotion_ = SystemAllowsAnimations();
+    systemMotion_ = SystemAllowsAnimations() && !systemPaused_;
     dark_ = ResolveDarkMode(appearance_.theme);
     highContrast_ = IsHighContrastEnabled();
     accent_ = ResolveAccent(appearance_.accent, dark_, appearance_.customAccentRgb);
@@ -226,8 +233,11 @@ void CapsuleWindow::UpdateFadeTimer() {
             return kv.second.anim.Active(now);
         });
     const bool wantFade = visible_ && (numActive || stateActive);
-    if (wantFade && !fadeTimerActive_) {
-        fadeTimerActive_ = SetTimer(hwnd_, kFadeTimer, 16, nullptr) != 0;
+    // Hover / press feedback stays at 60 fps; a 180 ms number crossfade looks the same at 30 fps.
+    const UINT interval = stateActive ? 16u : 33u;
+    if (wantFade && (!fadeTimerActive_ || fadeTimerMs_ != interval)) {
+        fadeTimerActive_ = SetTimer(hwnd_, kFadeTimer, interval, nullptr) != 0;
+        fadeTimerMs_ = interval;
     } else if (!wantFade && fadeTimerActive_) {
         KillTimer(hwnd_, kFadeTimer);
         fadeTimerActive_ = false;
@@ -445,9 +455,10 @@ bool CapsuleWindow::DrawCapsule(int w, int h) {
     ++frame_;
     const bool allowNumFade = appearance_.animate && appearance_.animateNumbers && systemMotion_;
     auto drawFadeNumber = [&](const std::wstring& key, const std::wstring& text, int numericVal,
-                              D2D1_RECT_F rect, D2D1_COLOR_F col, float fontSize, DWRITE_FONT_WEIGHT wt) {
+                              D2D1_RECT_F rect, D2D1_COLOR_F col, float fontSize, DWRITE_FONT_WEIGHT wt,
+                              bool animate = true) {
         auto& tr = textTransitions_[key];
-        tr.Set(text, numericVal, frameTime_, design::Motion::kNumberFadeMs, allowNumFade);
+        tr.Set(text, numericVal, frameTime_, design::Motion::kNumberFadeMs, allowNumFade && animate);
         tr.frame = frame_;
         softCanvas_.DrawCrossfadeText(
             tr.prevText.c_str(), tr.currText.c_str(),
@@ -868,11 +879,15 @@ bool CapsuleWindow::DrawCapsule(int w, int h) {
         } else {
             const auto& m = metrics[index];
             const float effIconW = metricIconAdvance(m.id);
-            const bool hot = m.value >= 90 && std::wstring(m.id) != L"gpu";
+            // The GPU cell shows temperature: it turns warm only when the card overheats (>= 83 °C).
+            const bool isGpu = std::wstring(m.id) == L"gpu";
+            const bool hot = isGpu ? EvaluateGpuThermalLevel(m.value) != MetricLevel::Normal : m.value >= 90;
             systemIcon(m.id, left, top, effIconW, hot ? warning : secondary);
+            // CPU / RAM / VRAM change on almost every sensor poll: a crossfade would redraw the whole capsule
+            // a dozen times each time, all day long. They switch at once (owner's decision 2026-12-21).
             drawFadeNumber(std::wstring(L"sys/") + m.id, m.text, m.value,
                 D2D1::RectF(left + effIconW + iconGap, top, left + cellW + px(2), top + rowH),
-                hot ? warning : primary, font, DWRITE_FONT_WEIGHT_MEDIUM);
+                hot ? warning : primary, font, DWRITE_FONT_WEIGHT_MEDIUM, isGpu);
             addArea(left, top, cellW, {PanelSection::System, m.id}, std::wstring(m.name) + L" · " + m.text + (std::wstring(m.id) == L"gpu" ? L"" : L"%"));
         }
     };

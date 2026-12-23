@@ -16,6 +16,7 @@ struct SettingsUpdateHooks {
     UpdateState initialState;
     std::function<void()> onCheckNow;
     std::function<void()> onInstallUpdate;
+    std::function<void()> onExportDiagnostics;  // "Общее → Диагностика" and the empty Devices list
 };
 
 struct SettingsAiHooks {
@@ -46,6 +47,7 @@ public:
     void SetUpdateState(const UpdateState& state);
     void SetAiQuotaState(const AiQuotaSnapshot& snapshot);
     void SelectPage(int pageIndex);
+    void FocusUpdatesSection();
     int CurrentPage() const;
     void SetSearchQuery(const std::wstring& query);
     int SearchResultCount() const;

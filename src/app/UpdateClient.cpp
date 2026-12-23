@@ -12,6 +12,9 @@
 #include "ai/HttpClient.h"
 #include "ai/MiniJson.h"
 #include "app/AppInfo.h"
+#include "app/ConfigStore.h"
+#include "app/InstallLogic.h"
+#include "app/SystemPaths.h"
 
 namespace tamado {
 
@@ -47,14 +50,16 @@ std::wstring SanitizeFileName(const std::wstring& name) {
     return clean;
 }
 
-std::wstring EscapePsSingleQuoted(const std::wstring& s) {
-    std::wstring out;
-    out.reserve(s.size() + 8);
-    for (wchar_t c : s) {
-        if (c == L'\'') out += L"''";
-        else out.push_back(c);
+// The script creates the flag with its first line. A policy that forbids scripts (AppLocker, execution
+// policy) shows up here, while Tamado still runs, and not after it has closed itself.
+bool WaitForScriptStart(HANDLE process, const std::wstring& flag, const std::atomic<bool>& stop) {
+    for (int i = 0; i < 150 && !stop.load(); ++i) {
+        if (GetFileAttributesW(flag.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+        if (WaitForSingleObject(process, 100) == WAIT_OBJECT_0) {
+            return GetFileAttributesW(flag.c_str()) != INVALID_FILE_ATTRIBUTES;
+        }
     }
-    return out;
+    return false;
 }
 
 } // namespace
@@ -136,7 +141,7 @@ bool DownloadFileWithProgress(
     }
 
     ScopedWinHttp session{WinHttpOpen(
-        L"Tamado/1.0",
+        HttpUserAgent(),
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS,
@@ -153,31 +158,28 @@ bool DownloadFileWithProgress(
         return false;
     }
 
-    ScopedWinHttp req{WinHttpOpenRequest(
-        conn.h,
-        L"GET",
-        pathBuf,
-        nullptr,
-        WINHTTP_NO_REFERER,
-        WINHTTP_DEFAULT_ACCEPT_TYPES,
-        WINHTTP_FLAG_SECURE)};
-    if (!req.h) {
+    const CancellableRequest request(
+        WinHttpOpenRequest(conn.h, L"GET", pathBuf, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                           WINHTTP_FLAG_SECURE),
+        stop);
+    const HINTERNET req = static_cast<HINTERNET>(request.Get());
+    if (!req) {
         outError = L"Ошибка создания запроса загрузки";
         return false;
     }
 
     DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-    WinHttpSetOption(req.h, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+    WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
 
-    if (!WinHttpSendRequest(req.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-        !WinHttpReceiveResponse(req.h, nullptr)) {
+    if (!WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(req, nullptr)) {
         outError = L"Ошибка при скачивании файла обновления";
         return false;
     }
 
     DWORD statusCode = 0;
     DWORD statusSize = sizeof(statusCode);
-    WinHttpQueryHeaders(req.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+    WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                         WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
     if (statusCode < 200 || statusCode >= 300) {
         outError = L"Сервер вернул код " + std::to_wstring(statusCode);
@@ -187,7 +189,7 @@ bool DownloadFileWithProgress(
     // Verify final redirected URL is still trusted HTTPS on GitHub hosts.
     wchar_t finalUrlBuf[2048]{};
     DWORD finalUrlSize = sizeof(finalUrlBuf);
-    if (WinHttpQueryOption(req.h, WINHTTP_OPTION_URL, finalUrlBuf, &finalUrlSize)) {
+    if (WinHttpQueryOption(req, WINHTTP_OPTION_URL, finalUrlBuf, &finalUrlSize)) {
         if (!IsTrustedUpdateUrl(finalUrlBuf)) {
             outError = L"Перенаправление на недоверенный адрес заблокировано";
             return false;
@@ -197,7 +199,7 @@ bool DownloadFileWithProgress(
     uint64_t totalLength = 0;
     wchar_t lenBuf[64]{};
     DWORD lenSize = sizeof(lenBuf);
-    if (WinHttpQueryHeaders(req.h, WINHTTP_QUERY_CONTENT_LENGTH,
+    if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_LENGTH,
                             WINHTTP_HEADER_NAME_BY_INDEX, lenBuf, &lenSize, WINHTTP_NO_HEADER_INDEX)) {
         totalLength = _wcstoui64(lenBuf, nullptr, 10);
         if (totalLength > kMaxDownloadBytes) {
@@ -220,7 +222,7 @@ bool DownloadFileWithProgress(
     bool ok = true;
     while (!stop.load()) {
         DWORD avail = 0;
-        if (!WinHttpQueryDataAvailable(req.h, &avail)) {
+        if (!WinHttpQueryDataAvailable(req, &avail)) {
             ok = false;
             outError = L"Обрыв соединения при скачивании";
             break;
@@ -229,7 +231,7 @@ bool DownloadFileWithProgress(
 
         DWORD toRead = static_cast<DWORD>(std::min<uint64_t>(avail, buf.size()));
         DWORD got = 0;
-        if (!WinHttpReadData(req.h, buf.data(), toRead, &got)) {
+        if (!WinHttpReadData(req, buf.data(), toRead, &got)) {
             ok = false;
             outError = L"Ошибка чтения данных обновления";
             break;
@@ -342,8 +344,9 @@ bool DownloadVerifyAndApplyUpdate(
     if (onProgress) onProgress(96, L"Подготовка перезапуска…");
 
     if (info.assetIsInstaller && !portableMode) {
-        std::wstring cmdLine = L"\"" + destFile + L"\" --silent --wait-pid " +
-                               std::to_wstring(currentPid) + L" --relaunch";
+        // v1.1+: the updated copy names its own folder, so the installer never creates a second one.
+        std::wstring cmdLine = QuoteArg(destFile) + L" --silent --wait-pid " + std::to_wstring(currentPid) + L" --relaunch";
+        if (const std::wstring dir = DirOf(currentExePath); !dir.empty()) cmdLine += L" --install-dir " + QuoteArg(dir);
         STARTUPINFOW si{};
         si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
@@ -360,26 +363,15 @@ bool DownloadVerifyAndApplyUpdate(
     // Portable (or zip fallback) update: extract Tamado.exe in hidden PowerShell helper,
     // wait for current process to exit, replace executable atomically, preserve data/, relaunch.
     const std::wstring scriptPath = tempDir + L"\\apply_portable_update.ps1";
-    std::wstring ps;
-    ps += L"$ErrorActionPreference = 'Stop'\r\n";
-    ps += L"$pidToWait = " + std::to_wstring(currentPid) + L"\r\n";
-    ps += L"$zipPath = '" + EscapePsSingleQuoted(destFile) + L"'\r\n";
-    ps += L"$targetExe = '" + EscapePsSingleQuoted(currentExePath) + L"'\r\n";
-    ps += L"$extractDir = '" + EscapePsSingleQuoted(tempDir + L"\\extracted") + L"'\r\n";
-    ps += L"for ($i = 0; $i -lt 60; $i++) {\r\n";
-    ps += L"  if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }\r\n";
-    ps += L"  Start-Sleep -Milliseconds 250\r\n";
-    ps += L"}\r\n";
-    ps += L"if (Test-Path $extractDir) { Remove-Item -Recurse -Force $extractDir }\r\n";
-    ps += L"Add-Type -AssemblyName System.IO.Compression.FileSystem\r\n";
-    ps += L"[System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $extractDir)\r\n";
-    ps += L"$newExe = Get-ChildItem -Path $extractDir -Filter 'Tamado.exe' -Recurse | Select-Object -First 1\r\n";
-    ps += L"if ($newExe) {\r\n";
-    ps += L"  Copy-Item -LiteralPath $newExe.FullName -Destination $targetExe -Force\r\n";
-    ps += L"  Start-Process -FilePath $targetExe\r\n";
-    ps += L"}\r\n";
-    ps += L"Remove-Item -Recurse -Force $extractDir -ErrorAction SilentlyContinue\r\n";
-    ps += L"Remove-Item -Force $zipPath -ErrorAction SilentlyContinue\r\n";
+    PortableUpdateScript script;
+    script.pid = currentPid;
+    script.zipPath = destFile;
+    script.targetExe = currentExePath;
+    script.workDir = tempDir;
+    script.startedFlag = tempDir + L"\\update-started.flag";
+    script.logPath = UpdateLogPath(GetAppDataDir());
+    const std::wstring ps = BuildPortableUpdateScript(script);
+    DeleteFileW(script.startedFlag.c_str());
 
     {
         const std::string utf8Script = "\xEF\xBB\xBF" + WideToUtf8(ps);
@@ -391,21 +383,28 @@ bool DownloadVerifyAndApplyUpdate(
         ofs.write(utf8Script.data(), static_cast<std::streamsize>(utf8Script.size()));
     }
 
-    std::wstring cmdLine =
-        L"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" +
+    const std::wstring psExe = SystemToolPath(L"WindowsPowerShell\\v1.0\\powershell.exe");
+    std::wstring cmdLine = QuoteArg(psExe) +
+        L" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" +
         scriptPath + L"\"";
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, FALSE,
+    if (!CreateProcessW(psExe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE,
                         CREATE_NO_WINDOW, nullptr, tempDir.c_str(), &si, &pi)) {
         outError = L"Не удалось запустить обновление портативной версии";
         return false;
     }
     CloseHandle(pi.hThread);
+    const bool started = WaitForScriptStart(pi.hProcess, script.startedFlag, stop);
+    if (!started) TerminateProcess(pi.hProcess, 1);  // a late start must not touch a running Tamado
     CloseHandle(pi.hProcess);
+    if (!started) {
+        outError = L"Windows не разрешила запустить обновление портативной версии";
+        return false;
+    }
     return true;
 }
 

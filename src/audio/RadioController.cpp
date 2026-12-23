@@ -13,6 +13,8 @@
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.h>
 
+#include "app/WinrtAwait.h"
+
 namespace tamado {
 namespace {
 
@@ -20,6 +22,9 @@ using winrt::Windows::Devices::Radios::Radio;
 using winrt::Windows::Devices::Radios::RadioAccessStatus;
 using winrt::Windows::Devices::Radios::RadioKind;
 using winrt::Windows::Devices::Radios::RadioState;
+
+constexpr int kRadioQueryTimeoutMs = 5000;
+constexpr int kRadioSwitchTimeoutMs = 15000;  // turning Bluetooth on can take several seconds
 
 const wchar_t* RadioAccessName(RadioAccessStatus status) {
     switch (status) {
@@ -65,7 +70,7 @@ struct RadioController::Impl {
 
     std::mutex cmdMutex;
     std::condition_variable cmdCv;
-    bool stop = false;
+    std::atomic<bool> stop{false};
     bool refreshRequested = false;
     bool toggleBtRequested = false;
     bool toggleWifiRequested = false;
@@ -131,9 +136,10 @@ struct RadioController::Impl {
         auto discoverRadios = [&]() {
             clearSubs();
             try {
-                const auto status = Radio::RequestAccessAsync().get();
-                accessAllowed = (status == RadioAccessStatus::Allowed);
-                const auto radios = Radio::GetRadiosAsync().get();
+                const auto status = AwaitWithTimeout(Radio::RequestAccessAsync(), kRadioQueryTimeoutMs, stop);
+                accessAllowed = status == RadioAccessStatus::Allowed;
+                const auto radios = AwaitWithTimeout(Radio::GetRadiosAsync(), kRadioQueryTimeoutMs, stop).value_or(nullptr);
+                if (!radios) winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
                 for (const auto& r : radios) {
                     const auto kind = r.Kind();
                     if (kind != RadioKind::Bluetooth && kind != RadioKind::WiFi) continue;
@@ -178,7 +184,7 @@ struct RadioController::Impl {
             for (const auto& s : subs) {
                 try {
                     if (s.radio && s.radio.Kind() == targetKind) {
-                        const auto res = s.radio.SetStateAsync(desired).get();
+                        const auto res = AwaitWithTimeout(s.radio.SetStateAsync(desired), kRadioSwitchTimeoutMs, stop);
                         if (res == RadioAccessStatus::Allowed) {
                             changedOk = true;
                         }
@@ -186,7 +192,7 @@ struct RadioController::Impl {
                 } catch (...) {
                 }
             }
-            if (!changedOk) {
+            if (!changedOk && !stop.load()) {
                 OpenSettingsFallback(fallbackUri);
             }
             UpdateSnapshotAndNotify(BuildSnapshot(accessAllowed, subs));
@@ -319,12 +325,15 @@ RadioProbeResult RadioController::ProbeOnce() {
     RadioProbeResult out;
     std::thread t([&]() {
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
+        const std::atomic<bool> stop{false};
         try {
-            const auto status = Radio::RequestAccessAsync().get();
+            const auto status = AwaitWithTimeout(Radio::RequestAccessAsync(), kRadioQueryTimeoutMs, stop)
+                                    .value_or(RadioAccessStatus::Unspecified);
             out.accessStatus = RadioAccessName(status);
             out.snapshot.initialized = true;
             out.snapshot.accessAllowed = (status == RadioAccessStatus::Allowed);
-            const auto radios = Radio::GetRadiosAsync().get();
+            const auto radios = AwaitWithTimeout(Radio::GetRadiosAsync(), kRadioQueryTimeoutMs, stop).value_or(nullptr);
+            if (!radios) winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
             for (const auto& r : radios) {
                 const auto kind = r.Kind();
                 const auto st = r.State();

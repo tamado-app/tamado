@@ -266,7 +266,7 @@ void TestConfigRoundTripAndDpapi() {
     orig.capsule.quickActions[1] = {CapsuleActionKind::CustomCommand, L"Calc", L"calc.exe", L""};
     orig.aiProviders = {
         {"codex", L"Codex", "work", "app-server", true},
-        {"opencode", L"OpenCode", "default", "zen-payg", true}
+        {"opencode", L"OpenCode", "default", "local-sqlite", true}
     };
 
     const std::string json = SerializeConfigJson(orig);
@@ -288,7 +288,7 @@ void TestConfigRoundTripAndDpapi() {
                loaded.capsule.quickActions[1].kind == CapsuleActionKind::CustomCommand &&
                loaded.capsule.quickActions[1].command == L"calc.exe",
            "capsule quickActions round-trip");
-    Expect(loaded.aiProviders.size() == 2 && loaded.aiProviders[1].source == "zen-payg", "aiProviders round-trip");
+    Expect(loaded.aiProviders.size() == 2 && loaded.aiProviders[1].source == "local-sqlite", "aiProviders round-trip");
 
     // Обратная совместимость со старым config.json
     const std::string legacyJson = R"({"appearance":{"style":"win11_hybrid"},"placement":{"mode":"right_adaptive"}})";

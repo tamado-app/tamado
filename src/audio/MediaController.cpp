@@ -10,6 +10,8 @@
 #include <winrt/Windows.Media.Control.h>
 #include <winrt/Windows.Storage.Streams.h>
 
+#include "app/WinrtAwait.h"
+
 namespace tamado {
 
 namespace {
@@ -17,6 +19,9 @@ namespace {
 using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSession;
 using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
 using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus;
+
+// A player that hangs must not hang this thread (and the exit of Tamado) with it.
+constexpr int kPlayerTimeoutMs = 3000;
 
 constexpr UINT WM_MEDIA_CMD = WM_APP + 50;
 constexpr UINT WM_MEDIA_SESSION = WM_APP + 12;
@@ -176,7 +181,8 @@ MediaSnapshot ReadSessionSnapshot(
     const GlobalSystemMediaTransportControlsSession& session,
     CachedMediaArt& artCache,
     bool allowArtQuery,
-    bool& needArtRetry) {
+    bool& needArtRetry,
+    const std::atomic<bool>& stop) {
     needArtRetry = false;
     MediaSnapshot snap;
     if (!session) {
@@ -189,7 +195,7 @@ MediaSnapshot ReadSessionSnapshot(
         if (pb) {
             snap.isPlaying = (pb.PlaybackStatus() == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
         }
-        auto props = session.TryGetMediaPropertiesAsync().get();
+        const auto props = AwaitWithTimeout(session.TryGetMediaPropertiesAsync(), kPlayerTimeoutMs, stop).value_or(nullptr);
         if (props) {
             snap.title = std::wstring(props.Title().c_str());
             snap.artist = std::wstring(props.Artist().c_str());
@@ -207,12 +213,14 @@ MediaSnapshot ReadSessionSnapshot(
                 try {
                     auto thumb = props.Thumbnail();
                     if (thumb) {
-                        auto stream = thumb.OpenReadAsync().get();
+                        const auto stream = AwaitWithTimeout(thumb.OpenReadAsync(), kPlayerTimeoutMs, stop).value_or(nullptr);
                         if (stream) {
                             const uint64_t sz = stream.Size();
                             if (sz > 0 && sz <= 4 * 1024 * 1024) {
                                 winrt::Windows::Storage::Streams::DataReader reader(stream.GetInputStreamAt(0));
-                                const uint32_t loaded = reader.LoadAsync(static_cast<uint32_t>(sz)).get();
+                                const winrt::Windows::Foundation::IAsyncOperation<uint32_t> load =
+                                    reader.LoadAsync(static_cast<uint32_t>(sz));
+                                const uint32_t loaded = AwaitWithTimeout(load, kPlayerTimeoutMs, stop).value_or(0u);
                                 if (loaded > 0) {
                                     std::vector<uint8_t> raw(loaded);
                                     reader.ReadBytes(raw);
@@ -338,7 +346,7 @@ void MediaController::WorkerLoop() {
         bool needRetry = false;
         try {
             if (currentSession) {
-                next = ReadSessionSnapshot(currentSession, artCache, allowArtQuery, needRetry);
+                next = ReadSessionSnapshot(currentSession, artCache, allowArtQuery, needRetry, stopRequested_);
             } else {
                 artCache = {};
             }
@@ -387,7 +395,15 @@ void MediaController::WorkerLoop() {
     };
 
     try {
-        manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().get();
+        // Right after sign-in the media service may still be starting: a few bounded tries.
+        for (int attempt = 0; attempt < 6 && !manager && !stopRequested_.load(); ++attempt) {
+            try {
+                manager = AwaitWithTimeout(GlobalSystemMediaTransportControlsSessionManager::RequestAsync(), 10000,
+                                           stopRequested_).value_or(nullptr);
+            } catch (...) {
+            }
+            for (int i = 0; i < 50 && !manager && !stopRequested_.load(); ++i) Sleep(100);
+        }
         if (manager) {
             curToken = manager.CurrentSessionChanged([events](auto&&, auto&&) {
                 events->Post(WM_MEDIA_SESSION, events->sessionQueued);
@@ -427,13 +443,13 @@ void MediaController::WorkerLoop() {
             try {
                 switch (static_cast<Command>(msg.wParam)) {
                 case Command::PlayPause:
-                    currentSession.TryTogglePlayPauseAsync().get();
+                    AwaitWithTimeout(currentSession.TryTogglePlayPauseAsync(), kPlayerTimeoutMs, stopRequested_);
                     break;
                 case Command::Next:
-                    currentSession.TrySkipNextAsync().get();
+                    AwaitWithTimeout(currentSession.TrySkipNextAsync(), kPlayerTimeoutMs, stopRequested_);
                     break;
                 case Command::Previous:
-                    currentSession.TrySkipPreviousAsync().get();
+                    AwaitWithTimeout(currentSession.TrySkipPreviousAsync(), kPlayerTimeoutMs, stopRequested_);
                     break;
                 }
                 updateFromSession(true);

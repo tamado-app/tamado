@@ -1,17 +1,20 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
-#include <map>
 #include <string>
 #include <vector>
 #include <windows.h>
 #include <pdh.h>
 
+#include "sensors/GpuVendorTemp.h"
+#include "sensors/SensorMath.h"
+
 namespace tamado {
 
 struct TopProcessInfo {
     std::wstring name;
-    int cpuPercent = 0;
+    int cpuPercent = 0;  // 0 with a non-empty name in topCpu means "< 1%"
     double ramMb = 0.0;
 };
 
@@ -32,6 +35,9 @@ struct SystemSensorsSnapshot {
     std::wstring gpuName;
     std::vector<TopProcessInfo> topCpu;
     std::vector<TopProcessInfo> topRam;
+    // A delta-based sensor (network, disk, top CPU) only took its baseline in this tick:
+    // the worker should resample soon instead of waiting a full interval.
+    bool warmingUp = false;
 };
 
 struct SensorSampleMask {
@@ -63,19 +69,51 @@ public:
     SystemSensorsSnapshot Sample(const SensorSampleMask& mask, uint64_t vramIntervalMs = 1500);
     SystemSensorsSnapshot SampleFast();
     SystemSensorsSnapshot SampleFull(bool includeTopProcesses = false);
+    // Diagnostics (--probe-sensors): the vendor-library fallback read directly, even when D3DKMT
+    // already reports a temperature. `source` names the library ("ADLX" / "Level Zero").
+    int ProbeVendorGpuTemp(std::wstring& source);
 
 private:
+    struct GpuInventory {
+        std::vector<uint64_t> hardwareLuids;  // render-capable, non-software, non-indirect adapters
+        uint64_t preferredLuid = 0;           // adapter with the largest dedicated VRAM
+        struct HybridDevNode {
+            uint64_t luid = 0;
+            DWORD devInst = 0;                // 0 when the PnP node could not be resolved
+        };
+        std::vector<HybridDevNode> hybridDiscrete;  // laptop dGPUs (Optimus / AMD switchable)
+        GpuVendorPresence vendors;                  // PCI vendors of the hardware adapters
+        uint64_t refreshedMs = 0;
+    };
+
+    struct DiskCounter {
+        HANDLE handle = INVALID_HANDLE_VALUE;
+        bool hasPrev = false;
+        uint64_t prevIdle = 0;
+        uint64_t prevQuery = 0;
+        uint32_t prevIoCount = 0;  // ReadCount + WriteCount, wraps like the driver counters
+    };
+
     int SampleCpu();
     int SampleCpuFallback();
     void CloseCpuPdh();
     void SampleRam(SystemSensorsSnapshot& out);
     void SampleNetwork(SystemSensorsSnapshot& out);
-    void SamplePdh(SystemSensorsSnapshot& out, bool wantGpu, bool wantDisk);
+    void SamplePdh(SystemSensorsSnapshot& out, bool wantGpu, bool wantDiskFallback);
     void ClosePdh();
+    void SampleDisk(SystemSensorsSnapshot& out, bool& needPdhFallback);
+    void OpenDisks();
+    void CloseDisks();
+    void EnsureGpuInventory();
+    bool IsHybridGpuAwake(uint64_t luid) const;
+    bool AnyHybridGpuAsleep() const;
     void InitializeVram();
     void SampleVram(SystemSensorsSnapshot& out, uint64_t intervalMs);
     void SampleTopProcesses(SystemSensorsSnapshot& out);
+    void ReleaseTopProcesses();
     int SampleGpuTemp();
+    void ReleaseGpuDriverLibraries();
+    double HybridGpuBusyPercent(uint64_t nowMs);  // GPU time of the switchable dGPUs since the last call
 
     bool initialized_ = false;
     bool hasPrevCpu_ = false;
@@ -88,14 +126,20 @@ private:
     bool cpuPdhInitialized_ = false;
 
     bool hasPrevNet_ = false;
-    uint64_t prevNetRx_ = 0;
-    uint64_t prevNetTx_ = 0;
+    std::vector<NetCounterState> prevNet_;
+    std::vector<NetInterfaceSample> netRows_;
     uint64_t prevNetTickMs_ = 0;
 
     PDH_HQUERY pdhQuery_ = nullptr;
-    PDH_HCOUNTER diskCounter_ = nullptr;
+    PDH_HCOUNTER diskIdleCounter_ = nullptr;
     PDH_HCOUNTER gpuCounter_ = nullptr;
     bool pdhInitialized_ = false;
+    std::vector<BYTE> gpuCounterBuf_;
+    std::vector<GpuEngineSample> gpuSamples_;
+    GpuInventory gpuInventory_;
+
+    std::vector<DiskCounter> disks_;
+    bool disksOpened_ = false;
 
     bool vramInitialized_ = false;
     LUID vramAdapterLuid_{};
@@ -105,9 +149,17 @@ private:
 
     HMODULE nvmlModule_ = nullptr;
     bool nvmlChecked_ = false;
+    int nvmlLoads_ = 0;  // capped like the ADLX / Level Zero loads
+    HybridGpuTempPolicy hybridTempPolicy_;
+    int hybridTempC_ = -1;  // last reading of the switchable dGPU
+    uint64_t hybridBusyPrev100ns_ = 0;
+    uint64_t hybridBusyPrevMs_ = 0;
+    int d3dkmtTempMisses_ = 0;  // avoid loading NVML / ADLX / Level Zero (+10-18 MB) on a single 0 C warm-up read
+    GpuVendorTemp vendorTemp_;
 
-    std::map<DWORD, uint64_t> prevProcCpu100ns_;
-    uint64_t prevProcTickMs_ = 0;
+    std::vector<std::byte> procBuffer_;
+    std::vector<ProcessSample> procSamples_;
+    std::vector<ProcessCycleState> prevProcCycles_;
 
     SystemSensorsSnapshot last_{};
 };

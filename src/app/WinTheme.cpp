@@ -1,4 +1,5 @@
 #include "app/WinTheme.h"
+#include "app/SystemPaths.h"
 
 #include <algorithm>
 #include <cmath>
@@ -101,7 +102,13 @@ using FnPowerSetActiveOverlayScheme = DWORD(WINAPI*)(GUID);
 
 } // namespace
 
+bool IsRemoteSession() {
+    return GetSystemMetrics(SM_REMOTESESSION) != 0;
+}
+
 bool SystemAllowsAnimations() {
+    // Over RDP every animation frame is a screen update sent through the network: flat and still.
+    if (IsRemoteSession()) return false;
     BOOL enabled = FALSE;
     return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0) && enabled;
 }
@@ -168,6 +175,9 @@ COLORREF ResolveAccent(AccentPreset preset, bool dark, uint32_t customAccentRgb)
 }
 
 bool IsTransparencyEnabled() {
+    // RDP mode: no acrylic, no captured-backdrop blur — every window falls back to the solid fill,
+    // exactly as with "Transparency effects" switched off in Windows.
+    if (IsRemoteSession()) return false;
     DWORD enabled = 1;
     if (ReadDwordValue(
             L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
@@ -290,7 +300,7 @@ LaptopPowerInfo QueryLaptopPowerInfo(bool includeBrightness) {
 
     if (!resolvedMode) {
         HMODULE powr = GetModuleHandleW(L"powrprof.dll");
-        if (!powr) powr = LoadLibraryW(L"powrprof.dll");
+        if (!powr) powr = LoadSystemDll(L"powrprof.dll");
         if (powr) {
             auto fnGetOverlay = reinterpret_cast<FnPowerGetEffectiveOverlayScheme>(
                 GetProcAddress(powr, "PowerGetEffectiveOverlayScheme"));
@@ -446,7 +456,7 @@ bool SetLaptopBrightness(int percent) {
 
 bool SetWindowsPowerMode(PowerModePreset mode) {
     HMODULE powr = GetModuleHandleW(L"powrprof.dll");
-    if (!powr) powr = LoadLibraryW(L"powrprof.dll");
+    if (!powr) powr = LoadSystemDll(L"powrprof.dll");
     FnPowerSetActiveOverlayScheme fnSetOverlay = powr
         ? reinterpret_cast<FnPowerSetActiveOverlayScheme>(GetProcAddress(powr, "PowerSetActiveOverlayScheme"))
         : nullptr;

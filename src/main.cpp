@@ -1,10 +1,31 @@
 #include <windows.h>
+#include <delayimp.h>
 #include <objbase.h>
 
 #include "app/AppCli.h"
 #include "app/AppController.h"
 #include "app/AppInfo.h"
 #include "app/ConfigStore.h"
+#include "app/SystemPaths.h"
+
+namespace {
+
+// Delay-loaded system DLLs (d2d1, dwrite, dxgi ...) come from System32 only, like the imported ones
+// (/DEPENDENTLOADFLAG in CMakeLists.txt).
+FARPROC WINAPI LoadDelayedFromSystem32(unsigned notify, PDelayLoadInfo info) {
+    if (notify != dliNotePreLoadLibrary) return nullptr;
+    return reinterpret_cast<FARPROC>(LoadLibraryExA(info->szDll, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32));
+}
+
+// A previous version that was running during an update had to be moved aside.
+void RemovePreviousExe() {
+    const std::wstring dir = tamado::GetExecutableDir();
+    if (!dir.empty()) DeleteFileW((dir + L"\\Tamado.exe.old").c_str());
+}
+
+} // namespace
+
+extern "C" const PfnDliHook __pfnDliNotifyHook2 = LoadDelayedFromSystem32;
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -28,6 +49,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         exitCode = tamado::RunSensorsProbe();
     } else if (opts.probeBatteries) {
         exitCode = tamado::RunBatteriesProbe(opts);
+    } else if (opts.exportDiag) {
+        exitCode = tamado::RunExportDiagnostics(opts);
+    } else if (!opts.listenHid.empty()) {
+        exitCode = tamado::RunListenHid(opts);
     } else if (opts.probeCamera) {
         exitCode = tamado::RunCameraProbe();
     } else if (opts.probeRadios) {
@@ -45,6 +70,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             CoUninitialize();
             return 0;
         }
+        RemovePreviousExe();
         tamado::AppController app;
         if (app.Init(hInstance, opts, isFirstRun)) {
             exitCode = app.RunMessageLoop();

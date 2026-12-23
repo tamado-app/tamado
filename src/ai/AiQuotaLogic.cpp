@@ -488,6 +488,29 @@ bool ParseCodexRateLimitsJson(const std::string& jsonText, AiProviderSnapshot& o
     return false;
 }
 
+std::string ExtractOpenCodeKeyFromAuthJson(const std::string& jsonText) {
+    JsonValue root;
+    if (!ParseJson(jsonText, root) || !root.IsObject()) return {};
+    for (const char* id : {"opencode-go", "opencode"}) {
+        const JsonValue* entry = root.Get(id);
+        if (!entry || !entry->IsObject()) continue;
+        const JsonValue* type = entry->Get("type");
+        const JsonValue* key = entry->Get("key");
+        if (!type || !type->IsString() || type->AsString() != "api") continue;
+        if (!key || !key->IsString() || key->AsString().empty() || IsForeignAiKey(key->AsString())) continue;
+        return key->AsString();
+    }
+    return {};
+}
+
+bool IsForeignAiKey(const std::string& key) {
+    return key.starts_with("sk-ant-");
+}
+
+std::string NormalizeOpenCodeSource(const std::string& source) {
+    return source == "local-sqlite" ? source : std::string("go-api");
+}
+
 bool ParseOpenCodeGoUsageJson(const std::string& jsonText, AiProviderSnapshot& out, std::wstring* err) {
     JsonValue root;
     if (!ParseJson(jsonText, root)) {
@@ -687,6 +710,12 @@ CapsuleAiSummary PickCapsuleAiSummary(const AiQuotaSnapshot& snap) {
 
     if (bestNumeric.visible) return bestNumeric;
     return bestProblem;
+}
+
+bool ShouldShowAiQuotaBlock(const AiQuotaSnapshot& snap, bool anySupportedCliInstalled, bool userOptedIn) {
+    if (userOptedIn || anySupportedCliInstalled) return true;
+    return std::any_of(snap.providers.begin(), snap.providers.end(),
+                       [](const AiProviderSnapshot& p) { return !p.windows.empty(); });
 }
 
 std::vector<CapsuleAiItem> BuildCapsuleAiItems(

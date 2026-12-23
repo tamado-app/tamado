@@ -63,9 +63,16 @@ int CategoryRank(DeviceCategory cat) {
 int SourcePriority(BatterySource src) {
     switch (src) {
     case BatterySource::LogitechHidpp:
+    case BatterySource::Receiver24:
         return 3;
+    case BatterySource::Gamepad:
+        return 2;
+    case BatterySource::HidStandard:
+        return 1;
     case BatterySource::BluetoothLe:
         return 2;
+    case BatterySource::AppleBle:
+        return 2;  // above the classic Bluetooth card of the same headphones
     case BatterySource::BluetoothClassic:
         return 1;
     case BatterySource::Unknown:
@@ -331,6 +338,14 @@ std::wstring FormatBatterySource(BatterySource src) {
         return L"Bluetooth";
     case BatterySource::LogitechHidpp:
         return L"Logitech HID++";
+    case BatterySource::Receiver24:
+        return L"2.4 ГГц";
+    case BatterySource::Gamepad:
+        return L"Геймпад";
+    case BatterySource::HidStandard:
+        return L"USB HID";
+    case BatterySource::AppleBle:
+        return L"BLE";
     case BatterySource::Unknown:
     default:
         return L"Устройство";
@@ -515,7 +530,8 @@ BatterySnapshot BatteryRegistry::BuildSnapshot(
         for (const auto& [src, r] : entry.bySource) {
             if (r.name.empty()) continue;
             int score = IsGenericDeviceName(r.name) ? 1 : 10;
-            if (r.source == BatterySource::LogitechHidpp) score += 2;
+            if (r.source == BatterySource::LogitechHidpp || r.source == BatterySource::Receiver24 ||
+                r.source == BatterySource::Gamepad) score += 2;
             else if (r.source == BatterySource::BluetoothLe) score += 1;
             if (score > bestNameScore) {
                 bestNameScore = score;
@@ -544,10 +560,17 @@ BatterySnapshot BatteryRegistry::BuildSnapshot(
         view.source = chosen->source;
         view.accuracy = chosen->accuracy;
         view.isConnected = anyConnected;
+        for (const auto& [src, r] : entry.bySource) {
+            if (!r.note.empty() && (r.isConnected || !anyConnected)) {
+                view.note = r.note;
+                break;
+            }
+        }
 
         if (bestFresh) {
             view.percent = std::clamp(bestFresh->percent, 0, 100);
             view.isCharging = bestFresh->isCharging;
+            view.parts = bestFresh->parts;
             view.updatedAtUnixSec = bestFresh->updatedAtUnixSec;
             view.freshness = BatteryFreshness::Fresh;
         } else if (bestStale) {

@@ -13,6 +13,7 @@
 
 #include "ai/AiQuotaManager.h"
 #include "app/AppConfig.h"
+#include "app/SystemActivity.h"
 #include "app/UpdateClient.h"
 #include "app/WinTheme.h"
 #include "audio/AudioController.h"
@@ -23,6 +24,7 @@
 #include "audio/RadioController.h"
 #include "battery/BatteryForecast.h"
 #include "battery/BatteryManager.h"
+#include "diag/DiagnosticsExport.h"
 #include "sensors/SystemSensors.h"
 #include "taskbar/TaskbarLayout.h"
 #include "taskbar/TaskbarTracker.h"
@@ -41,10 +43,14 @@ public:
     void Shutdown();
 
 private:
+    void HideEverything();   // first thing on exit: nothing frozen stays on the taskbar or in the tray
+
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam);
 
     void ApplyFirstRunAutoDetect();
+    bool RefreshAiCliPresence();   // true when the "CLI installed" answer changed
+    bool AiBlockVisible() const;   // decision 2A: no AI block on a clean PC
     void ConfigureModules(const UserConfig* previous);
     static bool SensorsWanted(const UserConfig& c);
     static bool CameraWanted(const UserConfig& c);
@@ -52,7 +58,14 @@ private:
     bool ApplySettings(const UserConfig& config);
     void SetThemeStyle(ThemeStyle style);
     void SetPlacementMode(PlacementMode mode);
-    void OpenSettings();
+    void OpenSettings(bool focusUpdates = false);
+    bool HasAvailableUpdate() const;
+    std::wstring AvailableUpdateVersionW() const;
+    bool IsPrimaryFullscreenActive() const;
+    bool ShowToast(ToastContent content);
+    void MaybeShowUpdateToast();
+    void StartDiagnosticsExport();   // tray / Settings / empty Devices block: report on a worker thread
+    void RegisterHidNotifications(); // WM_DEVICECHANGE for HID arrivals (2.4 GHz receivers)
     void ShowContextMenu();
     void HandleMenuCommand(UINT cmd);
     void RefreshAudioState(bool forceSessions = false);
@@ -65,6 +78,19 @@ private:
     void UpdateSensorWorkerMask();
     void StartSensorWorker();
     void StopSensorWorker();
+    void SetSensorWorkerPaused(bool paused);
+
+    // OS lifecycle (Modern Standby / sleep, screen off, Win + L, RDP): one gate pauses all polling.
+    void RegisterSystemNotifications();
+    void UnregisterSystemNotifications();
+    void SetActivityPause(PauseReason reason, bool on);
+    void EnterSystemPause();
+    void LeaveSystemPause();
+    void RunRecoveryStep();
+    void ApplyRenderModeChange();
+    void BeginDisplaySettle();
+    bool DisplaySettling() const;
+    void HidePopupNow();
 
     struct CapsuleSlot {
         HWND taskbarHwnd = nullptr;
@@ -73,6 +99,11 @@ private:
         std::unique_ptr<CapsuleWindow> window;
         TaskbarGeometry lastGeom{};
         CapsuleLayoutResult lastLayout{};
+        TaskbarGeometry lastVisibleGeom{};
+        CapsuleLayoutResult lastVisibleLayout{};
+        int prevVisibleHeightPx = 0;
+        bool autoHideNeedsUiaRefresh = false;
+        std::wstring lastLoggedState;
     };
 
     std::unique_ptr<CapsuleWindow> CreateCapsuleWindow();
@@ -84,7 +115,11 @@ private:
     void HandleCapsuleVolumeWheel(CapsuleWindow* source, int notches);
 
     void ScheduleLayoutUpdate();
+    void ScheduleZOrderBoost();
+    void UpdateAutoHideFast();
+    void SyncAutoHideFastTimer(bool wantFast);
     void UpdateLayoutNow();
+    void LiftCapsuleAboveTaskbar(const CapsuleSlot& slot);
     void EnsureCapsuleAboveTaskbar();
     void CheckWatchdog();
     bool IsTaskbarAboveCapsule(const CapsuleSlot& slot) const;
@@ -136,6 +171,7 @@ private:
     MediaSnapshot mediaSnap_{};
     BatterySnapshot batterySnap_{};
     AiQuotaSnapshot aiQuotaSnap_{};
+    bool aiCliInstalled_ = false;
     BatteryForecastModel batteryForecast_;
     std::wstring batteryModelPath_;
 
@@ -150,13 +186,35 @@ private:
     std::atomic<int> sensorPollPreset_{static_cast<int>(SensorPollPreset::Balanced)};
     std::thread sensorThread_;
 
-    std::mutex updateMutex_;
+    mutable std::mutex updateMutex_;
     UpdateState updateState_;
+    bool pendingUpdateToast_ = false;
     std::atomic<bool> updateStop_{false};
     std::atomic<bool> updateBusy_{false};
     std::thread updateThread_;
     std::atomic<bool> aiSetupStop_{false};
     std::thread aiSetupThread_;
+    std::atomic<bool> diagBusy_{false};
+    std::thread diagThread_;
+    std::mutex diagMutex_;
+    std::unique_ptr<diag::DiagExportResult> diagResult_;
+    bool hideBatteriesIfNoneFound_ = false;  // first run on a PC without Bluetooth
+    bool audioLevelsPending_ = false;
+    HDEVNOTIFY hidNotify_ = nullptr;
+
+    ActivityGate activity_;
+    HPOWERNOTIFY suspendNotify_ = nullptr;
+    HPOWERNOTIFY displayNotify_ = nullptr;
+    bool wtsRegistered_ = false;
+    bool remoteSession_ = false;
+    size_t recoveryStep_ = 0;
+    uint64_t displaySettleUntilMs_ = 0;
+    int hiddenRetryStreak_ = 0;
+    uint64_t lastHiddenRetryMs_ = 0;
+    bool autoHideFastTimerActive_ = false;
+    int lastLoggedBatteryCount_ = -1;
+    std::wstring lastLoggedAiIssue_;
+    std::atomic<bool> sensorPaused_{false};
 
     TaskbarTracker tracker_;
     AudioController audio_;
@@ -167,7 +225,7 @@ private:
     AiQuotaManager aiQuota_;
     KeepAwake keepAwake_;
     FocusTimer focusTimer_;
-    FocusToastWindow focusToast_;
+    ToastWindow toast_;
     PopupWindow popup_;
     TrayIcon tray_;
     SettingsWindow settings_;

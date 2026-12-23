@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = '1.0.0',
+    [string]$Version = '1.1.0',
     [switch]$SkipBuild
 )
 $ErrorActionPreference = 'Stop'
@@ -61,7 +61,8 @@ foreach ($file in @($setupOutPath, $portableOutPath)) {
     $sums += "$hash  $name"
 }
 $sumsPath = Join-Path $distDir 'SHA256SUMS.txt'
-($sums -join "`n") + "`n" | Set-Content -LiteralPath $sumsPath -NoNewline -Encoding UTF8
+# Без BOM: в Windows PowerShell 5.1 `-Encoding UTF8` добавил бы его, и разбор потерял бы первую строку.
+[IO.File]::WriteAllText($sumsPath, ($sums -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
 
 # 4. Smoke-test silent installer into a temporary folder (no Start Menu / Registry changes)
 $smokeDir = Join-Path $distDir 'smoke-install'

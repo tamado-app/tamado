@@ -47,6 +47,15 @@ public static class TamadoHiddenDesktop {
  [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetExitCodeProcess(IntPtr process,out uint result);
  [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr process,uint code);
  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string cls,string title);
+ [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out uint pid);
+ [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window,uint message,IntPtr wparam,IntPtr lparam);
+ public static bool CloseController(int pid) {
+  uint owner; IntPtr window=FindWindow("Tamado_ControllerWindow",null);
+  if(window==IntPtr.Zero) return false;
+  GetWindowThreadProcessId(window,out owner);
+  return owner==(uint)pid && PostMessage(window,0x10,IntPtr.Zero,IntPtr.Zero);
+ }
  public static string CurrentName() {
   var text=new StringBuilder(256); int needed;
   if(!GetUserObjectInformation(GetThreadDesktop(GetCurrentThreadId()),2,text,text.Capacity*2,out needed)) throw new Win32Exception();
@@ -84,24 +93,48 @@ if ($Child) {
     }
     "Hidden desktop verified: $DesktopName" | Set-Content -LiteralPath $OutputLog
     if ($Mode -eq 'UiTests') {
-        & ctest --test-dir (Join-Path $repoRoot 'build/release') --output-on-failure *>> $OutputLog
+        & ctest --test-dir (Join-Path $repoRoot 'build/release') --output-on-failure --parallel 6 *>> $OutputLog
     } elseif ($Mode -eq 'Idle') {
-        # Real process with every module, sampled after warm-up; the hidden desktop has no taskbar.
-        $app = Start-Process -FilePath (Join-Path $repoRoot 'build/release/Tamado.exe') -PassThru
-        Start-Sleep -Seconds 15; $app.Refresh(); $cpu0 = $app.TotalProcessorTime.TotalMilliseconds
-        Start-Sleep -Seconds 60; $app.Refresh(); $cpu1 = $app.TotalProcessorTime.TotalMilliseconds
-        $core = ($cpu1 - $cpu0) / 60000 * 100
-        "Idle real process: WS={0:N2} MiB, Private={1:N2} MiB, CPU={2:N3}% of one core over 60 s" -f ($app.WorkingSet64/1MB), ($app.PrivateMemorySize64/1MB), $core | Out-File -LiteralPath $OutputLog -Append
-        Stop-Process -Id $app.Id -Force
+        # Real process with every module, sampled after warm-up; the hidden desktop has no taskbar, so the
+        # capsule itself is not drawn. A portable copy: the installed Tamado and its settings stay untouched
+        # (but the measurement needs the installed copy closed: there is one instance per session).
+        $dir = Join-Path $repoRoot 'build/idle'
+        if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+        New-Item -ItemType Directory -Force (Join-Path $dir 'data') | Out-Null
+        Copy-Item (Join-Path $repoRoot 'build/release/Tamado.exe') $dir
+        Set-Content (Join-Path $dir 'tamado.portable') 'idle measurement'
+        # AI limits and update checks off: no network and no external CLI during the measurement.
+        Set-Content (Join-Path $dir 'data/config.json') '{ "aiQuotas": { "enabled": false }, "updates": { "checkDaily": false } }'
+        $app = Start-Process -FilePath (Join-Path $dir 'Tamado.exe') -PassThru
+        Start-Sleep -Seconds 12; $app.Refresh()
+        if ($app.HasExited) { 'Idle: Tamado.exe exited at once (is another copy running?)' | Out-File -LiteralPath $OutputLog -Append; exit 1 }
+        $cpu0 = $app.TotalProcessorTime.TotalMilliseconds
+        Start-Sleep -Seconds 30; $app.Refresh(); $cpu1 = $app.TotalProcessorTime.TotalMilliseconds
+        $core = ($cpu1 - $cpu0) / 30000 * 100
+        $privateWs = (Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess=$($app.Id)").WorkingSetPrivate
+        "Idle real process: PrivateWS={3:N2} MiB (Task Manager), WS={0:N2} MiB, Private={1:N2} MiB, CPU={2:N3}% of one core over 30 s" -f ($app.WorkingSet64/1MB), ($app.PrivateMemorySize64/1MB), $core, ($privateWs/1MB) | Out-File -LiteralPath $OutputLog -Append
+        # The way the installer asks: WM_CLOSE to the controller window, then wait for the process.
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $sent = [TamadoHiddenDesktop]::CloseController($app.Id)
+        $ended = $app.WaitForExit(12000)
+        "Exit: closeSent=$sent, ended=$ended, $($watch.ElapsedMilliseconds) ms, code=$($app.ExitCode)" | Out-File -LiteralPath $OutputLog -Append
+        if (!$ended) { Stop-Process -Id $app.Id -Force; exit 1 }
         exit 0
     } elseif ($Mode -eq 'Sheet') {
         & (Join-Path $repoRoot 'build/release/Tamado_Stage6Tests.exe') --sheet (Join-Path $repoRoot 'build/review/parts') *>> $OutputLog
     } elseif ($Mode -eq 'SetupShot') {
         $shotDir = Join-Path $repoRoot 'build/review'
         New-Item -ItemType Directory -Force $shotDir | Out-Null
-        $shotPath = Join-Path $shotDir 'installer.png'
-        $p = Start-Process -FilePath (Join-Path $repoRoot 'build/release/TamadoSetup.exe') -ArgumentList @('--screenshot', $shotPath) -Wait -PassThru
-        exit $p.ExitCode
+        $exe = Join-Path $repoRoot 'build/release/TamadoSetup.exe'
+        foreach ($pair in @(
+            @('configure',  (Join-Path $shotDir 'installer.png')),
+            @('installing', (Join-Path $shotDir 'installer-installing.png')),
+            @('done',       (Join-Path $shotDir 'installer-done.png'))
+        )) {
+            $p = Start-Process -FilePath $exe -ArgumentList @('--screenshot', $pair[1], '--screenshot-stage', $pair[0]) -Wait -PassThru
+            if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+        }
+        exit 0
     } else {
         & (Join-Path $repoRoot 'build/release/Tamado.exe') --benchmark-memory --cycles $Cycles | Out-File -LiteralPath $OutputLog -Append
     }

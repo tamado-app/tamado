@@ -6,6 +6,7 @@
 #include <shellapi.h>
 
 #include "ai/AiQuotaLogic.h"
+#include "app/SystemPaths.h"
 
 namespace tamado {
 namespace {
@@ -44,19 +45,17 @@ std::wstring FindHandyExecutable(const std::wstring& customPath) {
         if (FileExists(p3)) return p3;
     }
 
-    wchar_t found[MAX_PATH]{};
-    if (SearchPathW(nullptr, L"handy.exe", nullptr, MAX_PATH, found, nullptr) > 0) {
-        return found;
-    }
-    return {};
+    return FindOnPath(L"handy.exe");
 }
 
 bool IsCapsuleActionAvailable(const CapsuleActionSlot& slot) {
     switch (slot.kind) {
-    case CapsuleActionKind::Handy:
-        return !FindHandyExecutable(slot.command).empty();
+    case CapsuleActionKind::Handy: {
+        const std::wstring exe = FindHandyExecutable(slot.command);
+        return !exe.empty() && !IsBlockedAiExecutable(exe);
+    }
     case CapsuleActionKind::CustomCommand:
-        return !slot.command.empty();
+        return !slot.command.empty() && !IsBlockedAiExecutable(slot.command);
     case CapsuleActionKind::None:
     default:
         return false;
@@ -76,14 +75,14 @@ std::wstring CapsuleActionDisplayLabel(const CapsuleActionSlot& slot) {
 bool LaunchCapsuleAction(const CapsuleActionSlot& slot) {
     if (slot.kind == CapsuleActionKind::Handy) {
         const std::wstring exe = FindHandyExecutable(slot.command);
-        if (exe.empty()) return false;
+        if (exe.empty() || IsBlockedAiExecutable(exe)) return false;
         const std::wstring args = slot.arguments.empty() ? L"--toggle-transcription" : slot.arguments;
         const auto res = reinterpret_cast<INT_PTR>(
             ShellExecuteW(nullptr, L"open", exe.c_str(), args.c_str(), nullptr, SW_SHOWNORMAL));
         return res > 32;
     }
     if (slot.kind == CapsuleActionKind::CustomCommand) {
-        if (slot.command.empty()) return false;
+        if (slot.command.empty() || IsBlockedAiExecutable(slot.command)) return false;
         const wchar_t* args = slot.arguments.empty() ? nullptr : slot.arguments.c_str();
         const auto res = reinterpret_cast<INT_PTR>(
             ShellExecuteW(nullptr, L"open", slot.command.c_str(), args, nullptr, SW_SHOWNORMAL));
@@ -93,12 +92,11 @@ bool LaunchCapsuleAction(const CapsuleActionSlot& slot) {
 }
 
 bool LaunchHandyInstaller() {
-    wchar_t winget[MAX_PATH]{};
-    if (SearchPathW(nullptr, L"winget.exe", nullptr, MAX_PATH, winget, nullptr) > 0) {
+    if (!FindOnPath(L"winget.exe").empty()) {
         const wchar_t* cmdArgs =
             L"/k winget install --id cjpais.Handy -e --accept-source-agreements --accept-package-agreements";
         const auto res = reinterpret_cast<INT_PTR>(
-            ShellExecuteW(nullptr, L"open", L"cmd.exe", cmdArgs, nullptr, SW_SHOWNORMAL));
+            ShellExecuteW(nullptr, L"open", SystemToolPath(L"cmd.exe").c_str(), cmdArgs, SystemDirectory().c_str(), SW_SHOWNORMAL));
         return res > 32;
     }
     const auto res = reinterpret_cast<INT_PTR>(
@@ -261,8 +259,9 @@ bool LaunchPopupQuickSlot(const PopupQuickSlot& slot) {
         if (res > 32) return true;
         return SendWinShiftHotkey('S');
     }
-    const std::wstring sysTarget = QuickActionSystemTarget(slot.type);
+    std::wstring sysTarget = QuickActionSystemTarget(slot.type);
     if (sysTarget.empty()) return false;
+    if (slot.type == QuickActionType::TaskManager) sysTarget = SystemToolPath(L"taskmgr.exe");
     const auto res = reinterpret_cast<INT_PTR>(
         ShellExecuteW(nullptr, L"open", sysTarget.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
     return res > 32;

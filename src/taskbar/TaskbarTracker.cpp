@@ -113,27 +113,56 @@ bool IsLeftWidgetElement(const UiaItem& item) {
     return ContainsAny(id, {L"widgetsbutton", L"widget"});
 }
 
+struct DescendantSearch {
+    const wchar_t* cls = nullptr;
+    bool requireVisible = true;
+    HWND found = nullptr;
+};
+
+// Any depth below `parent` (classic taskbars nest MSTaskListWClass inside ReBarWindow32 / MSTaskSwWClass).
+HWND FindDescendant(HWND parent, const wchar_t* cls, bool requireVisible) {
+    if (!parent) return nullptr;
+    DescendantSearch search{cls, requireVisible, nullptr};
+    EnumChildWindows(
+        parent,
+        [](HWND hwnd, LPARAM lp) -> BOOL {
+            auto* s = reinterpret_cast<DescendantSearch*>(lp);
+            wchar_t name[96]{};
+            if (GetClassNameW(hwnd, name, 96) <= 0 || wcscmp(name, s->cls) != 0) return TRUE;
+            if (s->requireVisible && !IsWindowVisible(hwnd)) return TRUE;
+            s->found = hwnd;
+            return FALSE;
+        },
+        reinterpret_cast<LPARAM>(&search));
+    return search.found;
+}
+
+// Windows 11's own taskbar renders its buttons in a XAML island hosted by this bridge window.
+// StartAllBack / ExplorerPatcher's "Windows 10" taskbar has none: it is the classic Win32 tree.
+bool HasXamlBridge(HWND taskbarHwnd) {
+    return FindDescendant(taskbarHwnd, L"Windows.UI.Composition.DesktopWindowContentBridge", false) != nullptr;
+}
+
+RectI WindowRectI(HWND hwnd) {
+    RECT r{};
+    if (!hwnd || !GetWindowRect(hwnd, &r) || IsRectEmpty(&r)) return RectI{};
+    return RectI{r.left, r.top, r.right, r.bottom};
+}
+
 } // namespace
 
 TaskbarTracker::~TaskbarTracker() {
     Shutdown();
 }
 
-bool TaskbarTracker::Initialize(HWND ownerHwnd, ChangeCallback onChanged) {
+bool TaskbarTracker::Initialize(HWND ownerHwnd, ChangeCallback onChanged, ChangeCallback onShellFlyoutClosed) {
     ownerHwnd_ = ownerHwnd;
     onChanged_ = std::move(onChanged);
+    onShellFlyoutClosed_ = std::move(onShellFlyoutClosed);
     s_instance_ = this;
 
     if (!uia_) {
-        HRESULT hr = CoCreateInstance(
-            CLSID_CUIAutomation,
-            nullptr,
-            CLSCTX_INPROC_SERVER,
-            IID_IUIAutomation,
-            reinterpret_cast<void**>(&uia_));
-        if (FAILED(hr)) {
-            uia_ = nullptr;
-        }
+        CreateUia();
     }
 
     RefreshTaskbarHandle();
@@ -160,18 +189,58 @@ bool TaskbarTracker::Initialize(HWND ownerHwnd, ChangeCallback onChanged) {
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     }
 
-    if (!hookObject_) {
-        hookObject_ = SetWinEventHook(
-            EVENT_OBJECT_SHOW,
-            EVENT_OBJECT_LOCATIONCHANGE,
-            nullptr,
-            &TaskbarTracker::WinEventProc,
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-    }
-
+    EnsureObjectHook();
     return true;
+}
+
+void TaskbarTracker::EnsureObjectHook() {
+    // LOCATIONCHANGE of every process means hundreds of wake-ups a second while the mouse or a window moves.
+    // Only the taskbar's own process matters; after an Explorer restart the hook moves to the new one.
+    if (!s_instance_ || !taskbarHwnd_) return;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(taskbarHwnd_, &pid);
+    if (pid == 0 || (hookObject_ && pid == hookObjectPid_)) return;
+    if (hookObject_) UnhookWinEvent(hookObject_);
+    hookObject_ = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_LOCATIONCHANGE, nullptr, &TaskbarTracker::WinEventProc,
+                                  pid, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    hookObjectPid_ = hookObject_ ? pid : 0;
+}
+
+bool TaskbarTracker::CreateUia() {
+    IUIAutomation2* uia2 = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation8, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IUIAutomation2),
+                                   reinterpret_cast<void**>(&uia2))) && uia2) {
+        // A hung Explorer must not freeze the capsule for the default 20 seconds.
+        uia2->put_ConnectionTimeout(1000);
+        uia2->put_TransactionTimeout(1500);
+        uia_ = uia2;
+    } else if (FAILED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_IUIAutomation,
+                                       reinterpret_cast<void**>(&uia_)))) {
+        uia_ = nullptr;
+        return false;
+    }
+    if (SUCCEEDED(uia_->CreateCacheRequest(&uiaCache_)) && uiaCache_) {
+        for (const PROPERTYID id : {UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId, UIA_AutomationIdPropertyId,
+                                    UIA_ClassNamePropertyId, UIA_NamePropertyId}) {
+            uiaCache_->AddProperty(id);
+        }
+        uiaCache_->put_AutomationElementMode(AutomationElementMode_None);  // only the cached values are read
+    }
+    return true;
+}
+
+IUIAutomationElementArray* TaskbarTracker::FindAllCached(HWND hwnd) {
+    if (!uia_ || !uiaCache_ || !hwnd) return nullptr;
+    IUIAutomationElement* root = nullptr;
+    if (FAILED(uia_->ElementFromHandle(hwnd, &root)) || !root) return nullptr;
+    IUIAutomationCondition* all = nullptr;
+    IUIAutomationElementArray* elements = nullptr;
+    if (SUCCEEDED(uia_->CreateTrueCondition(&all)) && all) {
+        if (FAILED(root->FindAllBuildCache(TreeScope_Descendants, all, uiaCache_, &elements))) elements = nullptr;
+        all->Release();
+    }
+    root->Release();
+    return elements;
 }
 
 void TaskbarTracker::Shutdown() {
@@ -187,6 +256,11 @@ void TaskbarTracker::Shutdown() {
         UnhookWinEvent(hookObject_);
         hookObject_ = nullptr;
     }
+    hookObjectPid_ = 0;
+    if (uiaCache_) {
+        uiaCache_->Release();
+        uiaCache_ = nullptr;
+    }
     if (uia_) {
         uia_->Release();
         uia_ = nullptr;
@@ -194,6 +268,8 @@ void TaskbarTracker::Shutdown() {
     if (s_instance_ == this) {
         s_instance_ = nullptr;
     }
+    wasShellFlyoutForeground_ = false;
+    onShellFlyoutClosed_ = nullptr;
 }
 
 void TaskbarTracker::RefreshTaskbarHandle() {
@@ -247,6 +323,7 @@ void TaskbarTracker::RefreshTaskbarHandles() {
             taskbars_.insert(taskbars_.begin(), primary);
         }
     }
+    EnsureObjectHook();
 }
 
 void CALLBACK TaskbarTracker::WinEventProc(
@@ -267,8 +344,30 @@ void CALLBACK TaskbarTracker::WinEventProc(
 void TaskbarTracker::HandleWinEvent(DWORD event, HWND hwnd) {
     if (!onChanged_) return;
 
-    if (event == EVENT_SYSTEM_FOREGROUND || event == EVENT_SYSTEM_MENUPOPUPEND) {
+    if (event == EVENT_SYSTEM_FOREGROUND) {
+        bool isFlyout = false;
+        if (hwnd) {
+            wchar_t cls[96]{};
+            if (GetClassNameW(hwnd, cls, 96) > 0) {
+                isFlyout = IsShellFlyoutClassName(cls) ||
+                           wcscmp(cls, L"Shell_TrayWnd") == 0 ||
+                           wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0;
+            }
+        }
+        const bool leftFlyout = wasShellFlyoutForeground_ && !isFlyout;
+        wasShellFlyoutForeground_ = isFlyout;
         onChanged_();
+        if ((leftFlyout || isFlyout) && onShellFlyoutClosed_) {
+            onShellFlyoutClosed_();
+        }
+        return;
+    }
+
+    if (event == EVENT_SYSTEM_MENUPOPUPEND) {
+        onChanged_();
+        if (onShellFlyoutClosed_) {
+            onShellFlyoutClosed_();
+        }
         return;
     }
 
@@ -376,13 +475,17 @@ bool TaskbarTracker::IsTaskbarAutoHidden(HWND taskbarHwnd, const RECT& taskbarRe
         return true;
     }
 
-    APPBARDATA abd{};
-    abd.cbSize = sizeof(abd);
-    abd.hWnd = taskbarHwnd;
-    const UINT_PTR state = SHAppBarMessage(ABM_GETSTATE, &abd);
-    if ((state & ABS_AUTOHIDE) == 0) {
-        return false;
+    // SHAppBarMessage waits for Explorer. The watchdog calls this three times a second, so the answer is kept
+    // until a settings change, or for 10 s in case no message came.
+    const uint64_t now = GetTickCount64();
+    if (autoHideCheckedMs_ == 0 || now - autoHideCheckedMs_ >= 10000) {
+        APPBARDATA abd{};
+        abd.cbSize = sizeof(abd);
+        abd.hWnd = taskbarHwnd;
+        autoHideOn_ = (SHAppBarMessage(ABM_GETSTATE, &abd) & ABS_AUTOHIDE) != 0;
+        autoHideCheckedMs_ = now;
     }
+    if (!autoHideOn_) return false;
 
     // Если включён auto-hide, при скрытии панель уезжает за край своего монитора
     const int visibleHeight = std::min<int>(taskbarRect.bottom, monitorRect.bottom) -
@@ -439,21 +542,26 @@ TaskbarGeometry TaskbarTracker::QueryGeometryForTaskbar(HWND tbHwnd, bool isPrim
     geom.isTaskbarHidden = IsTaskbarAutoHidden(tbHwnd, tbRect, mi.rcMonitor);
     geom.isFullscreenActive = IsFullscreenActive(tbHwnd, mi.rcMonitor, isPrimary);
 
-    if (geom.isTaskbarHidden || geom.isFullscreenActive || !uia_) {
+    if (geom.isTaskbarHidden || geom.isFullscreenActive) {
         return geom;
     }
 
-    IUIAutomationElement* root = nullptr;
-    if (FAILED(uia_->ElementFromHandle(tbHwnd, &root)) || !root) {
+    // Dual-mode anchor: the XAML taskbar of Windows 11 is read through UI Automation below; a classic
+    // taskbar (StartAllBack / ExplorerPatcher) through its Win32 windows. If the classic read is not
+    // possible yet (early start, unusual layout) the generic UI Automation pass still gets its chance.
+    if (!HasXamlBridge(tbHwnd)) {
+        geom.isClassicTaskbar = true;
+        if (QueryClassicGeometry(tbHwnd, isPrimary, geom)) {
+            return geom;
+        }
+    }
+
+    if (!uia_) {
         return geom;
     }
 
-    IUIAutomationCondition* trueCond = nullptr;
-    IUIAutomationElementArray* elements = nullptr;
-    if (SUCCEEDED(uia_->CreateTrueCondition(&trueCond)) && trueCond) {
-        root->FindAll(TreeScope_Descendants, trueCond, &elements);
-        trueCond->Release();
-    }
+    IUIAutomationElementArray* elements = FindAllCached(tbHwnd);
+    if (!elements) return geom;  // Explorer is busy or restarting: the last good layout stays
 
     std::vector<UiaItem> items;
     if (elements) {
@@ -466,9 +574,9 @@ TaskbarGeometry TaskbarTracker::QueryGeometryForTaskbar(HWND tbHwnd, bool isPrim
             if (FAILED(elements->GetElement(i, &el)) || !el) continue;
 
             BOOL isOffscreen = FALSE;
-            el->get_CurrentIsOffscreen(&isOffscreen);
+            el->get_CachedIsOffscreen(&isOffscreen);
             RECT r{};
-            const HRESULT hrRect = el->get_CurrentBoundingRectangle(&r);
+            const HRESULT hrRect = el->get_CachedBoundingRectangle(&r);
             const int w = r.right - r.left;
             const int h = r.bottom - r.top;
 
@@ -481,17 +589,17 @@ TaskbarGeometry TaskbarTracker::QueryGeometryForTaskbar(HWND tbHwnd, bool isPrim
                     item.rect = r;
 
                     BSTR bId = nullptr;
-                    if (SUCCEEDED(el->get_CurrentAutomationId(&bId)) && bId) {
+                    if (SUCCEEDED(el->get_CachedAutomationId(&bId)) && bId) {
                         item.autoId.assign(bId, SysStringLen(bId));
                         SysFreeString(bId);
                     }
                     BSTR bCls = nullptr;
-                    if (SUCCEEDED(el->get_CurrentClassName(&bCls)) && bCls) {
+                    if (SUCCEEDED(el->get_CachedClassName(&bCls)) && bCls) {
                         item.className.assign(bCls, SysStringLen(bCls));
                         SysFreeString(bCls);
                     }
                     BSTR bName = nullptr;
-                    if (SUCCEEDED(el->get_CurrentName(&bName)) && bName) {
+                    if (SUCCEEDED(el->get_CachedName(&bName)) && bName) {
                         item.name.assign(bName, SysStringLen(bName));
                         SysFreeString(bName);
                     }
@@ -502,7 +610,6 @@ TaskbarGeometry TaskbarTracker::QueryGeometryForTaskbar(HWND tbHwnd, bool isPrim
         }
         elements->Release();
     }
-    root->Release();
 
     const int tbWidth = tbRect.right - tbRect.left;
     if (items.empty()) {
@@ -612,6 +719,53 @@ TaskbarGeometry TaskbarTracker::QueryGeometryForTaskbar(HWND tbHwnd, bool isPrim
     return geom;
 }
 
+bool TaskbarTracker::QueryClassicGeometry(HWND tbHwnd, bool isPrimary, TaskbarGeometry& geom) {
+    ClassicTaskbarParts parts;
+    parts.isPrimary = isPrimary;
+    parts.taskbar = geom.taskbarRect;
+
+    // Primary: TrayNotifyWnd holds the tray icons and the clock. Secondary: only an optional clock.
+    const HWND tray = FindDescendant(tbHwnd, isPrimary ? L"TrayNotifyWnd" : L"ClockButton", true);
+    const HWND taskList = FindDescendant(tbHwnd, L"MSTaskListWClass", true);
+    if (!taskList) return false;
+    parts.tray = WindowRectI(tray);
+    parts.taskList = WindowRectI(taskList);
+    if (parts.taskList.IsEmpty()) return false;  // early start: the retry comes from the watchdog
+
+    RECT clip{parts.taskList.left, parts.taskList.top, parts.taskList.right, parts.taskList.bottom};
+    parts.buttons = QueryChildBounds(taskList, clip);
+    return ComputeClassicTaskbarEdges(parts, geom.dpi, geom);
+}
+
+std::vector<RectI> TaskbarTracker::QueryChildBounds(HWND hwnd, const RECT& clip) {
+    std::vector<RectI> out;
+    if (!uia_ || !hwnd) return out;
+    IUIAutomationElementArray* elements = FindAllCached(hwnd);
+    if (!elements) return out;
+
+    const int clipWidth = clip.right - clip.left;
+    int count = 0;
+    elements->get_Length(&count);
+    for (int i = 0; i < count; ++i) {
+        IUIAutomationElement* el = nullptr;
+        if (FAILED(elements->GetElement(i, &el)) || !el) continue;
+        BOOL offscreen = FALSE;
+        el->get_CachedIsOffscreen(&offscreen);
+        RECT r{};
+        if (!offscreen && SUCCEEDED(el->get_CachedBoundingRectangle(&r))) {
+            const int w = r.right - r.left;
+            // The task list itself (and a whole-row group) is not a button.
+            if (w > 2 && (r.bottom - r.top) > 2 && w < clipWidth * 9 / 10 &&
+                r.right > clip.left && r.left < clip.right) {
+                out.push_back(RectI{r.left, r.top, r.right, r.bottom});
+            }
+        }
+        el->Release();
+    }
+    elements->Release();
+    return out;
+}
+
 std::wstring TaskbarTracker::DescribeDiagnostics() {
     const auto allGeoms = QueryAllGeometries(true);
     std::wostringstream oss;
@@ -627,6 +781,7 @@ std::wstring TaskbarTracker::DescribeDiagnostics() {
             << L", hidden=" << (g.isTaskbarHidden ? L"true" : L"false")
             << L", fullscreen=" << (g.isFullscreenActive ? L"true" : L"false")
             << L", reliable=" << (g.hasReliableBounds ? L"true" : L"false")
+            << L", classic=" << (g.isClassicTaskbar ? L"true" : L"false")
             << L", leftOccupiedRight=" << g.leftOccupiedRightEdge
             << L", center=[" << g.centerLeftEdge << L".." << g.centerRightEdge << L"]"
             << L", trayLeft=" << g.trayLeftEdge;

@@ -158,13 +158,26 @@ CapsuleLayoutResult ComputeCapsuleLayout(
     return hidden;
 }
 
+namespace {
+
+// A classic taskbar (StartAllBack / ExplorerPatcher) can be docked at the top: the panel then opens
+// below the capsule. Windows 11's own taskbar is always at the bottom, so nothing changes there.
+bool CapsuleInUpperHalf(const RectI& capsuleRect, const RectI& monitorRect) {
+    if (monitorRect.IsEmpty() || capsuleRect.IsEmpty()) return false;
+    return (capsuleRect.top + capsuleRect.bottom) / 2 < (monitorRect.top + monitorRect.bottom) / 2;
+}
+
+} // namespace
+
 int ComputePopupViewportHeight(int contentHeightPx, const RectI& capsuleRect,
                                const RectI& monitorRect, int gapPx) {
     if (monitorRect.IsEmpty()) return std::max(1, contentHeightPx);
     const int gap = std::max(0, gapPx);
     const int onMonitor = std::max(1, monitorRect.Height() - 3 * gap);
-    const int aboveCapsule = capsuleRect.top - monitorRect.top - 2 * gap;
-    const int available = aboveCapsule > 0 ? std::min(onMonitor, aboveCapsule) : onMonitor;
+    const int room = CapsuleInUpperHalf(capsuleRect, monitorRect)
+        ? monitorRect.bottom - capsuleRect.bottom - 2 * gap
+        : capsuleRect.top - monitorRect.top - 2 * gap;
+    const int available = room > 0 ? std::min(onMonitor, room) : onMonitor;
     return std::clamp(contentHeightPx, 1, available);
 }
 
@@ -182,6 +195,10 @@ RectI ComputePopupRect(
     int left = capsuleCenterX - w / 2;
     int bottom = capsuleRect.top - gap;
     int top = bottom - h;
+    if (CapsuleInUpperHalf(capsuleRect, monitorRect)) {
+        top = capsuleRect.bottom + gap;
+        bottom = top + h;
+    }
 
     const int minLeft = monitorRect.left + gap;
     const int maxRight = monitorRect.right - gap;
@@ -196,6 +213,14 @@ RectI ComputePopupRect(
     if (top < minTop) {
         top = minTop;
         bottom = top + h;
+    }
+
+    // Hard clamp into the monitor: a stale capsule rect (taskbar moved to another monitor, a DPI
+    // change in flight) must never push the panel past the monitor's bottom edge.
+    const int maxBottom = monitorRect.bottom - gap;
+    if (!monitorRect.IsEmpty() && bottom > maxBottom) {
+        bottom = maxBottom;
+        top = std::max(minTop, bottom - h);
     }
 
     return RectI{left, top, left + w, bottom};
@@ -277,6 +302,127 @@ CapsuleLayoutResult StabilizeCapsuleLayout(
         return stabilized;
     }
     return candidate;
+}
+
+bool ComputeClassicTaskbarEdges(const ClassicTaskbarParts& parts, int dpi, TaskbarGeometry& geom) {
+    const RectI& tb = parts.taskbar;
+    // Early start: Explorer has created the windows but not laid them out yet.
+    if (tb.IsEmpty() || parts.taskList.IsEmpty()) return false;
+    // The capsule lives inside a horizontal bar; a classic taskbar docked left / right has no room for it.
+    if (tb.Height() > tb.Width()) return false;
+
+    int trayLeft = tb.right;
+    if (!parts.tray.IsEmpty()) {
+        trayLeft = std::clamp(parts.tray.left, tb.left, tb.right);
+    } else if (parts.isPrimary) {
+        return false;  // the primary classic taskbar always has its notification area
+    }
+
+    const int slack = DipToPx(6, dpi);
+    int centerLeft = parts.taskList.left;
+    int centerRight = parts.taskList.left;
+    bool anyButton = false;
+    for (const auto& r : parts.buttons) {
+        if (r.Width() <= 2 || r.Height() <= 2) continue;
+        if (r.left < parts.taskList.left - slack || r.right > parts.taskList.right + slack) continue;
+        if (r.top < tb.top - slack || r.bottom > tb.bottom + slack) continue;
+        if (r.right > trayLeft) continue;
+        if (!anyButton) {
+            centerLeft = r.left;
+            centerRight = r.right;
+            anyButton = true;
+        } else {
+            centerLeft = std::min(centerLeft, r.left);
+            centerRight = std::max(centerRight, r.right);
+        }
+    }
+    centerLeft = std::max(centerLeft, tb.left);
+    if (centerRight > trayLeft) return false;
+
+    geom.leftOccupiedRightEdge = tb.left;
+    geom.centerLeftEdge = centerLeft;
+    geom.centerRightEdge = centerRight;
+    geom.trayLeftEdge = trayLeft;
+    geom.isLeftAligned = true;  // the Start button sits at the left edge of a classic taskbar
+    geom.hasReliableBounds = true;
+    return true;
+}
+
+int HiddenCapsuleRetryIntervalMs(int failedAttempts) {
+    return failedAttempts < 10 ? 300 : 2000;
+}
+
+AutoHideStepResult EvaluateAutoHideStep(
+    const RectI& taskbarRect,
+    const RectI& monitorRect,
+    int dpi,
+    int prevVisibleHeightPx,
+    const TaskbarGeometry& lastVisibleGeom,
+    const CapsuleLayoutResult& lastVisibleLayout) {
+    AutoHideStepResult res{};
+    const int visH = std::min(taskbarRect.bottom, monitorRect.bottom) -
+                     std::max(taskbarRect.top, monitorRect.top);
+    const int visW = std::min(taskbarRect.right, monitorRect.right) -
+                     std::max(taskbarRect.left, monitorRect.left);
+    const int tbH = taskbarRect.Height();
+    res.visibleHeightPx = std::max(0, visH);
+
+    if (visH <= 6 || visW <= 6) {
+        res.action = AutoHideAction::HideNow;
+        res.settled = true;
+        return res;
+    }
+
+    // As soon as the taskbar starts sliding away from its extended height, hide immediately
+    // instead of letting the capsule float in mid-air until the last 6 px of the animation.
+    if (prevVisibleHeightPx > 0 && visH < prevVisibleHeightPx - 2 && tbH > 0 && visH < tbH - 2) {
+        res.action = AutoHideAction::HideNow;
+        res.settled = false;
+        return res;
+    }
+
+    res.settled = (tbH > 0 && visH >= tbH - 2);
+    res.slidingIn = !res.settled;
+
+    const bool sameMonitor =
+        lastVisibleGeom.monitorRect.left == monitorRect.left &&
+        lastVisibleGeom.monitorRect.top == monitorRect.top &&
+        lastVisibleGeom.monitorRect.right == monitorRect.right &&
+        lastVisibleGeom.monitorRect.bottom == monitorRect.bottom;
+    const bool sameSpan =
+        !lastVisibleGeom.taskbarRect.IsEmpty() &&
+        lastVisibleGeom.taskbarRect.left == taskbarRect.left &&
+        lastVisibleGeom.taskbarRect.right == taskbarRect.right;
+
+    if (lastVisibleLayout.visible && sameMonitor && sameSpan && lastVisibleGeom.dpi == dpi) {
+        res.action = AutoHideAction::ShowCached;
+        res.shiftedLayout = lastVisibleLayout;
+        const int dy = taskbarRect.top - lastVisibleGeom.taskbarRect.top;
+        res.shiftedLayout.rectPx.top += dy;
+        res.shiftedLayout.rectPx.bottom += dy;
+        return res;
+    }
+
+    res.action = AutoHideAction::NeedFullLayout;
+    return res;
+}
+
+bool ShouldClosePopupOnLayout(
+    bool hasActiveSlot,
+    bool layoutVisible,
+    bool taskbarHidden,
+    bool fullscreenActive) {
+    if (!hasActiveSlot || fullscreenActive) return true;
+    if (!layoutVisible && !taskbarHidden) return true;
+    return false;
+}
+
+bool IsShellFlyoutClassName(std::wstring_view className) {
+    return className == L"Windows.UI.Core.CoreWindow" ||
+           className == L"ControlCenter" ||
+           className == L"Xaml_WindowedPopupClass" ||
+           className == L"TopLevelWindowForOverflowXamlIsland" ||
+           className == L"XamlExplorerHostIslandWindow";
 }
 
 } // namespace tamado

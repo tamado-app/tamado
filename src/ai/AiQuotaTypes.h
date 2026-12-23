@@ -51,7 +51,7 @@ struct AiProviderConfig {
     std::string id; // "codex", "claude", "opencode", "antigravity"
     std::wstring label;
     std::string accountId = "default";
-    std::string source; // "app-server", "oauth", "go-api", "zen-payg", "cli"
+    std::string source; // "app-server", "oauth", "go-api", "local-sqlite", "cli"
     bool enabled = false;
     bool operator==(const AiProviderConfig&) const = default;
 };

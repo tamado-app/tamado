@@ -29,6 +29,8 @@ public:
     void RequestRefresh(bool force = false);
     void SetPopupOpen(bool open);
     void NotifyUserActivity();
+    // Sleep / screen off / Win + L: no CLI launches until resumed (then the usual interval rules apply).
+    void SetSystemPaused(bool paused);
     bool IsPausedForIdle() const { return pausedForIdle_.load(); }
     AiQuotaSnapshot GetSnapshot() const;
 
@@ -56,6 +58,7 @@ private:
     std::atomic<bool> stopRequested_{false};
     std::atomic<bool> popupOpen_{false};
     std::atomic<bool> pausedForIdle_{false};
+    std::atomic<bool> systemPaused_{false};
     bool refreshRequested_ = false;
     bool wakeFromIdle_ = false;
     std::thread worker_;

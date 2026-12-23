@@ -31,12 +31,29 @@ constexpr bool ShouldPauseAiPollingForIdle(
     return !popupOpen && idleMs >= thresholdMs;
 }
 
+// OpenCode keeps the keys of ALL connected providers (Anthropic, OpenAI, Google ...) in one auth.json.
+// Only the "type":"api" key of OpenCode's own entries is ever returned: "opencode-go" (Go subscription),
+// then "opencode". There is no recursive search, so another provider's key can never leave the PC.
+std::string ExtractOpenCodeKeyFromAuthJson(const std::string& jsonText);
+
+// Last line of defence for keys typed by hand (Credential Manager, OPENCODE_API_KEY).
+bool IsForeignAiKey(const std::string& key);
+
+// OpenCode sources that still exist: "go-api" and "local-sqlite". The removed "zen-payg" (its usage
+// address answers 404) and unknown values become "go-api".
+std::string NormalizeOpenCodeSource(const std::string& source);
+
 bool ParseCodexRateLimitsJson(const std::string& jsonText, AiProviderSnapshot& out, std::wstring* err = nullptr);
 bool ParseOpenCodeGoUsageJson(const std::string& jsonText, AiProviderSnapshot& out, std::wstring* err = nullptr);
 bool ParseOpenCodeZenPaygJson(const std::string& jsonText, AiProviderSnapshot& out, std::wstring* err = nullptr);
 bool ParseAntigravityQuotaJson(const std::string& jsonText, AiProviderSnapshot& out, std::wstring* err = nullptr);
 
 CapsuleAiSummary PickCapsuleAiSummary(const AiQuotaSnapshot& snap);
+
+// Decision 2A: on a clean PC the whole "AI limits" block stays hidden (no empty
+// "Gemini — не настроен" card). It shows when a supported CLI (codex / agy / opencode) is
+// installed, when quota data exists (cached or live), or when the user turned a source on.
+bool ShouldShowAiQuotaBlock(const AiQuotaSnapshot& snap, bool anySupportedCliInstalled, bool userOptedIn);
 std::vector<CapsuleAiItem> BuildCapsuleAiItems(
     const AiQuotaSnapshot& snap,
     const std::string& providerMode,

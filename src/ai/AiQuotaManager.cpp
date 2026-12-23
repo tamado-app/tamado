@@ -128,6 +128,14 @@ void AiQuotaManager::NotifyUserActivity() {
     cv_.notify_all();
 }
 
+void AiQuotaManager::SetSystemPaused(bool paused) {
+    {
+        std::lock_guard<std::mutex> lk(cvMutex_);
+        if (systemPaused_.exchange(paused) == paused) return;
+    }
+    cv_.notify_all();
+}
+
 uint64_t AiQuotaManager::QueryUserIdleMs() const {
     LASTINPUTINFO lii{sizeof(LASTINPUTINFO)};
     if (!GetLastInputInfo(&lii)) return 0;
@@ -162,10 +170,14 @@ void AiQuotaManager::SaveCache() const {
         std::lock_guard<std::mutex> lk(stateMutex_);
         data = SerializeQuotaCacheJson(registry_);
     }
+    // Through a temporary file, like the settings: a crash halfway must not lose the cache.
     const std::wstring path = GetCacheFilePath();
-    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+    const std::wstring temp = path + L".tmp";
+    std::ofstream ofs(temp, std::ios::binary | std::ios::trunc);
     if (!ofs.is_open()) return;
     ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
+    ofs.close();
+    if (!ofs || !MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) DeleteFileW(temp.c_str());
 }
 
 void AiQuotaManager::WorkerLoop() {
@@ -178,6 +190,11 @@ void AiQuotaManager::WorkerLoop() {
 
     bool firstRun = true;
     while (!stopRequested_.load()) {
+        if (systemPaused_.load()) {
+            std::unique_lock<std::mutex> lk(cvMutex_);
+            cv_.wait(lk, [this]() { return stopRequested_.load() || !systemPaused_.load(); });
+            continue;
+        }
         bool manual = false;
         {
             std::lock_guard<std::mutex> lk(cvMutex_);
@@ -204,7 +221,7 @@ void AiQuotaManager::WorkerLoop() {
         const int pollSec = std::clamp(cfg_.pollMinutes, 1, 60) * 60;
         std::unique_lock<std::mutex> lk(cvMutex_);
         cv_.wait_for(lk, std::chrono::seconds(pollSec), [this]() {
-            return stopRequested_.load() || refreshRequested_ || wakeFromIdle_;
+            return stopRequested_.load() || refreshRequested_ || wakeFromIdle_ || systemPaused_.load();
         });
     }
 }

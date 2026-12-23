@@ -9,6 +9,7 @@
 
 #include "ai/AiQuotaLogic.h"
 #include "ai/MiniJson.h"
+#include "app/AppInfo.h"
 
 namespace tamado {
 
@@ -527,7 +528,7 @@ bool RunCodexAppServerRpc(
     const char* lineEnd = proc.usingConPty ? "\r\n" : "\n";
 
     const std::string initReq =
-        std::string("{\"method\":\"initialize\",\"id\":1,\"params\":{\"clientInfo\":{\"name\":\"tamado\",\"version\":\"1.0.0\"}}}") +
+        std::string("{\"method\":\"initialize\",\"id\":1,\"params\":{\"clientInfo\":{\"name\":\"tamado\",\"version\":\"") + kAppVersionUtf8 + "\"}}}" +
         lineEnd;
     if (!WriteAllToPipe(proc.hIn.h, initReq)) {
         outError = L"Ошибка записи initialize";

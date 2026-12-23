@@ -19,6 +19,8 @@ AppOptions ParseCommandLine(const UserConfig& userCfg);
 int RunTaskbarProbe();
 int RunSensorsProbe();
 int RunBatteriesProbe(const AppOptions& opts);
+int RunExportDiagnostics(const AppOptions& opts);
+int RunListenHid(const AppOptions& opts);
 int RunCameraProbe();
 int RunRadiosProbe();
 int RunAiProbe(const AppOptions& opts);

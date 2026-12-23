@@ -7,8 +7,9 @@
 
 #include "ai/AiQuotaLogic.h"
 #include "ai/HttpClient.h"
-#include "ai/MiniJson.h"
+#include "ai/MiniJson.h"  // Utf8ToWide / WideToUtf8
 #include "ai/SecretStore.h"
+#include "app/SystemPaths.h"
 
 namespace tamado {
 
@@ -24,22 +25,6 @@ std::wstring GetEnvW(const wchar_t* name) {
 bool FileExistsW(const std::wstring& path) {
     const DWORD attrs = GetFileAttributesW(path.c_str());
     return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
-}
-
-void ExtractKeyFromJson(const JsonValue& v, std::string& outKey) {
-    if (!outKey.empty()) return;
-    if (v.IsObject()) {
-        for (const char* k : {"apiKey", "api_key", "key", "token", "accessToken", "access_token"}) {
-            if (const JsonValue* sub = v.Get(k); sub && sub->IsString() && !sub->AsString().empty()) {
-                outKey = sub->AsString();
-                return;
-            }
-        }
-        for (const auto& [k, child] : v.ObjectItems()) {
-            ExtractKeyFromJson(child, outKey);
-            if (!outKey.empty()) return;
-        }
-    }
 }
 
 bool ReadOpenCodeApiKey(const std::string& accountId, std::string& outKey) {
@@ -70,13 +55,9 @@ bool ReadOpenCodeApiKey(const std::string& accountId, std::string& outKey) {
         std::ostringstream oss;
         oss << ifs.rdbuf();
         std::string raw = oss.str();
-        JsonValue root;
-        const bool ok = ParseJson(raw, root);
+        outKey = ExtractOpenCodeKeyFromAuthJson(raw);
         SecureZeroMemory(raw.data(), raw.size());
-        if (ok) {
-            ExtractKeyFromJson(root, outKey);
-            if (!outKey.empty()) return true;
-        }
+        if (!outKey.empty()) return true;
     }
     return false;
 }
@@ -87,7 +68,7 @@ bool TryReadLocalOpenCodeSqliteEstimate(AiProviderSnapshot& out) {
     const std::wstring dbPath = home + L"\\.local\\share\\opencode\\opencode.db";
     if (!FileExistsW(dbPath)) return false;
 
-    HMODULE hSqlite = LoadLibraryW(L"winsqlite3.dll");
+    HMODULE hSqlite = LoadSystemDll(L"winsqlite3.dll");
     if (!hSqlite) return false;
 
     using FnOpenV2 = int(__stdcall*)(const char*, void**, int, const char*);
@@ -158,25 +139,28 @@ ProviderFetchResult OpenCodeProvider::Fetch(const AiProviderConfig& cfg, const s
 
     std::string apiKey;
     if (cfg.source != "local-sqlite" && ReadOpenCodeApiKey(cfg.accountId, apiKey)) {
+        if (IsForeignAiKey(apiKey)) {
+            SecureZeroMemory(apiKey.data(), apiKey.size());
+            res.status = AiQuotaStatus::AuthRequired;
+            res.errorMessage = L"Это ключ другого сервиса, не OpenCode";
+            return res;
+        }
         const std::vector<std::pair<std::wstring, std::wstring>> headers = {
             {L"Authorization", L"Bearer " + Utf8ToWide(apiKey)},
             {L"Accept", L"application/json"}
         };
         SecureZeroMemory(apiKey.data(), apiKey.size());
 
-        const bool isZenPayg = (cfg.source == "zen-payg");
-        const std::wstring url = isZenPayg
-                                     ? L"https://opencode.ai/zen/v1/usage"
-                                     : L"https://opencode.ai/zen/go/v1/usage";
-        const HttpResponse http = HttpGetJson(url, headers, stop, 10000);
+        // The current address first; the old one still works and is kept for a server-side rollback.
+        HttpResponse http = HttpGetJson(L"https://opencode.ai/inference/go/v1/usage", headers, stop, 10000);
+        if (http.statusCode == 404) {
+            http = HttpGetJson(L"https://opencode.ai/zen/go/v1/usage", headers, stop, 10000);
+        }
         if (http.ok) {
             std::wstring parseErr;
-            const bool ok = isZenPayg
-                                ? ParseOpenCodeZenPaygJson(http.body, res.snapshot, &parseErr)
-                                : ParseOpenCodeGoUsageJson(http.body, res.snapshot, &parseErr);
-            if (ok) {
+            if (ParseOpenCodeGoUsageJson(http.body, res.snapshot, &parseErr)) {
                 res.status = AiQuotaStatus::Ok;
-                res.snapshot.sourceLabel = isZenPayg ? L"zen-payg" : L"go-api";
+                res.snapshot.sourceLabel = L"go-api";
                 return res;
             }
             res.status = AiQuotaStatus::Error;
@@ -185,7 +169,8 @@ ProviderFetchResult OpenCodeProvider::Fetch(const AiProviderConfig& cfg, const s
         }
         if (http.statusCode == 401 || http.statusCode == 403) {
             res.status = AiQuotaStatus::AuthRequired;
-            res.errorMessage = L"Ключ OpenCode отклонён (401)";
+            res.errorMessage = http.statusCode == 403 ? L"У ключа OpenCode нет подписки Go (403)"
+                                                     : L"Ключ OpenCode отклонён (401)";
             return res;
         }
         if (http.statusCode == 429) {

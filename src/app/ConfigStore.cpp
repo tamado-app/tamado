@@ -4,6 +4,7 @@
 #include <cmath>
 #include <fstream>
 #include <sstream>
+#include <utility>
 #include <windows.h>
 
 #include "ai/AiQuotaLogic.h"
@@ -170,6 +171,10 @@ std::string SerializeConfigJson(const UserConfig& cfg) {
         << "    \"showInCapsule\": " << (cfg.batteriesShowInCapsule ? "true" : "false") << ",\n"
         << "    \"showInPopup\": " << (cfg.batteriesShowInPopup ? "true" : "false") << ",\n"
         << "    \"logitechHidpp\": " << (cfg.logitechHidppEnabled ? "true" : "false") << ",\n"
+        << "    \"wirelessHid\": " << (cfg.wirelessHidEnabled ? "true" : "false") << ",\n"
+        << "    \"wirelessExperimental\": " << (cfg.wirelessExperimentalEnabled ? "true" : "false") << ",\n"
+        << "    \"pauseInFullscreen\": " << (cfg.batteryPauseInFullscreen ? "true" : "false") << ",\n"
+        << "    \"appleBle\": " << (cfg.appleBleEnabled ? "true" : "false") << ",\n"
         << "    \"lowThreshold\": " << cfg.batteryLowThreshold << ",\n"
         << "    \"pollPreset\": " << static_cast<int>(cfg.batteryPollPreset) << ",\n"
         << "    \"forecastEnabled\": " << (cfg.batteryForecastEnabled ? "true" : "false") << "\n"
@@ -178,6 +183,7 @@ std::string SerializeConfigJson(const UserConfig& cfg) {
         << "    \"enabled\": " << (cfg.aiQuotasEnabled ? "true" : "false") << ",\n"
         << "    \"showInCapsule\": " << (cfg.aiQuotasShowInCapsule ? "true" : "false") << ",\n"
         << "    \"showInPopup\": " << (cfg.aiQuotasShowInPopup ? "true" : "false") << ",\n"
+        << "    \"manualOptIn\": " << (cfg.aiQuotasManualOptIn ? "true" : "false") << ",\n"
         << "    \"pollMinutes\": " << cfg.aiQuotasPollMinutes << "\n"
         << "  },\n"
         << "  \"aiProviders\": [\n";
@@ -203,6 +209,14 @@ std::string SerializeConfigJson(const UserConfig& cfg) {
         << "  \"updates\": {\n"
         << "    \"checkDaily\": " << (cfg.checkUpdatesDaily ? "true" : "false") << ",\n"
         << "    \"lastCheckUnix\": " << cfg.lastUpdateCheckUnix << "\n"
+        << "  },\n"
+        << "  \"notifications\": {\n"
+        << "    \"enabled\": " << (cfg.notifications.enabled ? "true" : "false") << ",\n"
+        << "    \"muteInFullscreen\": " << (cfg.notifications.muteInFullscreen ? "true" : "false") << ",\n"
+        << "    \"updates\": " << (cfg.notifications.updates ? "true" : "false") << ",\n"
+        << "    \"lowBattery\": " << (cfg.notifications.lowBattery ? "true" : "false") << ",\n"
+        << "    \"aiQuotas\": " << (cfg.notifications.aiQuotas ? "true" : "false") << ",\n"
+        << "    \"dismissedUpdateVersion\": \"" << EscapeJsonString(cfg.notifications.dismissedUpdateVersion) << "\"\n"
         << "  },\n"
         << "  \"timers\": {\n"
         << "    \"keepAwakeShowInCapsule\": " << (cfg.keepAwakeShowInCapsule ? "true" : "false") << ",\n"
@@ -518,6 +532,10 @@ bool ParseConfigJson(const std::string& jsonUtf8, UserConfig& outCfg) {
     ReadBool(battery, "showInCapsule", parsed.batteriesShowInCapsule);
     ReadBool(battery, "showInPopup", parsed.batteriesShowInPopup);
     ReadBool(battery, "logitechHidpp", parsed.logitechHidppEnabled);
+    ReadBool(battery, "wirelessHid", parsed.wirelessHidEnabled);
+    ReadBool(battery, "wirelessExperimental", parsed.wirelessExperimentalEnabled);
+    ReadBool(battery, "pauseInFullscreen", parsed.batteryPauseInFullscreen);
+    ReadBool(battery, "appleBle", parsed.appleBleEnabled);
     ReadRange(battery, "lowThreshold", 5, 50, parsed.batteryLowThreshold);
     parsed.batteryPollPreset = ReadEnum(battery, "pollPreset", parsed.batteryPollPreset, BatteryPollPreset::Fast);
     ReadBool(battery, "forecastEnabled", parsed.batteryForecastEnabled);
@@ -526,6 +544,7 @@ bool ParseConfigJson(const std::string& jsonUtf8, UserConfig& outCfg) {
     ReadBool(ai, "enabled", parsed.aiQuotasEnabled);
     ReadBool(ai, "showInCapsule", parsed.aiQuotasShowInCapsule);
     ReadBool(ai, "showInPopup", parsed.aiQuotasShowInPopup);
+    ReadBool(ai, "manualOptIn", parsed.aiQuotasManualOptIn);
     ReadRange(ai, "pollMinutes", 1, 60, parsed.aiQuotasPollMinutes);
 
     const auto& updates = Field(rootJson, "updates");
@@ -535,6 +554,16 @@ bool ParseConfigJson(const std::string& jsonUtf8, UserConfig& outCfg) {
         if (std::isfinite(num) && num >= 0.0) {
             parsed.lastUpdateCheckUnix = static_cast<int64_t>(std::llround(num));
         }
+    }
+
+    const auto& notif = Field(rootJson, "notifications");
+    ReadBool(notif, "enabled", parsed.notifications.enabled);
+    ReadBool(notif, "muteInFullscreen", parsed.notifications.muteInFullscreen);
+    ReadBool(notif, "updates", parsed.notifications.updates);
+    ReadBool(notif, "lowBattery", parsed.notifications.lowBattery);
+    ReadBool(notif, "aiQuotas", parsed.notifications.aiQuotas);
+    if (const auto* dv = notif.Get("dismissedUpdateVersion"); dv && dv->IsString()) {
+        parsed.notifications.dismissedUpdateVersion = dv->AsString();
     }
 
     const auto& timers = Field(rootJson, "timers");
@@ -557,6 +586,7 @@ bool ParseConfigJson(const std::string& jsonUtf8, UserConfig& outCfg) {
             if (const JsonValue* v = item.Get("accountId")) p.accountId = v->AsString("default");
             if (p.accountId.empty()) p.accountId = "default";
             if (const JsonValue* v = item.Get("source")) p.source = v->AsString();
+            if (p.id == "opencode") p.source = NormalizeOpenCodeSource(p.source);
             providers.push_back(std::move(p));
         }
         if (!providers.empty()) {
@@ -572,6 +602,7 @@ std::string ExportConfigJson(const UserConfig& cfg) {
     UserConfig sanitized = cfg;
     sanitized.autoStart = false;
     sanitized.lastUpdateCheckUnix = 0;
+    sanitized.notifications.dismissedUpdateVersion.clear();
     std::string body = SerializeConfigJson(sanitized);
     const size_t openBrace = body.find('{');
     if (openBrace == std::string::npos) return body;
@@ -603,6 +634,7 @@ bool ImportConfigJson(const std::string& jsonUtf8, UserConfig& outCfg, bool pres
     }
     const bool prevAutoStart = outCfg.autoStart;
     const int64_t prevUpdateCheck = outCfg.lastUpdateCheckUnix;
+    const std::string prevDismissedUpdate = outCfg.notifications.dismissedUpdateVersion;
     UserConfig imported;
     if (!ParseConfigJson(jsonUtf8, imported)) {
         return false;
@@ -611,6 +643,7 @@ bool ImportConfigJson(const std::string& jsonUtf8, UserConfig& outCfg, bool pres
         imported.autoStart = prevAutoStart;
     }
     imported.lastUpdateCheckUnix = prevUpdateCheck;
+    imported.notifications.dismissedUpdateVersion = prevDismissedUpdate;
     outCfg = std::move(imported);
     return true;
 }
@@ -687,22 +720,74 @@ bool ConfigFileExists() {
     return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
 }
 
-UserConfig LoadUserConfig() {
-    UserConfig cfg;
-    const std::wstring path = GetConfigFilePath();
-    if (path.empty()) return cfg;
-    std::ifstream ifs(path, std::ios::binary);
-    if (!ifs.is_open()) {
-        return cfg;
+namespace {
+
+std::wstring g_configNotice;
+bool g_configLocked = false;
+
+enum class ReadFileResult { Missing, Locked, Ok };
+
+ReadFileResult ReadWholeFile(const std::wstring& path, int attempts, std::string& out) {
+    out.clear();
+    for (int i = 0; i < std::max(1, attempts); ++i) {
+        if (i > 0) Sleep(100);
+        HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (f == INVALID_HANDLE_VALUE) {
+            const DWORD err = GetLastError();
+            if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) return ReadFileResult::Missing;
+            continue;
+        }
+        LARGE_INTEGER size{};
+        bool ok = GetFileSizeEx(f, &size) && size.QuadPart <= 16 * 1024 * 1024;
+        if (ok && size.QuadPart > 0) {
+            out.resize(static_cast<size_t>(size.QuadPart));
+            DWORD got = 0;
+            ok = ReadFile(f, out.data(), static_cast<DWORD>(out.size()), &got, nullptr) != FALSE;
+            out.resize(ok ? got : 0);
+        }
+        CloseHandle(f);
+        if (ok) return ReadFileResult::Ok;
     }
-    std::ostringstream oss;
-    oss << ifs.rdbuf();
-    ParseConfigJson(oss.str(), cfg);
-    return cfg;
+    return ReadFileResult::Locked;
 }
 
-bool SaveUserConfig(const UserConfig& cfg) {
-    const std::wstring path = GetConfigFilePath();
+} // namespace
+
+ConfigLoadResult LoadConfigFile(const std::wstring& path, int openAttempts) {
+    ConfigLoadResult res;
+    std::string text;
+    const ReadFileResult read = ReadWholeFile(path, openAttempts, text);
+    if (read == ReadFileResult::Missing) return res;
+    if (read == ReadFileResult::Locked) {
+        res.status = ConfigLoadStatus::Locked;
+        return res;
+    }
+    if (ParseConfigJson(text, res.config)) {
+        res.status = ConfigLoadStatus::Ok;
+        return res;
+    }
+
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    wchar_t name[64]{};
+    swprintf_s(name, L"config.bad-%04u%02u%02u-%02u%02u%02u.json", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    const size_t slash = path.find_last_of(L"\\/");
+    const std::wstring dir = slash == std::wstring::npos ? std::wstring() : path.substr(0, slash + 1);
+    if (MoveFileExW(path.c_str(), (dir + name).c_str(), MOVEFILE_REPLACE_EXISTING)) res.damagedCopy = name;
+
+    res.config = {};
+    if (ReadWholeFile(path + L".bak", 1, text) == ReadFileResult::Ok && ParseConfigJson(text, res.config)) {
+        res.status = ConfigLoadStatus::RestoredBackup;
+        SaveConfigFile(path, res.config);
+    } else {
+        res.config = {};
+        res.status = ConfigLoadStatus::ResetDamaged;
+    }
+    return res;
+}
+
+bool SaveConfigFile(const std::wstring& path, const UserConfig& cfg) {
     if (path.empty()) return false;
     const auto temp = path + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
     std::ofstream ofs(temp, std::ios::binary | std::ios::trunc);
@@ -710,11 +795,47 @@ bool SaveUserConfig(const UserConfig& cfg) {
     const auto data = SerializeConfigJson(cfg);
     ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
     ofs.close();
-    if (ofs && MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        return true;
+    if (ofs) {
+        // ReplaceFileW keeps the previous version as the backup in the same atomic step.
+        if (PathIsExistingFile(path) &&
+            ReplaceFileW(path.c_str(), temp.c_str(), (path + L".bak").c_str(), REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr)) {
+            return true;
+        }
+        if (MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
     }
     DeleteFileW(temp.c_str());
     return false;
+}
+
+UserConfig LoadUserConfig() {
+    const std::wstring path = GetConfigFilePath();
+    if (path.empty()) return {};
+    ConfigLoadResult res = LoadConfigFile(path);
+    g_configLocked = res.status == ConfigLoadStatus::Locked;
+    const std::wstring kept = res.damagedCopy.empty() ? std::wstring() : L" Повреждённый файл сохранён: " + res.damagedCopy + L".";
+    switch (res.status) {
+    case ConfigLoadStatus::RestoredBackup:
+        g_configNotice = L"Файл настроек был повреждён. Восстановлена предыдущая версия." + kept;
+        break;
+    case ConfigLoadStatus::ResetDamaged:
+        g_configNotice = L"Файл настроек был повреждён, настройки сброшены." + kept;
+        break;
+    case ConfigLoadStatus::Locked:
+        g_configNotice = L"Файл настроек занят другой программой. Настройки не потеряны, но до перезапуска Tamado изменения не сохраняются.";
+        break;
+    default:
+        break;
+    }
+    return std::move(res.config);
+}
+
+std::wstring TakeConfigNotice() {
+    return std::exchange(g_configNotice, {});
+}
+
+bool SaveUserConfig(const UserConfig& cfg) {
+    if (g_configLocked) return false;  // never defaults over settings that could not be read
+    return SaveConfigFile(GetConfigFilePath(), cfg);
 }
 
 } // namespace tamado

@@ -276,6 +276,16 @@ constexpr bool ResolvePowerModeVisible(int powerModeButton, bool hasBattery) {
     return hasBattery;
 }
 
+struct NotificationSettings {
+    bool enabled = true;               // global switch for popup toasts
+    bool muteInFullscreen = true;      // stay completely silent in fullscreen games/video
+    bool updates = true;               // one-shot toast when a new Tamado release is found
+    bool lowBattery = true;            // reserved for v1.2 Stage 3
+    bool aiQuotas = true;              // reserved for v1.2 Stage 3
+    std::string dismissedUpdateVersion; // release already shown or dismissed (never remind twice)
+    bool operator==(const NotificationSettings&) const = default;
+};
+
 struct UserConfig {
     AppearanceSettings appearance;
     CapsuleSettings capsule;
@@ -293,6 +303,12 @@ struct UserConfig {
     bool batteriesShowInCapsule = true;
     bool batteriesShowInPopup = true;
     bool logitechHidppEnabled = true;
+    bool wirelessHidEnabled = true;        // 2.4 GHz receivers, gamepads, standard HID battery
+    // Active requests of the Wave 2 families (SteelSeries, Corsair, HyperX, ROG, EVision, ROYUAN, Glorious,
+    // Machenike): written from sources and never tried on a real device, so they are opt-in.
+    bool wirelessExperimentalEnabled = false;
+    bool batteryPauseInFullscreen = true;  // no active HID requests while a game is fullscreen
+    bool appleBleEnabled = true;           // AirPods / Beats levels from their BLE advertisements (listen only)
     int batteryLowThreshold = 20;
     BatteryPollPreset batteryPollPreset = BatteryPollPreset::Balanced;
     bool batteryForecastEnabled = true;
@@ -301,6 +317,9 @@ struct UserConfig {
     bool aiQuotasEnabled = true;
     bool aiQuotasShowInCapsule = true;
     bool aiQuotasShowInPopup = true;
+    // The user turned an AI source on by hand (Settings toggle / setup button): keep the block
+    // visible even without an installed CLI (decision 2A hides it on a clean PC otherwise).
+    bool aiQuotasManualOptIn = false;
     int aiQuotasPollMinutes = 5;
     std::vector<AiProviderConfig> aiProviders = DefaultAiProviders();
     std::vector<std::wstring> batteryPriorityIds;
@@ -310,6 +329,7 @@ struct UserConfig {
 
     bool checkUpdatesDaily = true;
     int64_t lastUpdateCheckUnix = 0;
+    NotificationSettings notifications;
 
     bool keepAwakeShowInCapsule = true;
     int keepAwakeCustomMinutes = 180; // 15..720 (default 3 ч)
@@ -336,6 +356,9 @@ struct AppOptions : UserConfig {
     bool testAudioSwitch = false;
     bool switchAndRestore = false;
     bool uninstall = false;
+    bool exportDiag = false;
+    std::wstring listenHid;  // "VID:PID"
+    int listenSeconds = 20;
 };
 
 } // namespace tamado

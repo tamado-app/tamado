@@ -1,11 +1,13 @@
 #include "ai/HttpClient.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <windows.h>
 #include <winhttp.h>
 
 #include "ai/AiQuotaLogic.h"
+#include "app/AppInfo.h"
 
 namespace tamado {
 
@@ -21,6 +23,40 @@ struct ScopedInternet {
 };
 
 } // namespace
+
+CancellableRequest::CancellableRequest(void* request, const std::atomic<bool>& stop) : request_(request), owned_(request) {
+    if (!request) return;
+    watcher_ = std::thread([this, &stop]() {
+        std::unique_lock lock(mutex_);
+        while (!cv_.wait_for(lock, std::chrono::milliseconds(100), [this]() { return finished_; })) {
+            if (stop.load()) {
+                CloseOnce();
+                return;
+            }
+        }
+    });
+}
+
+CancellableRequest::~CancellableRequest() {
+    if (watcher_.joinable()) {
+        {
+            std::lock_guard lock(mutex_);
+            finished_ = true;
+        }
+        cv_.notify_all();
+        watcher_.join();
+    }
+    CloseOnce();
+}
+
+void CancellableRequest::CloseOnce() {
+    if (void* h = owned_.exchange(nullptr)) WinHttpCloseHandle(static_cast<HINTERNET>(h));
+}
+
+const wchar_t* HttpUserAgent() {
+    static const std::wstring agent = std::wstring(L"Tamado/") + kAppVersion;
+    return agent.c_str();
+}
 
 HttpResponse HttpGetJson(
     const std::wstring& url,
@@ -53,7 +89,7 @@ HttpResponse HttpGetJson(
     }
 
     ScopedInternet session{WinHttpOpen(
-        L"Tamado/1.0",
+        HttpUserAgent(),
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS,
@@ -72,42 +108,62 @@ HttpResponse HttpGetJson(
     }
 
     const DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
-    ScopedInternet req{WinHttpOpenRequest(
-        conn.h,
-        L"GET",
-        pathBuf,
-        nullptr,
-        WINHTTP_NO_REFERER,
-        WINHTTP_DEFAULT_ACCEPT_TYPES,
-        flags)};
-    if (!req.h) {
+    const CancellableRequest request(
+        WinHttpOpenRequest(conn.h, L"GET", pathBuf, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags),
+        stop);
+    const HINTERNET req = static_cast<HINTERNET>(request.Get());
+    if (!req) {
         resp.errorMessage = L"Ошибка создания запроса";
         return resp;
     }
 
+    // WinHTTP follows redirects by itself and would hand the key to whatever host the answer names.
+    const bool carriesKey = std::any_of(headers.begin(), headers.end(), [](const auto& h) {
+        return _wcsicmp(h.first.c_str(), L"Authorization") == 0;
+    });
+    DWORD redirectPolicy = carriesKey ? WINHTTP_OPTION_REDIRECT_POLICY_NEVER
+                                      : WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+    WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+
     for (const auto& [name, val] : headers) {
         std::wstring line = name + L": " + val;
         WinHttpAddRequestHeaders(
-            req.h,
+            req,
             line.c_str(),
             static_cast<DWORD>(line.size()),
             WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
     }
 
-    if (!WinHttpSendRequest(req.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
+    if (!WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
         resp.errorMessage = L"Ошибка отправки запроса";
         return resp;
     }
 
-    if (!WinHttpReceiveResponse(req.h, nullptr)) {
-        resp.errorMessage = L"Нет ответа от сервера";
+    if (!WinHttpReceiveResponse(req, nullptr)) {
+        resp.errorMessage = stop.load() ? L"Остановлено" : L"Нет ответа от сервера";
         return resp;
+    }
+
+    if (!carriesKey) {
+        wchar_t finalUrl[2048]{};
+        DWORD finalSize = sizeof(finalUrl);
+        if (WinHttpQueryOption(req, WINHTTP_OPTION_URL, finalUrl, &finalSize)) {
+            URL_COMPONENTSW fc{};
+            fc.dwStructSize = sizeof(fc);
+            wchar_t finalHost[256]{};
+            fc.lpszHostName = finalHost;
+            fc.dwHostNameLength = static_cast<DWORD>(std::size(finalHost));
+            if (!WinHttpCrackUrl(finalUrl, 0, 0, &fc) || IsBlockedAiHost(finalHost)) {
+                resp.errorMessage = L"Перенаправление на заблокированный домен";
+                return resp;
+            }
+        }
     }
 
     DWORD statusCode = 0;
     DWORD statusSize = sizeof(statusCode);
     WinHttpQueryHeaders(
-        req.h,
+        req,
         WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
         WINHTTP_HEADER_NAME_BY_INDEX,
         &statusCode,
@@ -118,7 +174,7 @@ HttpResponse HttpGetJson(
     wchar_t retryBuf[64]{};
     DWORD retrySize = sizeof(retryBuf);
     if (WinHttpQueryHeaders(
-            req.h,
+            req,
             WINHTTP_QUERY_RETRY_AFTER,
             WINHTTP_HEADER_NAME_BY_INDEX,
             retryBuf,
@@ -133,7 +189,7 @@ HttpResponse HttpGetJson(
     std::string body;
     while (!stop.load()) {
         DWORD avail = 0;
-        if (!WinHttpQueryDataAvailable(req.h, &avail) || avail == 0) {
+        if (!WinHttpQueryDataAvailable(req, &avail) || avail == 0) {
             break;
         }
         const DWORD toRead = static_cast<DWORD>(std::min<size_t>(avail, kMaxResponseBytes - body.size()));
@@ -141,7 +197,7 @@ HttpResponse HttpGetJson(
 
         std::string chunk(toRead, '\0');
         DWORD readBytes = 0;
-        if (!WinHttpReadData(req.h, chunk.data(), toRead, &readBytes) || readBytes == 0) {
+        if (!WinHttpReadData(req, chunk.data(), toRead, &readBytes) || readBytes == 0) {
             break;
         }
         body.append(chunk.data(), readBytes);
@@ -150,6 +206,10 @@ HttpResponse HttpGetJson(
 
     resp.body = std::move(body);
     resp.ok = (resp.statusCode >= 200 && resp.statusCode < 300);
+    if (stop.load()) {  // the handle was closed under us: the body may be cut short
+        resp.ok = false;
+        resp.errorMessage = L"Остановлено";
+    }
     return resp;
 }
 

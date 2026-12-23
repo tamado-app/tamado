@@ -1,5 +1,7 @@
 #include "audio/CameraController.h"
 
+#include "app/SystemPaths.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cwctype>
@@ -301,8 +303,8 @@ private:
 };
 
 bool EnumerateMfCameras(std::vector<std::wstring>& outNames, std::vector<std::wstring>& outSymLinks) {
-    HMODULE hMfPlat = LoadLibraryW(L"mfplat.dll");
-    HMODULE hMf = LoadLibraryW(L"mf.dll");
+    HMODULE hMfPlat = LoadSystemDll(L"mfplat.dll");
+    HMODULE hMf = LoadSystemDll(L"mf.dll");
     if (!hMfPlat || !hMf) {
         if (hMf) FreeLibrary(hMf);
         if (hMfPlat) FreeLibrary(hMfPlat);
@@ -455,8 +457,8 @@ void CameraController::StartLiveMonitorIfNeeded() {
     lastHardwareCheckMs_ = GetTickCount64();
     if (!hasCamera_) return;
 
-    impl_->hMfPlat = LoadLibraryW(L"mfplat.dll");
-    impl_->hMfSensorGroup = LoadLibraryW(L"mfsensorgroup.dll");
+    impl_->hMfPlat = LoadSystemDll(L"mfplat.dll");
+    impl_->hMfSensorGroup = LoadSystemDll(L"mfsensorgroup.dll");
     if (!impl_->hMfPlat || !impl_->hMfSensorGroup) {
         StopLiveMonitor();
         return;
@@ -521,14 +523,10 @@ void CameraController::StopLiveMonitor() {
     }
     impl_->mfStarted = false;
     impl_->pMFShutdown = nullptr;
-    if (impl_->hMfSensorGroup) {
-        FreeLibrary(impl_->hMfSensorGroup);
-        impl_->hMfSensorGroup = nullptr;
-    }
-    if (impl_->hMfPlat) {
-        FreeLibrary(impl_->hMfPlat);
-        impl_->hMfPlat = nullptr;
-    }
+    // Stop() does not wait for a callback that already runs on a Media Foundation thread: unloading the
+    // libraries here could pull the code from under it. Both are small and stay until the process ends.
+    impl_->hMfSensorGroup = nullptr;
+    impl_->hMfPlat = nullptr;
 }
 
 CameraSnapshot CameraController::QuerySnapshot(bool refreshHardware) {

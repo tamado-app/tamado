@@ -188,6 +188,7 @@ public:
         bool filled,
         D2D1_COLOR_F color);
 
+    void DrawLetterBadge(char letter, float cx, float cy, float size, D2D1_COLOR_F color, bool filledDisc, bool dark);
     void DrawAiProviderIcon(
         const char* providerId,
         float cx,

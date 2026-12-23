@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cwctype>
 #include <map>
 
@@ -64,19 +65,59 @@ std::wstring GetDeviceId(IMMDevice* dev) {
     return res;
 }
 
-std::wstring GetDeviceName(IMMDevice* dev) {
-    if (!dev) return L"Устройство";
-    IPropertyStore* store = nullptr;
-    if (FAILED(dev->OpenPropertyStore(STGM_READ, &store)) || !store) return L"Устройство";
+// Endpoint property keys, defined locally (devpkey.h / mmdeviceapi.h need INITGUID otherwise).
+constexpr PROPERTYKEY kPKeyDeviceDesc = {{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 2};
+constexpr PROPERTYKEY kPKeyDeviceFriendlyName = {{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 14};
+constexpr PROPERTYKEY kPKeyDeviceEnumeratorName = {{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 24};
+constexpr PROPERTYKEY kPKeyDeviceInterfaceFriendlyName = {{0x026e516e, 0xb814, 0x414b, {0x83, 0xcd, 0x85, 0x6d, 0x6f, 0xef, 0x48, 0x22}}, 2};
+constexpr PROPERTYKEY kPKeyAudioEndpointFormFactor = {{0x1da5d803, 0xd492, 0x4edd, {0x8c, 0x23, 0xe0, 0xc0, 0xff, 0xee, 0x7f, 0x0e}}, 0};
+
+std::wstring ReadStringProp(IPropertyStore* store, const PROPERTYKEY& key) {
+    std::wstring res;
     PROPVARIANT v{};
     PropVariantInit(&v);
-    std::wstring res = L"Устройство";
-    if (SUCCEEDED(store->GetValue(PKEY_Device_FriendlyName, &v)) && v.vt == VT_LPWSTR && v.pwszVal) {
-        res = v.pwszVal;
+    if (SUCCEEDED(store->GetValue(key, &v)) && v.vt == VT_LPWSTR && v.pwszVal) res = v.pwszVal;
+    PropVariantClear(&v);
+    return res;
+}
+
+// Fills name (full), shortName, form factor and bus of one endpoint.
+void ReadDeviceNames(IMMDevice* dev, AudioDeviceInfo& info) {
+    info.name = L"Устройство";
+    info.shortName = info.name;
+    if (!dev) return;
+    IPropertyStore* store = nullptr;
+    if (FAILED(dev->OpenPropertyStore(STGM_READ, &store)) || !store) return;
+
+    const std::wstring friendly = ReadStringProp(store, kPKeyDeviceFriendlyName);
+    const std::wstring desc = ReadStringProp(store, kPKeyDeviceDesc);
+    const std::wstring iface = ReadStringProp(store, kPKeyDeviceInterfaceFriendlyName);
+    const std::wstring enumerator = ReadStringProp(store, kPKeyDeviceEnumeratorName);
+    PROPVARIANT v{};
+    PropVariantInit(&v);
+    if (SUCCEEDED(store->GetValue(kPKeyAudioEndpointFormFactor, &v)) && v.vt == VT_UI4) {
+        info.formFactor = ToAudioFormFactor(v.ulVal);
     }
     PropVariantClear(&v);
     store->Release();
-    return res;
+
+    info.bus = ClassifyAudioBus(enumerator);
+    if (!friendly.empty()) info.name = friendly;
+    AudioNameSource src;
+    src.deviceDesc = desc;
+    src.interfaceName = iface;
+    src.friendlyName = friendly;
+    src.formFactor = info.formFactor;
+    src.bus = info.bus;
+    info.shortName = FormatShortAudioDeviceName(src);
+}
+
+void ResolveCollisions(std::vector<AudioDeviceInfo>& devices) {
+    std::vector<AudioShortNameItem> items;
+    items.reserve(devices.size());
+    for (const auto& d : devices) items.push_back({d.shortName, d.bus, d.formFactor});
+    ResolveAudioShortNameCollisions(items);
+    for (size_t i = 0; i < devices.size(); ++i) devices[i].shortName = items[i].shortName;
 }
 
 std::wstring GetDefaultId(IMMDeviceEnumerator* enumerator, EDataFlow flow, ERole role) {
@@ -149,7 +190,8 @@ std::wstring FriendlyProcessName(uint32_t pid, const std::wstring& rawDisplayNam
 
 class AudioController::NotificationClient final : public IMMNotificationClient, public IAudioEndpointVolumeCallback {
 public:
-    explicit NotificationClient(ChangeCallback cb) : onChanged_(std::move(cb)) {}
+    NotificationClient(ChangeCallback cb, ChangeCallback arrived, ChangeCallback levels)
+        : onChanged_(std::move(cb)), onArrived_(std::move(arrived)), onLevels_(std::move(levels)) {}
 
     ULONG STDMETHODCALLTYPE AddRef() override { return ++refCount_; }
     ULONG STDMETHODCALLTYPE Release() override {
@@ -173,9 +215,21 @@ public:
         return E_NOINTERFACE;
     }
 
-    HRESULT STDMETHODCALLTYPE OnNotify(PAUDIO_VOLUME_NOTIFICATION_DATA) override { Notify(); return S_OK; }
-    HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override { Notify(); return S_OK; }
-    HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { Notify(); return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnNotify(PAUDIO_VOLUME_NOTIFICATION_DATA) override {
+        if (onLevels_) onLevels_();
+        else Notify();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD state) override {
+        Notify();
+        if (state == DEVICE_STATE_ACTIVE && onArrived_) onArrived_();  // only posts a message (no COM work here)
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override {
+        Notify();
+        if (onArrived_) onArrived_();
+        return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { Notify(); return S_OK; }
     HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow, ERole, LPCWSTR) override { Notify(); return S_OK; }
     HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
@@ -187,13 +241,15 @@ private:
 
     std::atomic<ULONG> refCount_{1};
     ChangeCallback onChanged_;
+    ChangeCallback onArrived_;
+    ChangeCallback onLevels_;
 };
 
 AudioController::~AudioController() {
     Shutdown();
 }
 
-bool AudioController::Initialize(ChangeCallback onChanged) {
+bool AudioController::Initialize(ChangeCallback onChanged, ChangeCallback onDeviceArrived, ChangeCallback onLevels) {
     if (enumerator_) return true;
 
     HRESULT hr = CoCreateInstance(
@@ -206,7 +262,7 @@ bool AudioController::Initialize(ChangeCallback onChanged) {
         return false;
     }
 
-    client_ = new NotificationClient(std::move(onChanged));
+    client_ = new NotificationClient(std::move(onChanged), std::move(onDeviceArrived), std::move(onLevels));
     enumerator_->RegisterEndpointNotificationCallback(client_);
     RefreshVolumeSubscriptions();
     return true;
@@ -296,7 +352,7 @@ AudioSnapshot AudioController::QuerySnapshot(bool includeSessions) {
             if (SUCCEEDED(col->Item(i, &dev)) && dev) {
                 AudioDeviceInfo info;
                 info.id = GetDeviceId(dev);
-                info.name = GetDeviceName(dev);
+                ReadDeviceNames(dev, info);
                 info.isDefaultConsole = (info.id == defCon);
                 info.isDefaultComms = (info.id == defCom);
                 dst.push_back(std::move(info));
@@ -308,16 +364,21 @@ AudioSnapshot AudioController::QuerySnapshot(bool includeSessions) {
 
     collect(eRender, snap.defaultOutputId, defaultOutComms, snap.outputs);
     collect(eCapture, snap.defaultInputId, defaultInComms, snap.inputs);
+    ResolveCollisions(snap.outputs);
+    ResolveCollisions(snap.inputs);
 
     for (const auto& o : snap.outputs) {
         if (o.isDefaultConsole) {
             snap.defaultOutputName = o.name;
+            snap.defaultOutputShortName = o.shortName;
+            snap.defaultOutputFormFactor = o.formFactor;
             break;
         }
     }
     for (const auto& in : snap.inputs) {
         if (in.isDefaultConsole) {
             snap.defaultInputName = in.name;
+            snap.defaultInputShortName = in.shortName;
             break;
         }
     }
@@ -365,6 +426,32 @@ AudioSnapshot AudioController::QuerySnapshot(bool includeSessions) {
     }
 
     return snap;
+}
+
+bool AudioController::UpdateLevels(AudioSnapshot& snap) {
+    float level = snap.masterVolume;
+    bool masterMuted = snap.masterMuted;
+    bool micMuted = false, micKnown = false;
+    for (const auto& v : volumes_) {
+        BOOL muted = FALSE;
+        if (v.id == defaultRenderId_) {
+            float scalar = 0.0f;
+            if (SUCCEEDED(v.volume->GetMasterVolumeLevelScalar(&scalar))) level = std::clamp(scalar, 0.0f, 1.0f);
+            if (SUCCEEDED(v.volume->GetMute(&muted))) masterMuted = muted != FALSE;
+        }
+        // The microphones QuerySnapshot looks at: the default one and the one for calls.
+        const auto in = std::find_if(snap.inputs.begin(), snap.inputs.end(), [&](const auto& d) { return d.id == v.id; });
+        if (in != snap.inputs.end() && (in->isDefaultConsole || in->isDefaultComms) && SUCCEEDED(v.volume->GetMute(&muted))) {
+            micKnown = true;
+            micMuted = micMuted || muted != FALSE;
+        }
+    }
+    if (!micKnown) micMuted = snap.micMuted;
+    const bool changed = std::abs(level - snap.masterVolume) > 0.0005f || masterMuted != snap.masterMuted || micMuted != snap.micMuted;
+    snap.masterVolume = level;
+    snap.masterMuted = masterMuted;
+    snap.micMuted = micMuted;
+    return changed;
 }
 
 std::vector<AudioAppSession> AudioController::QueryAppSessions() {

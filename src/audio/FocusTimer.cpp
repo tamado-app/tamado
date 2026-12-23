@@ -1,5 +1,7 @@
 #include "audio/FocusTimer.h"
 
+#include "app/SystemPaths.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -81,7 +83,7 @@ std::vector<uint8_t> BuildGentleChimeWav() {
 using PlaySoundWFn = BOOL(WINAPI*)(LPCWSTR, HMODULE, DWORD);
 
 PlaySoundWFn ResolvePlaySoundW() {
-    static HMODULE hWinmm = LoadLibraryW(L"winmm.dll");
+    static HMODULE hWinmm = LoadSystemDll(L"winmm.dll");
     if (!hWinmm) return nullptr;
     static auto fn = reinterpret_cast<PlaySoundWFn>(GetProcAddress(hWinmm, "PlaySoundW"));
     return fn;

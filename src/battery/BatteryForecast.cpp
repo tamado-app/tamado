@@ -591,7 +591,7 @@ bool BatteryForecastModel::ParseJson(const std::string& jsonUtf8) {
             if (const auto* v = entry.Get("sync")) tr.isFirstStepAfterConnect = !v->AsBool(false);
             if (const auto* v = entry.Get("src")) {
                 const int s = static_cast<int>(v->AsDouble(static_cast<int>(BatterySource::Unknown)));
-                if (s >= 0 && s <= static_cast<int>(BatterySource::Unknown)) tr.lastSource = static_cast<BatterySource>(s);
+                if (s >= 0 && s <= kLastBatterySourceValue) tr.lastSource = static_cast<BatterySource>(s);
             }
             if (const auto* v = entry.Get("acc")) {
                 const int a = static_cast<int>(v->AsDouble(static_cast<int>(BatteryAccuracy::Unknown)));

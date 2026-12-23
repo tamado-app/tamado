@@ -9,6 +9,7 @@
 #include <iostream>
 #include <vector>
 
+#include "app/WinTheme.h"
 #include "ui/CapsuleWindow.h"
 #include "ui/DesignTokens.h"
 #include "ui/FocusToastWindow.h"
@@ -323,7 +324,9 @@ void TestLayoutNoOverlapOrClipping() {
         }
     }
 }
-void PublishSheet(PopupWindow& popup, bool playing, int devices, bool laptopMode = false);
+// devicesMode: 0 = Bluetooth devices from SheetMetrics, 1 = no devices (diagnostics hint), 2 = Stage 2 receivers,
+// 3 = Stage 3 (AirPods with L / R / case, Wave 2 headsets, mouse and keyboard).
+void PublishSheet(PopupWindow& popup, bool playing, int devices, bool laptopMode = false, int devicesMode = 0);
 
 void TestPopupInteractions() {
     PopupWindow popup;
@@ -663,7 +666,7 @@ CapsuleMetrics SheetMetrics(int devices) {
     m.aiWindowLabel=L"5ч";m.aiProviderTarget=L"antigravity:default:0";
     return m;
 }
-void PublishSheet(PopupWindow& popup,bool playing,int devices,bool laptopMode) {
+void PublishSheet(PopupWindow& popup,bool playing,int devices,bool laptopMode,int devicesMode) {
     const auto now=static_cast<int64_t>(std::time(nullptr));
     SystemSensorsSnapshot sensors;
     sensors.cpuPercent=14;sensors.ramPercent=58;sensors.ramUsedGb=18.6;sensors.ramTotalGb=32;
@@ -673,10 +676,16 @@ void PublishSheet(PopupWindow& popup,bool playing,int devices,bool laptopMode) {
     sensors.topCpu = {{L"Chrome", 7, 1840.0}, {L"Code", 4, 1420.0}, {L"Яндекс Музыка", 2, 410.0}};
     sensors.topRam = {{L"Chrome", 7, 3680.0}, {L"Code", 4, 2150.0}, {L"Telegram", 1, 620.0}};
     AudioSnapshot audio;
-    audio.defaultOutputId=L"speakers";audio.defaultOutputName=L"Динамики";audio.masterVolume=.38f;
-    audio.outputs={{L"speakers",L"Динамики",true,false},{L"monitor",L"Монитор LG",false,false},{L"headphones",L"Наушники",false,false}};
-    audio.hasMic=true;audio.defaultInputName=L"Microphone Array";audio.defaultInputId=L"mic";
-    audio.inputs={{L"mic",L"Microphone Array",true,true},{L"headset-mic",L"Микрофон гарнитуры",false,false}};
+    // Real Windows names (v1.1): the tile and the device list show short labels ("G435"), tooltips the full name.
+    audio.defaultOutputId=L"headphones";audio.defaultOutputName=L"Наушники гарнитуры (G435 Wireless Gaming Headset)";
+    audio.defaultOutputShortName=L"G435";audio.defaultOutputFormFactor=AudioFormFactor::Headphones;audio.masterVolume=.38f;
+    audio.outputs={{L"speakers",L"Динамики (Realtek(R) Audio)",false,false,L"Динамики",AudioFormFactor::Speakers,AudioBus::Internal},
+                   {L"monitor",L"LG ULTRAGEAR (NVIDIA High Definition Audio)",false,false,L"LG ULTRAGEAR",AudioFormFactor::DigitalAudioDisplay,AudioBus::Internal},
+                   {L"headphones",L"Наушники гарнитуры (G435 Wireless Gaming Headset)",true,false,L"G435",AudioFormFactor::Headphones,AudioBus::Usb}};
+    audio.hasMic=true;audio.defaultInputName=L"Microphone Array (AMD Audio Device)";audio.defaultInputShortName=L"Microphone Array";
+    audio.defaultInputId=L"mic";
+    audio.inputs={{L"mic",L"Microphone Array (AMD Audio Device)",true,true,L"Microphone Array",AudioFormFactor::Microphone,AudioBus::Internal},
+                  {L"headset-mic",L"Микрофон гарнитуры (G435 Wireless Gaming Headset)",false,false,L"G435",AudioFormFactor::Headset,AudioBus::Usb}};
     audio.sessions = {
         {L"pid:101", L"Яндекс Музыка", 101, 0.72f, false, true},
         {L"pid:202", L"Chrome", 202, 0.55f, false, true},
@@ -706,7 +715,40 @@ void PublishSheet(PopupWindow& popup,bool playing,int devices,bool laptopMode) {
         }
     }
     BatterySnapshot battery;
-    for(const auto& item:SheetMetrics(devices).batteries) {
+    if (devicesMode == 2) {
+        // v1.1 Stage 2: 2.4 GHz receiver, passive DualSense and a known-but-untouched G435 rev.1 with a hint.
+        BatteryDeviceView x6; x6.id=L"beken:47"; x6.name=L"Attack Shark X6"; x6.shortName=x6.name;
+        x6.category=DeviceCategory::Mouse; x6.percent=76; x6.isConnected=true; x6.freshness=BatteryFreshness::Fresh;
+        x6.source=BatterySource::Receiver24; x6.updatedAtUnixSec=now-90; x6.forecastText=L"~4 дн."; x6.forecastSamples=6;
+        BatteryDeviceView ds; ds.id=L"ds"; ds.name=L"DualSense"; ds.shortName=ds.name; ds.category=DeviceCategory::Controller;
+        ds.percent=45; ds.isCharging=true; ds.isConnected=true; ds.freshness=BatteryFreshness::Fresh;
+        ds.source=BatterySource::Gamepad; ds.updatedAtUnixSec=now-30;
+        BatteryDeviceView g4; g4.id=L"g435"; g4.name=L"Logitech G435"; g4.shortName=g4.name; g4.category=DeviceCategory::Headset;
+        g4.percent=-1; g4.isConnected=true; g4.freshness=BatteryFreshness::NoData; g4.source=BatterySource::Receiver24;
+        g4.note=L"Ревизия 1: заряд только по Bluetooth";
+        battery.devices = {x6, ds, g4};
+    }
+    if (devicesMode == 3) {
+        // v1.1 Stage 3: AirPods from their BLE advertisement, Wave 2 headsets, a HyperX mouse and an Omni keyboard.
+        BatteryDeviceView pods; pods.id=L"airpods"; pods.name=L"AirPods Pro"; pods.shortName=pods.name;
+        pods.category=DeviceCategory::Headset; pods.percent=70; pods.isConnected=true; pods.freshness=BatteryFreshness::Fresh;
+        pods.source=BatterySource::AppleBle; pods.accuracy=BatteryAccuracy::Coarse; pods.updatedAtUnixSec=now-40;
+        pods.parts=L"Л 80 · П 70 · Кейс 40";
+        BatteryDeviceView nova; nova.id=L"nova7"; nova.name=L"SteelSeries Arctis Nova 7"; nova.shortName=L"Arctis Nova 7";
+        nova.category=DeviceCategory::Headset; nova.percent=62; nova.isCharging=true; nova.isConnected=true;
+        nova.freshness=BatteryFreshness::Fresh; nova.source=BatterySource::Receiver24; nova.updatedAtUnixSec=now-75;
+        BatteryDeviceView haste; haste.id=L"haste2"; haste.name=L"HyperX Pulsefire Haste 2"; haste.shortName=L"Pulsefire Haste 2";
+        haste.category=DeviceCategory::Mouse; haste.percent=48; haste.isConnected=true; haste.freshness=BatteryFreshness::Fresh;
+        haste.source=BatterySource::Receiver24; haste.updatedAtUnixSec=now-110; haste.forecastText=L"~3 дн."; haste.forecastSamples=5;
+        BatteryDeviceView azoth; azoth.id=L"azoth"; azoth.name=L"ROG Azoth"; azoth.shortName=azoth.name;
+        azoth.category=DeviceCategory::Keyboard; azoth.percent=77; azoth.isConnected=true; azoth.freshness=BatteryFreshness::Fresh;
+        azoth.source=BatterySource::Receiver24; azoth.updatedAtUnixSec=now-150; azoth.forecastText=L"~9 дн."; azoth.forecastSamples=4;
+        BatteryDeviceView voidH; voidH.id=L"void"; voidH.name=L"Corsair Void Elite Wireless"; voidH.shortName=L"Void Elite";
+        voidH.category=DeviceCategory::Headset; voidH.percent=15; voidH.isLow=true; voidH.isConnected=true;
+        voidH.freshness=BatteryFreshness::Fresh; voidH.source=BatterySource::Receiver24; voidH.updatedAtUnixSec=now-60;
+        battery.devices = {pods, nova, haste, azoth, voidH};
+    }
+    for(const auto& item:SheetMetrics(devicesMode == 0 ? devices : 0).batteries) {
         BatteryDeviceView d;d.id=item.id;d.name=item.name;d.shortName=item.name;d.percent=item.percent;
         d.category=item.category;d.isConnected=true;d.isCharging=item.isCharging;d.isLow=item.isLow;
         d.freshness=BatteryFreshness::Fresh;d.source=BatterySource::BluetoothLe;d.updatedAtUnixSec=now-120;
@@ -882,6 +924,10 @@ void RenderSheet(const std::filesystem::path& directory) {
             viewConfig.popup.density = view.density;
             popup.ApplySettings(viewConfig);
             PublishSheet(popup, view.playing, 3, view.laptop);
+            // Show the quiet update badge dot on liquid (compact footer), win11 (expanded footer) and solid.
+            if (wcscmp(view.name, L"liquid") == 0 || wcscmp(view.name, L"win11") == 0 || wcscmp(view.name, L"solid") == 0) {
+                popup.SetAvailableUpdateVersion(L"1.2.0");
+            }
             const RectI vMon{0, 0, DipToPx(1600, view.viewDpi), DipToPx(1000, view.viewDpi)};
             const RectI vAnc{vMon.right - DipToPx(260, view.viewDpi), vMon.bottom - DipToPx(44, view.viewDpi),
                              vMon.right - DipToPx(20, view.viewDpi),  vMon.bottom - DipToPx(4, view.viewDpi)};
@@ -893,6 +939,49 @@ void RenderSheet(const std::filesystem::path& directory) {
             Expect(popup.CaptureCanvas(px, w, h) &&
                    SavePixels(px, w, h, directory / (L"popup-" + theme + L"-" + view.name + L".png")),
                    "Sheet popup variant");
+            popup.Hide(); popup.Destroy(); Drain();
+        }
+
+        // 2a. v1.1 Stage 2 device states: empty block with the diagnostics button, 2.4 GHz receivers + hint.
+        for (int mode : {1, 2}) {
+            PopupActions stageActions;
+            stageActions.onExportDiagnostics = []{};
+            PopupWindow popup;
+            popup.Create(GetModuleHandleW(nullptr), RendererMode::GdiOnly, ThemeStyle::LiquidGlassLite, true, stageActions);
+            auto viewConfig = config;
+            viewConfig.themeStyle = ThemeStyle::LiquidGlassLite;
+            viewConfig.appearance.accent = AccentPreset::Cobalt;
+            viewConfig.popup.media = false;
+            popup.ApplySettings(viewConfig);
+            PublishSheet(popup, false, 0, false, mode);
+            popup.ShowAt(anchor, monitor, dpi, false);
+            Drain();
+            std::vector<uint8_t> px; int w = 0, h = 0;
+            Expect(popup.CaptureCanvas(px, w, h) &&
+                   SavePixels(px, w, h, directory / (L"popup-" + theme + (mode == 1 ? L"-nodevices.png" : L"-receivers.png"))),
+                   "Sheet popup Stage 2 devices state");
+            popup.Hide(); popup.Destroy(); Drain();
+        }
+
+        // 2a'. v1.1 Stage 3 devices: AirPods card (L / R / case), Wave 2 headsets, mouse and keyboard;
+        // the dark theme also in the "rich" and "compact" card densities.
+        for (int stageDensity : {1, 2, 0}) {
+            if (!dark && stageDensity != 1) continue;
+            PopupWindow popup;
+            popup.Create(GetModuleHandleW(nullptr), RendererMode::GdiOnly, ThemeStyle::LiquidGlassLite, true);
+            auto viewConfig = config;
+            viewConfig.themeStyle = ThemeStyle::LiquidGlassLite;
+            viewConfig.appearance.accent = AccentPreset::Cobalt;
+            viewConfig.popup.media = false;
+            viewConfig.popup.density = stageDensity;
+            popup.ApplySettings(viewConfig);
+            PublishSheet(popup, false, 0, false, 3);
+            popup.ShowAt(anchor, monitor, dpi, false);
+            Drain();
+            std::vector<uint8_t> px; int w = 0, h = 0;
+            const std::wstring suffix = stageDensity == 2 ? L"-wave2-rich.png" : (stageDensity == 0 ? L"-wave2-compact.png" : L"-wave2.png");
+            Expect(popup.CaptureCanvas(px, w, h) && SavePixels(px, w, h, directory / (L"popup-" + theme + suffix)),
+                   "Sheet popup Stage 3 devices state");
             popup.Hide(); popup.Destroy(); Drain();
         }
 
@@ -966,6 +1055,38 @@ void RenderSheet(const std::filesystem::path& directory) {
                 toast.Destroy();
                 Drain();
             }
+            // Capture unified ToastWindow for new version notification (Quiet Glass + CleanSolid).
+            {
+                ToastWindow updToast;
+                const COLORREF acc = ResolveAccent(AccentPreset::Cobalt, dark);
+                Expect(updToast.Show(GetModuleHandleW(nullptr), ThemeStyle::LiquidGlassLite, ovCfg.appearance,
+                                     CapsuleIconPack::Lucide, dark, false, acc,
+                                     BuildUpdateToastContent(L"1.2.0", {}, {}, 0),
+                                     anchor, monitor, dpi),
+                       "Sheet update ToastWindow glass show");
+                Drain();
+                std::vector<uint8_t> px; int w = 0, h = 0;
+                Expect(updToast.CaptureCanvas(px, w, h) &&
+                       SavePixels(px, w, h, directory / (L"overlay-" + theme + L"-update_toast.png")),
+                       "Sheet update ToastWindow glass capture");
+                updToast.Destroy();
+                Drain();
+
+                AppearanceSettings solidApp = ovCfg.appearance;
+                solidApp.backdrop = BackdropType::Solid;
+                Expect(updToast.Show(GetModuleHandleW(nullptr), ThemeStyle::CleanSolid, solidApp,
+                                     CapsuleIconPack::Lucide, dark, false, acc,
+                                     BuildUpdateToastContent(L"1.2.0", {}, {}, 0),
+                                     anchor, monitor, dpi),
+                       "Sheet update ToastWindow CleanSolid show");
+                Drain();
+                px.clear(); w = 0; h = 0;
+                Expect(updToast.CaptureCanvas(px, w, h) &&
+                       SavePixels(px, w, h, directory / (L"overlay-" + theme + L"-update_toast_solid.png")),
+                       "Sheet update ToastWindow CleanSolid capture");
+                updToast.Destroy();
+                Drain();
+            }
             popup.Hide(); popup.Destroy(); Drain();
         }
 
@@ -982,6 +1103,7 @@ void RenderSheet(const std::filesystem::path& directory) {
         capsule.ApplyLayout({true, CapsuleDensity::Full, false, {0, 0, DipToPx(240, dpi), DipToPx(40, dpi)}, 240}, dpi);
         SettingsUpdateHooks sheetUpd;
         sheetUpd.onCheckNow = []{};
+        sheetUpd.onExportDiagnostics = []{};
         if (settings.Show(GetModuleHandleW(nullptr), capsule.Hwnd(), config, battery,
                           [](const UserConfig&){ return true; }, false, {}, &capsule, {}, {}, true, std::move(sheetUpd))) {
             Drain();
@@ -1482,7 +1604,7 @@ void TestStage8Pass2UiMechanics() {
         radioPopup.Destroy();
         Drain();
 
-        // FocusToastWindow lifetime: 0 GDI/USER leaks after show + destroy.
+        // FocusToastWindow & unified ToastWindow lifetime: 0 GDI/USER leaks after show + destroy.
         {
             const DWORD toastGdi0 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
             const DWORD toastUser0 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
@@ -1494,10 +1616,20 @@ void TestStage8Pass2UiMechanics() {
             Drain();
             toast.Destroy();
             Drain();
+
+            ToastWindow updToast;
+            Expect(updToast.Show(GetModuleHandleW(nullptr), ThemeStyle::CleanSolid, rCfg.appearance,
+                                 CapsuleIconPack::Lucide, false, false, RGB(64, 134, 245),
+                                 BuildUpdateToastContent(L"v1.2.0", {}, {}, 0),
+                                 {1500, 1020, 1760, 1064}, {0, 0, 1920, 1080}, 96),
+                   "ToastWindow update card renders cleanly in CleanSolid");
+            Drain();
+            updToast.Destroy();
+            Drain();
             const DWORD toastGdi1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
             const DWORD toastUser1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
             Expect(toastGdi1 <= toastGdi0 && toastUser1 <= toastUser0,
-                   "FocusToastWindow leaves 0 leaked GDI/USER handles after Destroy");
+                   "FocusToastWindow and ToastWindow leave 0 leaked GDI/USER handles after Destroy");
         }
 
         // Capsule empty space must not show generic "Открыть панель Tamado" tooltip.
@@ -1522,6 +1654,38 @@ void TestStage8Pass2UiMechanics() {
 
     popup.Hide();
     popup.Destroy();
+    Drain();
+}
+
+// Audit C11: CPU / RAM / VRAM switch at once, so an idle PC does not redraw the capsule all day.
+void TestCapsuleNumberAnimationBudget() {
+    if (!SystemAllowsAnimations()) return;  // Windows animations are off (or RDP): nothing fades at all
+    CapsuleWindow capsule;
+    Expect(capsule.Create(GetModuleHandleW(nullptr), RendererMode::GdiOnly, ThemeStyle::LiquidGlassLite,
+                          [](const PanelTarget&) {}, [] {}), "Capsule for the animation budget test");
+    UserConfig cfg;
+    cfg.appearance.animate = true;
+    cfg.appearance.animateNumbers = true;
+    cfg.appearance.musicEqualizer = false;
+    cfg.capsule.vram = true;
+    capsule.ApplySettings(cfg);
+    auto metrics = FixtureMetrics();
+    capsule.UpdateMetrics(metrics);
+    capsule.ApplyLayout({true, CapsuleDensity::Full, false, {1400, 1034, 1680, 1078}, 280}, 96);
+    for (int i = 0; i < 40 && capsule.IsFadeRunning(); ++i) { Drain(); Sleep(20); }
+    Expect(!capsule.IsFadeRunning(), "Capsule settles after its first frame");
+    metrics.cpuPercent = metrics.cpuPercent == 11 ? 12 : 11;
+    metrics.ramPercent = metrics.ramPercent == 21 ? 22 : 21;
+    metrics.vramPercent = metrics.vramPercent == 31 ? 32 : 31;
+    capsule.UpdateMetrics(metrics);
+    Expect(!capsule.IsFadeRunning(), "CPU / RAM / VRAM change without an animation");
+    Expect(!metrics.batteries.empty(), "Fixture has a battery");
+    if (!metrics.batteries.empty()) {
+        metrics.batteries[0].percent = metrics.batteries[0].percent == 41 ? 42 : 41;
+        capsule.UpdateMetrics(metrics);
+        Expect(capsule.IsFadeRunning(), "Battery numbers keep their crossfade");
+    }
+    capsule.Destroy();
     Drain();
 }
 
@@ -1598,6 +1762,7 @@ int wmain(int argc,wchar_t** argv) {
         TestPass4Features();
         TestStage8Pass2UiMechanics();
         TestMultiMonitorCapsulesLifetime();
+        TestCapsuleNumberAnimationBudget();
         if(argc==3&&std::wstring(argv[1])==L"--capture") CaptureMatrix(argv[2]);
         if(argc==3&&std::wstring(argv[1])==L"--sheet") RenderSheet(argv[2]);
     }

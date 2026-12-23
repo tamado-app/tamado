@@ -29,8 +29,8 @@
 <p align="center">
   <sub>
     Прямые ссылки:
-    <a href="https://github.com/tamado-app/tamado/releases/download/v1.0.0/Tamado-1.0.0-win64-setup.exe">Установщик (.exe)</a> ·
-    <a href="https://github.com/tamado-app/tamado/releases/download/v1.0.0/Tamado-1.0.0-win64-portable.zip">Портативная (.zip)</a> ·
+    <a href="https://github.com/tamado-app/tamado/releases/download/v1.1.0/Tamado-1.1.0-win64-setup.exe">Установщик (.exe)</a> ·
+    <a href="https://github.com/tamado-app/tamado/releases/download/v1.1.0/Tamado-1.1.0-win64-portable.zip">Портативная (.zip)</a> ·
     Без прав администратора ·
     <a href="https://github.com/tamado-app/tamado/releases/latest/download/SHA256SUMS.txt">SHA-256</a>
   </sub>
@@ -47,7 +47,7 @@
 ## Что умеет Tamado
 
 - **Капсула на панели задач:** компактно сидит рядом с часами (или на всех мониторах сразу), показывает заряд устройств, нагрузку ПК, живые таймеры и эквалайзер плеера. Выключает микрофон в один клик, светится при включении веб-камеры, регулирует громкость колёсиком мыши и управляет музыкой жестами (**1× пауза · 2× след. · 3× пред.**).
-- **Беспроводные устройства с прогнозом:** показывает заряд мышей, клавиатур и наушников (Bluetooth и ресиверы Logitech) и сам учится предсказывать, на сколько часов или дней его хватит.
+- **Беспроводные устройства с прогнозом:** показывает заряд мышей, клавиатур, наушников и геймпадов — по Bluetooth, через 2.4 ГГц ресиверы популярных брендов (Logitech, Razer, Attack Shark, VGN / VXE, AULA, Rapoo и др.; расширенная поддержка SteelSeries, Corsair, HyperX, ASUS ROG и Glorious в бета-режиме включается в Настройках) и для AirPods / Beats (левый, правый и кейс) — и сам учится предсказывать, на сколько часов или дней его хватит. Если устройства нет в списке, диагностику без личных данных можно собрать в один клик.
 - **Звук, микшер и мини-плеер:** переключение наушников, колонок и микрофона в два клика, отдельная громкость для каждого приложения и мини-плеер с живой обложкой текущего трека.
 - **Режимы «Фокус» и «Не спать»:** встроенный таймер Помодоро со стеклянным мини-уведомлением и мягким звоном + запрет сна ПК и гашения экрана на нужное время с живым отсчётом прямо в капсуле.
 - **Датчики ПК и быстрые действия:** CPU, RAM, температура и загрузка GPU, список самых прожорливых программ по клику, яркость экрана и режимы питания на ноутбуках. Снизу панели — скриншот, запись экрана, переключатели Bluetooth и Wi-Fi, Диспетчер задач и запуск любых ваших программ.
@@ -66,10 +66,10 @@
 
 ## Установка и обновление
 
-1. **Обычная установка ([Tamado-1.0.0-win64-setup.exe](https://github.com/tamado-app/tamado/releases/download/v1.0.0/Tamado-1.0.0-win64-setup.exe)):**
+1. **Обычная установка ([Tamado-1.1.0-win64-setup.exe](https://github.com/tamado-app/tamado/releases/download/v1.1.0/Tamado-1.1.0-win64-setup.exe)):**
    - Ставится без прав администратора в `%LOCALAPPDATA%\Tamado\`.
    - Создаёт ярлык в меню «Пуск», при желании включает автозапуск и аккуратно удаляется через «Параметры Windows → Приложения».
-2. **Портативная версия ([Tamado-1.0.0-win64-portable.zip](https://github.com/tamado-app/tamado/releases/download/v1.0.0/Tamado-1.0.0-win64-portable.zip)):**
+2. **Портативная версия ([Tamado-1.1.0-win64-portable.zip](https://github.com/tamado-app/tamado/releases/download/v1.1.0/Tamado-1.1.0-win64-portable.zip)):**
    - Просто вытащите папку `Tamado` из архива и запустите `Tamado.exe`.
    - Все настройки хранятся внутри этой же папки (`.\data\`) благодаря файлу `tamado.portable`.
 
@@ -91,7 +91,7 @@
 <summary><b>Для разработчиков: архитектура и сборка из исходников</b></summary>
 
 - **Стек:** чистый **C++20 + Win32 + софтверный Direct2D/DirectWrite** — без Electron, WebView2, WinUI 3, `SetParent` в `explorer.exe` и ядерных драйверов (`WinRing0` / `PawnIO`).
-- **Системные API без UAC:** Core Audio (`IAudioSessionManager2`, `IPolicyConfig`), WinRT SMTC, Windows Media Foundation (`MFCreateSensorActivityMonitor` для камеры), `Windows.Devices.Radios` (Bluetooth/Wi-Fi), BLE GATT Battery Service + Bluetooth Classic + Logitech HID++ 2.0, WDDM/NVML/ADL, скрытый `ConPTY` для CLI.
+- **Системные API без UAC:** Core Audio (`IAudioSessionManager2`, `IPolicyConfig`), WinRT SMTC, Windows Media Foundation (`MFCreateSensorActivityMonitor` для камеры), `Windows.Devices.Radios` (Bluetooth/Wi-Fi), BLE GATT Battery Service + Bluetooth Classic + Logitech HID++ 2.0, WDDM/NVML + AMD ADLX / Intel Level Zero (только чтение температуры), скрытый `ConPTY` для CLI.
 - **Подробная архитектура:** [docs/02-architecture.md](docs/02-architecture.md) · **Дизайн-система:** [DESIGN.md](DESIGN.md).
 
 **Требования для сборки:** Windows 11 (x64), Visual Studio 2022 / 2026 (*Desktop development with C++*, MSVC + CMake + Ninja).
@@ -101,7 +101,7 @@
 pwsh -NoProfile -File scripts/check.ps1
 
 # Упаковка релиза (setup.exe, portable.zip, SHA256SUMS.txt)
-pwsh -NoProfile -File scripts/package-release.ps1 -Version 1.0.0
+pwsh -NoProfile -File scripts/package-release.ps1 -Version 1.1.0
 ```
 
 </details>

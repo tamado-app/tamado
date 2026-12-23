@@ -5,6 +5,7 @@
 #include <wincrypt.h>
 
 #include "ai/AiQuotaLogic.h"
+#include "app/SystemPaths.h"
 
 namespace tamado {
 
@@ -42,24 +43,14 @@ std::wstring EscapePowerShellSingleQuoted(const std::wstring& text) {
 }
 
 std::wstring FindPowerShellHost() {
-    wchar_t found[MAX_PATH]{};
-    if (SearchPathW(nullptr, L"pwsh.exe", nullptr, static_cast<DWORD>(std::size(found)), found, nullptr) > 0) {
-        return found;
-    }
-    if (SearchPathW(nullptr, L"powershell.exe", nullptr, static_cast<DWORD>(std::size(found)), found, nullptr) > 0) {
-        return found;
-    }
-    return L"powershell.exe";
+    const std::wstring pwsh = FindOnPath(L"pwsh.exe");
+    return pwsh.empty() ? SystemToolPath(L"WindowsPowerShell\\v1.0\\powershell.exe") : pwsh;
 }
 
 } // namespace
 
 std::wstring FindAgyCliPath() {
-    wchar_t found[MAX_PATH]{};
-    const DWORD length = SearchPathW(nullptr, L"agy.exe", nullptr, static_cast<DWORD>(std::size(found)), found, nullptr);
-    if (length > 0 && length < std::size(found)) {
-        return found;
-    }
+    if (const std::wstring found = FindOnPath(L"agy.exe"); !found.empty()) return found;
     const std::wstring localApp = GetEnvW(L"LOCALAPPDATA");
     if (!localApp.empty()) {
         for (const wchar_t* suffix : {L"\\agy\\bin\\agy.exe", L"\\Programs\\Antigravity\\bin\\agy.exe"}) {
@@ -106,10 +97,7 @@ std::wstring FindCodexInExtensionsRoot(const std::wstring& extensionsDir) {
 }
 
 std::wstring FindCodexCliPath() {
-    wchar_t found[MAX_PATH]{};
-    if (SearchPathW(nullptr, L"codex.exe", nullptr, static_cast<DWORD>(std::size(found)), found, nullptr) > 0) {
-        return found;
-    }
+    if (const std::wstring found = FindOnPath(L"codex.exe"); !found.empty()) return found;
 
     const std::wstring localApp = GetEnvW(L"LOCALAPPDATA");
     if (!localApp.empty()) {
@@ -127,9 +115,7 @@ std::wstring FindCodexCliPath() {
 
     std::vector<std::wstring> npmDirs;
     for (const wchar_t* wrapper : {L"codex.cmd", L"codex.ps1"}) {
-        if (SearchPathW(nullptr, wrapper, nullptr, static_cast<DWORD>(std::size(found)), found, nullptr) > 0) {
-            npmDirs.push_back(DirectoryOf(found));
-        }
+        if (const std::wstring found = FindOnPath(wrapper); !found.empty()) npmDirs.push_back(DirectoryOf(found));
     }
     const std::wstring appData = GetEnvW(L"APPDATA");
     if (!appData.empty()) {
@@ -174,8 +160,7 @@ bool HasAnySupportedAiCliInstalled() {
     if (!FindCodexCliPath().empty() || !FindAgyCliPath().empty()) {
         return true;
     }
-    wchar_t found[MAX_PATH]{};
-    return SearchPathW(nullptr, L"opencode.exe", nullptr, static_cast<DWORD>(std::size(found)), found, nullptr) > 0;
+    return !FindOnPath(L"opencode.exe").empty();
 }
 
 std::wstring BuildAiCliSetupPowerShellScript(
@@ -279,7 +264,7 @@ bool LaunchAiCliSetupInteractive(
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(
-            nullptr,
+            psHost.c_str(),
             mutableCmd.data(),
             nullptr,
             nullptr,

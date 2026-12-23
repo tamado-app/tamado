@@ -1217,6 +1217,55 @@ void SoftD2DCanvas::DrawQuickActionIcon(
     geo->Release();
 }
 
+// Fallback letter badge when an embedded provider icon resource is unavailable.
+void SoftD2DCanvas::DrawLetterBadge(char letter, float cx, float cy, float size, D2D1_COLOR_F color, bool filledDisc, bool dark) {
+    if (!d2dFactory_) return;
+    const float r = size * 0.48f;
+    D2D1_COLOR_F ink = color;
+    float letterR = r * 0.50f;
+    if (filledDisc) {
+        const bool g = letter == 'G';
+        const D2D1_COLOR_F disc = g ? (dark ? D2DColor(172, 150, 248) : D2DColor(108, 78, 208))
+                                    : (dark ? D2DColor(214, 222, 236) : D2DColor(56, 68, 90));
+        FillCircle(cx, cy, r, disc);
+        ink = dark ? D2DColor(20, 22, 34) : D2DColor(255, 255, 255);
+    } else {
+        ID2D1SolidColorBrush* ring = nullptr;
+        if (SUCCEEDED(target_->CreateSolidColorBrush(color, &ring)) && ring) {
+            const float sw = std::max(1.0f, size * 0.085f);
+            target_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r - sw * 0.5f, r - sw * 0.5f), ring, sw);
+            ring->Release();
+        }
+        letterR = r * 0.44f;
+    }
+
+    // "C": an arc open to the right (about 45 degrees each way); "G" adds the bar to its lower end.
+    ID2D1PathGeometry* geo = nullptr;
+    if (FAILED(d2dFactory_->CreatePathGeometry(&geo)) || !geo) return;
+    ID2D1GeometrySink* sink = nullptr;
+    if (SUCCEEDED(geo->Open(&sink)) && sink) {
+        const float k = 0.7071f * letterR;
+        sink->BeginFigure(D2D1::Point2F(cx + k, cy - k), D2D1_FIGURE_BEGIN_HOLLOW);
+        const D2D1_POINT_2F end = letter == 'G' ? D2D1::Point2F(cx + letterR, cy + letterR * 0.12f) : D2D1::Point2F(cx + k, cy + k);
+        sink->AddArc(D2D1::ArcSegment(end, D2D1::SizeF(letterR, letterR), 0.0f,
+                                      D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_LARGE));
+        if (letter == 'G') sink->AddLine(D2D1::Point2F(cx + letterR * 0.15f, cy + letterR * 0.12f));
+        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+        sink->Close();
+        sink->Release();
+    }
+    ID2D1SolidColorBrush* br = nullptr;
+    if (SUCCEEDED(target_->CreateSolidColorBrush(ink, &br)) && br) {
+        ID2D1StrokeStyle* style = nullptr;
+        d2dFactory_->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                                                                   D2D1_LINE_JOIN_ROUND), nullptr, 0, &style);
+        target_->DrawGeometry(geo, br, std::max(1.2f, size * 0.115f), style);
+        if (style) style->Release();
+        br->Release();
+    }
+    geo->Release();
+}
+
 void SoftD2DCanvas::DrawAiProviderIcon(
     const char* providerId,
     float cx,
@@ -1269,6 +1318,8 @@ void SoftD2DCanvas::DrawAiProviderIcon(
                 return;
             }
         }
+        DrawLetterBadge(isGemini ? 'G' : 'C', cx, cy, size, color, originalColor, dark);
+        return;
     }
 
     const float r = size * 0.48f;

@@ -2,8 +2,8 @@ Third-Party Licenses & Notices — Tamado
 =========================================
 
 Tamado is licensed under the GNU General Public License v3.0 (see LICENSE).
-It bundles the following open-source fonts and vector icon subsets under
-GPL-3.0-compatible licenses:
+It bundles the following open-source fonts, vector icon subsets and minimal
+GPU driver SDK header subsets under GPL-3.0-compatible licenses:
 
 ------------------------------------------------------------------------------
 1. Inter Font Family (v4.1 — Regular, Medium, SemiBold)
@@ -86,12 +86,69 @@ GPL-3.0-compatible licenses:
 ------------------------------------------------------------------------------
 
 ------------------------------------------------------------------------------
+7. AMD ADLX SDK (minimal header subset: src/sensors/vendor/AdlxMinimal.h)
+   Upstream: https://github.com/GPUOpen-LibrariesAndSDKs/ADLX (SDK/Include, v2.0.0.125)
+   License: MIT License
+   Used only to read the GPU temperature from the AMD driver's amdadlx64.dll,
+   loaded at run time from System32 when an AMD GPU is present (not bundled).
+
+   Copyright Advanced Micro Devices, Inc. All rights reserved.
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.
+------------------------------------------------------------------------------
+
+------------------------------------------------------------------------------
+8. oneAPI Level Zero (minimal header subset: src/sensors/vendor/LevelZeroMinimal.h)
+   Upstream: https://github.com/oneapi-src/level-zero (include/ze_api.h, zes_api.h, v1.22)
+   License: MIT License
+   Used only to read the GPU temperature through the Intel driver's ze_loader.dll,
+   loaded at run time from System32 when an Intel GPU is present (not bundled).
+
+   Copyright (C) 2019-2026 Intel Corporation
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.
+------------------------------------------------------------------------------
+
+------------------------------------------------------------------------------
 Trademarks & Third-Party Brands
 ------------------------------------------------------------------------------
 Microsoft, Windows, Windows 11, and Segoe UI Variable are trademarks of
 Microsoft Corporation. OpenAI and Codex are trademarks of OpenAI. Google and
 Gemini are trademarks of Google LLC. Logitech is a trademark of Logitech
-International S.A.
+International S.A. AMD and Radeon are trademarks of Advanced Micro Devices, Inc.
+Intel is a trademark of Intel Corporation.
 
 Brand icons bundled for optional AI tool status display are used solely for
 identification of the respective user-installed tools. Tamado is an independent

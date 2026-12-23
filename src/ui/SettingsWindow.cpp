@@ -486,6 +486,19 @@ public:
         Render();
     }
 
+    void FocusUpdatesSection() {
+        SelectPage(5);
+        for (const auto& g : groups_) {
+            if (g.title == L"ОБНОВЛЕНИЯ") {
+                const float desired = std::max(0.0f, g.cardRect.top - DipF(36.0f));
+                scrollTarget_ = std::clamp(desired, 0.0f, maxScroll_);
+                scrollCurrent_ = scrollTarget_;
+                Render();
+                break;
+            }
+        }
+    }
+
     int CurrentPage() const { return page_; }
 
     void SetSearchQuery(const std::wstring& query) {
@@ -1017,7 +1030,7 @@ private:
                 }));
             animG.rows.push_back(makeToggle(
                 0, L"appearance.animateNumbers", L"Перетекание цифр",
-                L"Мягкое обновление значений CPU, громкости, заряда и ИИ-лимитов",
+                L"Мягкое обновление громкости, заряда и ИИ-лимитов, а в панели — и датчиков",
                 L"анимация цифр перетекание",
                 config_.appearance.animateNumbers, [this](bool v) {
                     UserConfig next = config_;
@@ -1287,7 +1300,10 @@ private:
                     case PopupBlockId::Audio:    next.popup.audio = v; break;
                     case PopupBlockId::Media:    next.popup.media = v; break;
                     case PopupBlockId::Devices:  next.batteriesShowInPopup = v; if (v) next.batteriesEnabled = true; break;
-                    case PopupBlockId::AiQuotas: next.aiQuotasShowInPopup = v; if (v) next.aiQuotasEnabled = true; break;
+                    case PopupBlockId::AiQuotas:
+                        next.aiQuotasShowInPopup = v;
+                        if (v) { next.aiQuotasEnabled = true; next.aiQuotasManualOptIn = true; }
+                        break;
                     case PopupBlockId::Sensors:  next.popup.sensors = v; break;
                     }
                     Commit(std::move(next));
@@ -1363,6 +1379,34 @@ private:
                 config_.logitechHidppEnabled, [this](bool v) {
                     UserConfig next = config_; next.logitechHidppEnabled = v; Commit(std::move(next));
                 }, config_.batteriesEnabled));
+            batG.rows.push_back(makeToggle(
+                3, L"dev.wireless", L"Донглы 2.4 ГГц и геймпады",
+                L"Attack Shark, VGN, AULA, Razer, Rapoo, Logitech G435, DualSense, Xbox — только чтение заряда",
+                L"2.4 донгл ресивер attack shark vgn aula razer rapoo dualsense xbox геймпад",
+                config_.wirelessHidEnabled, [this](bool v) {
+                    UserConfig next = config_; next.wirelessHidEnabled = v; Commit(std::move(next));
+                }, config_.batteriesEnabled));
+            batG.rows.push_back(makeToggle(
+                3, L"dev.wirelessExp", L"Расширенная поддержка USB-донглов (бета)",
+                L"SteelSeries, Corsair, HyperX, ASUS ROG, Glorious, EVision — включите, если устройство не определилось",
+                L"бета расширенная донгл steelseries corsair hyperx asus rog glorious cherry evision royuan machenike",
+                config_.wirelessExperimentalEnabled, [this](bool v) {
+                    UserConfig next = config_; next.wirelessExperimentalEnabled = v; Commit(std::move(next));
+                }, config_.batteriesEnabled && config_.wirelessHidEnabled));
+            batG.rows.push_back(makeToggle(
+                3, L"dev.gamePause", L"Пауза опроса в полноэкранных играх",
+                L"Не обращаться к донглам во время игры: 4K/8K мыши без рывков",
+                L"игра полноэкранный пауза опрос 8k 4k мышь статтер",
+                config_.batteryPauseInFullscreen, [this](bool v) {
+                    UserConfig next = config_; next.batteryPauseInFullscreen = v; Commit(std::move(next));
+                }, config_.batteriesEnabled));
+            batG.rows.push_back(makeToggle(
+                3, L"dev.appleBle", L"Наушники Apple (AirPods / Beats)",
+                L"Заряд левого, правого и кейса по сигналу самих наушников — только пока они подключены",
+                L"airpods beats apple наушники кейс левый правый bluetooth",
+                config_.appleBleEnabled, [this](bool v) {
+                    UserConfig next = config_; next.appleBleEnabled = v; Commit(std::move(next));
+                }, config_.batteriesEnabled));
 
             auto& forecastG = addGroup(L"ПОРОГ И ПРОГНОЗ");
             forecastG.rows.push_back(makeSlider(
@@ -1381,7 +1425,7 @@ private:
                 }, config_.batteriesEnabled));
             forecastG.rows.push_back(makeToggle(
                 3, L"dev.forecast", L"Умный прогноз времени работы",
-                L"Сам обучается на реальных падениях % и хранит локальную модель без логов",
+                L"Учится на реальном расходе батареи и оценивает оставшееся время работы на этом ПК",
                 L"прогноз время работы батарея обучение",
                 config_.batteryForecastEnabled, [this](bool v) {
                     UserConfig next = config_; next.batteryForecastEnabled = v; Commit(std::move(next));
@@ -1396,6 +1440,19 @@ private:
                 empty.title = L"Устройства с датчиком заряда пока не обнаружены";
                 empty.subtitle = L"Подключите беспроводную мышь, клавиатуру или гарнитуру — они появятся здесь автоматически.";
                 listG.rows.push_back(std::move(empty));
+                if (updateHooks_.onExportDiagnostics) {
+                    SettingsRow dr;
+                    dr.key = L"dev.diag";
+                    dr.page = 3;
+                    dr.kind = RowKind::ActionButtons;
+                    dr.subtitle = L"Донгл 2.4 ГГц не определился? Соберите безопасный отчёт и приложите его на GitHub.";
+                    dr.keywords = L"диагностика донгл не найден отчёт github";
+                    dr.buttons = {
+                        {L"dev.diag.export", L"Собрать диагностику", icons::IconId::Search, true, false, true, L"",
+                         [this]() { if (updateHooks_.onExportDiagnostics) updateHooks_.onExportDiagnostics(); }}
+                    };
+                    listG.rows.push_back(std::move(dr));
+                }
             } else {
                 for (size_t i = 0; i < devices_.size(); ++i) {
                     const auto& d = devices_[i];
@@ -1426,6 +1483,7 @@ private:
             auto setProviderEnabled = [&](const char* id, bool v) {
                 UserConfig next = config_;
                 for (auto& p : next.aiProviders) if (p.id == id) p.enabled = v;
+                if (v) next.aiQuotasManualOptIn = true;  // explicit choice: show the block even without a CLI
                 Commit(std::move(next));
             };
 
@@ -1435,7 +1493,9 @@ private:
                 L"Пароли и токены не хранятся — используются только локальные сессии CLI",
                 L"ии квоты лимиты ai codex gemini antigravity opencode",
                 config_.aiQuotasEnabled, [this](bool v) {
-                    UserConfig next = config_; next.aiQuotasEnabled = v; Commit(std::move(next));
+                    UserConfig next = config_; next.aiQuotasEnabled = v;
+                    if (v) next.aiQuotasManualOptIn = true;
+                    Commit(std::move(next));
                 }));
             srcG.rows.push_back(makeToggle(
                 4, L"ai.inCapsule", L"Показывать в капсуле", nullptr,
@@ -1445,7 +1505,9 @@ private:
             srcG.rows.push_back(makeToggle(
                 4, L"ai.inPopup", L"Показывать в панели", nullptr,
                 L"ии лимит панель", config_.aiQuotasShowInPopup, [this](bool v) {
-                    UserConfig next = config_; next.aiQuotasShowInPopup = v; Commit(std::move(next));
+                    UserConfig next = config_; next.aiQuotasShowInPopup = v;
+                    if (v) next.aiQuotasManualOptIn = true;
+                    Commit(std::move(next));
                 }, config_.aiQuotasEnabled));
 
             auto findAiSnap = [&](const char* id) -> const AiProviderSnapshot* {
@@ -1529,17 +1591,17 @@ private:
                 int ocIdx = 0;
                 for (const auto& p : config_.aiProviders) {
                     if (p.id == "opencode") {
-                        ocIdx = p.source == "zen-payg" ? 1 : p.source == "local-sqlite" ? 2 : 0;
+                        ocIdx = p.source == "local-sqlite" ? 1 : 0;
                     }
                 }
                 srcG.rows.push_back(makeSegmented(
                     4, L"ai.opencodeSrc", L"Источник OpenCode", nullptr,
-                    L"opencode источник go zen payg локально",
-                    {L"Go", L"Zen PAYG", L"Локально"}, ocIdx, [this](int idx) {
-                        static constexpr const char* kSrc[] = {"go-api", "zen-payg", "local-sqlite"};
+                    L"opencode источник go локально",
+                    {L"Go", L"Локально"}, ocIdx, [this](int idx) {
+                        static constexpr const char* kSrc[] = {"go-api", "local-sqlite"};
                         UserConfig next = config_;
                         for (auto& p : next.aiProviders) {
-                            if (p.id == "opencode") p.source = kSrc[std::clamp(idx, 0, 2)];
+                            if (p.id == "opencode") p.source = kSrc[std::clamp(idx, 0, 1)];
                         }
                         Commit(std::move(next));
                     }, config_.aiQuotasEnabled));
@@ -1636,6 +1698,16 @@ private:
                 config_.checkUpdatesDaily, [this](bool v) {
                     UserConfig next = config_; next.checkUpdatesDaily = v; Commit(std::move(next));
                 }));
+            updG.rows.push_back(makeToggle(
+                5, L"gen.updateToast", L"Показывать уведомление о новой версии",
+                L"Одно тихое сообщение на релиз; молчит в полноэкранных играх и видео",
+                L"уведомление тост обновление новая версия релиз тихо полноэкранный",
+                config_.notifications.enabled && config_.notifications.updates, [this](bool v) {
+                    UserConfig next = config_;
+                    next.notifications.updates = v;
+                    if (v) next.notifications.enabled = true;
+                    Commit(std::move(next));
+                }));
             {
                 const bool busy = updateState_.status == UpdateStatus::Checking ||
                                   updateState_.status == UpdateStatus::Downloading ||
@@ -1680,6 +1752,22 @@ private:
                      [this]() { ShellExecuteW(hwnd_, L"open", GetAppDataDir().c_str(), nullptr, nullptr, SW_SHOWNORMAL); }}
                 };
                 bkG.rows.push_back(std::move(br));
+            }
+
+            if (updateHooks_.onExportDiagnostics) {
+                auto& diagG = addGroup(L"ДИАГНОСТИКА");
+                SettingsRow dr;
+                dr.key = L"gen.diag";
+                dr.page = 5;
+                dr.kind = RowKind::ActionButtons;
+                dr.subtitle = L"Отчёт для GitHub без личных данных: донглы и HID-устройства, звук, экраны, видеокарта. "
+                              L"Перед отправкой его можно прочитать.";
+                dr.keywords = L"диагностика экспорт отчёт github ошибка донгл устройство";
+                dr.buttons = {
+                    {L"gen.diag.export", L"Экспорт диагностики", icons::IconId::Download, true, false, true, L"",
+                     [this]() { if (updateHooks_.onExportDiagnostics) updateHooks_.onExportDiagnostics(); }}
+                };
+                diagG.rows.push_back(std::move(dr));
             }
 
             auto& aboutG = addGroup(L"О ПРОГРАММЕ");
@@ -3581,6 +3669,10 @@ private:
             next.capsule.batteryCount = def.capsule.batteryCount;
             next.capsule.lowBatteryOnly = def.capsule.lowBatteryOnly;
             next.logitechHidppEnabled = def.logitechHidppEnabled;
+            next.wirelessHidEnabled = def.wirelessHidEnabled;
+            next.wirelessExperimentalEnabled = def.wirelessExperimentalEnabled;
+            next.batteryPauseInFullscreen = def.batteryPauseInFullscreen;
+            next.appleBleEnabled = def.appleBleEnabled;
             next.batteryLowThreshold = def.batteryLowThreshold;
             next.batteryPollPreset = def.batteryPollPreset;
             next.batteryForecastEnabled = def.batteryForecastEnabled;
@@ -3593,6 +3685,7 @@ private:
             next.aiQuotasEnabled = def.aiQuotasEnabled;
             next.aiQuotasShowInCapsule = def.aiQuotasShowInCapsule;
             next.aiQuotasShowInPopup = def.aiQuotasShowInPopup;
+            next.aiQuotasManualOptIn = def.aiQuotasManualOptIn;
             next.aiQuotasPollMinutes = def.aiQuotasPollMinutes;
             next.aiProviders = def.aiProviders;
             next.capsuleQuotaProvider = def.capsuleQuotaProvider;
@@ -3604,6 +3697,7 @@ private:
         case 5:
             next.sensorPollPreset = def.sensorPollPreset;
             next.checkUpdatesDaily = def.checkUpdatesDaily;
+            next.notifications.updates = def.notifications.updates;
             break;
         default:
             return;
@@ -4322,6 +4416,13 @@ void SettingsWindow::SelectPage(int pageIndex) {
     if (!hwnd_) return;
     if (auto* session = reinterpret_cast<SettingsSession*>(GetWindowLongPtrW(hwnd_, GWLP_USERDATA))) {
         session->SelectPage(pageIndex);
+    }
+}
+
+void SettingsWindow::FocusUpdatesSection() {
+    if (!hwnd_) return;
+    if (auto* session = reinterpret_cast<SettingsSession*>(GetWindowLongPtrW(hwnd_, GWLP_USERDATA))) {
+        session->FocusUpdatesSection();
     }
 }
 

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "battery/wireless/WirelessProtocols.h"
+
 namespace tamado::hidpp {
 
 std::array<uint8_t, 20> BuildHidpp20Request(
@@ -117,6 +119,61 @@ bool ParseUnifiedBattery1004(const uint8_t* resp, size_t len, HidppBatteryInfo& 
     out.percent = pct;
     out.isCharging = (chargingStatus >= 1 && chargingStatus <= 4);
     out.accuracy = acc;
+    out.valid = true;
+    return true;
+}
+
+bool ParseUnifiedBatteryCapabilities1004(const uint8_t* resp, size_t len, UnifiedBatteryCaps& out) {
+    out = {};
+    if (!resp || len < 7) return false;
+    out.supportedLevels = static_cast<uint8_t>(resp[4] & 0x0F);
+    out.hasStateOfCharge = (resp[5] & 0x02) != 0;
+    out.valid = true;
+    return true;
+}
+
+bool ParseUnifiedBattery1004(const uint8_t* resp, size_t len, HidppBatteryInfo& out, const UnifiedBatteryCaps& caps) {
+    if (!caps.valid) return ParseUnifiedBattery1004(resp, len, out);
+    out = {};
+    if (!resp || len < 7) return false;
+    const uint8_t soc = resp[4];
+    const uint8_t levelFlags = static_cast<uint8_t>(resp[5] & 0x0F);
+    const uint8_t chargingStatus = resp[6];
+    if (chargingStatus >= 5) return false;
+
+    int pct = -1;
+    BatteryAccuracy acc = BatteryAccuracy::Coarse;
+    if (caps.hasStateOfCharge && soc > 0 && soc <= 100) {
+        pct = soc;
+        acc = BatteryAccuracy::Exact;
+    } else if (levelFlags & 0x08) {
+        pct = 90;
+    } else if (levelFlags & 0x04) {
+        pct = 60;
+    } else if (levelFlags & 0x02) {
+        pct = 20;
+    } else if (levelFlags & 0x01) {
+        pct = 5;
+    }
+    if (pct < 0) return false;
+    out.percent = pct;
+    out.isCharging = (chargingStatus >= 1 && chargingStatus <= 4);
+    out.accuracy = acc;
+    out.valid = true;
+    return true;
+}
+
+bool ParseAdcMeasurement1F20(const uint8_t* resp, size_t len, HidppBatteryInfo& out) {
+    out = {};
+    if (!resp || len < 7) return false;
+    const int mv = (static_cast<int>(resp[4]) << 8) | resp[5];
+    const uint8_t flags = resp[6];
+    if (!(flags & 0x01)) return false;  // headset off / no measurement: not 0 %
+    const int pct = wireless::LipoMillivoltsToPercent(mv);
+    if (pct < 0) return false;
+    out.percent = pct;
+    out.isCharging = (flags & 0x02) != 0;
+    out.accuracy = BatteryAccuracy::Coarse;
     out.valid = true;
     return true;
 }

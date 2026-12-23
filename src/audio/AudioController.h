@@ -8,13 +8,19 @@
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 
+#include "audio/AudioNaming.h"
+
 namespace tamado {
 
 struct AudioDeviceInfo {
     std::wstring id;
-    std::wstring name;
+    std::wstring name;       // full PKEY_Device_FriendlyName, for tooltips
     bool isDefaultConsole = false;
     bool isDefaultComms = false;
+    // Appended last so {id, name, console, comms} initializers keep working.
+    std::wstring shortName;  // normalized label for buttons and lists ("G435" instead of "Наушники гар...")
+    AudioFormFactor formFactor = AudioFormFactor::Unknown;
+    AudioBus bus = AudioBus::Other;
 };
 
 struct AudioAppSession {
@@ -36,9 +42,12 @@ struct AudioSnapshot {
     bool hasMic = false;
     bool hasActivePlayback = false;
     std::wstring defaultOutputId;
-    std::wstring defaultOutputName;
+    std::wstring defaultOutputName;       // full names
+    std::wstring defaultOutputShortName;  // short labels
+    AudioFormFactor defaultOutputFormFactor = AudioFormFactor::Unknown;
     std::wstring defaultInputId;
     std::wstring defaultInputName;
+    std::wstring defaultInputShortName;
 };
 
 class AudioController {
@@ -51,10 +60,15 @@ public:
     AudioController(const AudioController&) = delete;
     AudioController& operator=(const AudioController&) = delete;
 
-    bool Initialize(ChangeCallback onChanged);
+    // onDeviceArrived: an audio endpoint appeared or became active (e.g. Bluetooth headphones connected).
+    // onLevels: only a volume or mute changed (a call app may do this several times a second).
+    bool Initialize(ChangeCallback onChanged, ChangeCallback onDeviceArrived = {}, ChangeCallback onLevels = {});
     void Shutdown();
 
     AudioSnapshot QuerySnapshot(bool includeSessions = false);
+    // Re-reads only the master level and the mute flags through the cached endpoints: no device enumeration.
+    // True when something in `snap` changed.
+    bool UpdateLevels(AudioSnapshot& snap);
     std::vector<AudioAppSession> QueryAppSessions();
     bool HasActivePlayback();
     bool SetDefaultOutput(const std::wstring& deviceId);

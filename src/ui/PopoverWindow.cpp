@@ -127,11 +127,13 @@ bool PopoverWindow::Create(
 
     if (!hwnd_) return false;
     systemMotion_ = SystemAllowsAnimations();
+    tooltip_.Create(hInstance);
     return true;
 }
 
 void PopoverWindow::Destroy() {
     Hide(false);
+    tooltip_.Destroy();
     canvas_.Release();
     if (hwnd_) {
         DestroyWindow(hwnd_);
@@ -142,6 +144,7 @@ void PopoverWindow::Destroy() {
 void PopoverWindow::RefreshBackdrop(const RECT& screenRect) {
     backdropValid_ = false;
     backdropPbgra_.clear();
+    backdropPbgra_.shrink_to_fit();
     backdropW_ = 0;
     backdropH_ = 0;
     if ((themeStyle_ != ThemeStyle::LiquidGlassLite && themeStyle_ != ThemeStyle::LiquidGlass) ||
@@ -176,6 +179,7 @@ void PopoverWindow::Configure(
     accent_ = accent;
     systemMotion_ = SystemAllowsAnimations();
     canvas_.SetFontFamily(appearance_.fontFamily);
+    tooltip_.Configure(style, dark, highContrast, accent, appearance_.fontFamily, appearance_.animate, appearance_.textScale);
     if (themeStyle_ != ThemeStyle::LiquidGlassLite && themeStyle_ != ThemeStyle::LiquidGlass) {
         backdropValid_ = false;
         backdropPbgra_.clear();
@@ -304,6 +308,21 @@ void PopoverWindow::UpdateState(const PopoverState& state) {
         windowRect_ = ComputePopoverRect(anchorScreen_, popupScreen_, monitorRect_, width_, height_, DipToPx(6, dpi_));
         width_ = windowRect_.right - windowRect_.left;
         height_ = windowRect_.bottom - windowRect_.top;
+        if (themeStyle_ == ThemeStyle::LiquidGlassLite || themeStyle_ == ThemeStyle::LiquidGlass) {
+            BOOL cloak = TRUE;
+            DwmSetWindowAttribute(hwnd_, DWMWA_CLOAK, &cloak, sizeof(cloak));
+            DwmFlush();
+            RefreshBackdrop(windowRect_);
+            useBackdrop_ = ApplyPopupWindowStyle(
+                hwnd_, dark_, IsTransparencyEnabled(), highContrast_,
+                appearance_.backdrop, themeStyle_, appearance_.tintPercent, backdropValid_);
+            PositionWindow(SWP_NOACTIVATE);
+            Render();
+            DwmFlush();
+            cloak = FALSE;
+            DwmSetWindowAttribute(hwnd_, DWMWA_CLOAK, &cloak, sizeof(cloak));
+            return;
+        }
         PositionWindow(SWP_NOACTIVATE);
     }
     Render();
@@ -324,6 +343,7 @@ void PopoverWindow::Hide(bool notifyParent) {
     }
     hoveredIndex_ = -1;
     trackingMouse_ = false;
+    tooltip_.Hide();
     const bool wasVisible = visible_;
     visible_ = false;
     kind_ = PopoverKind::None;
@@ -335,7 +355,10 @@ void PopoverWindow::Hide(bool notifyParent) {
     if (releaseResourcesOnHide_) {
         backdropValid_ = false;
         backdropPbgra_.clear();
+        backdropPbgra_.shrink_to_fit();
         backdropW_ = backdropH_ = 0;
+        targets_.clear();
+        targets_.shrink_to_fit();
         canvas_.Release();
     }
     if (notifyParent && callbacks_.onDismiss) {
@@ -598,7 +621,9 @@ int PopoverWindow::LayoutContent(bool draw) {
             for (const auto& dev : devices) {
                 const bool isActive = isOut ? (dev.id == state_.audio.defaultOutputId) : dev.isDefaultConsole;
                 // Checkmark on the right keeps every device label strictly on one left vertical axis.
-                menuRow(bx - px(8), y, bw + px(16), rowH, ShortenDeviceName(dev.name), isActive,
+                // Short label; the full Windows name appears as a tooltip on hover.
+                const std::wstring label = dev.shortName.empty() ? ShortenDeviceName(dev.name) : dev.shortName;
+                menuRow(bx - px(8), y, bw + px(16), rowH, label, isActive,
                         isOut ? HitKind::OutputDevice : HitKind::InputDevice, dev.id,
                         isOut ? icons::IconId::Headphones : icons::IconId::Mic, false, true);
                 y += rowH;
@@ -1141,12 +1166,25 @@ int PopoverWindow::LayoutContent(bool draw) {
         if (draw) {
             fill(stripR, 9.f, pal.surface.subCard, highContrast_ ? fg : D2D1::ColorF(0, 0, 0, 0));
         }
-        const int halfW = gw / 2;
-        drawIcon(icons::IconId::HardDrive, rect(gx, y, px(15), stripH), muted, 13.f);
+        // Disk on the left (sized to its actual text, not a rigid 40%), network on the right so
+        // speeds like "↓ 12.4 МБ/с  ↑ 11 КБ/с" are never ellipsized.
         const std::wstring diskStr = s.diskPercent >= 0 ? (L"Диск " + percent(s.diskPercent)) : L"Диск —";
-        text(diskStr, rect(gx + px(20), y, halfW - px(20), stripH), fg, 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, false, true);
+        const int diskTextW = draw ? (measure(diskStr, 11.5f, DWRITE_FONT_WEIGHT_MEDIUM) + px(4)) : px(64);
+        const int diskGroupW = std::min(gw * 42 / 100, px(20) + diskTextW);
+        drawIcon(icons::IconId::HardDrive, rect(gx, y, px(15), stripH), muted, 13.f);
+        text(diskStr, rect(gx + px(20), y, std::max(px(28), diskGroupW - px(20)), stripH), fg, 11.5f, DWRITE_FONT_WEIGHT_MEDIUM, false, true);
         const std::wstring netStr = L"↓ " + FormatNetworkSpeed(s.netDownBytesPerSec) + L"  ↑ " + FormatNetworkSpeed(s.netUpBytesPerSec);
-        text(netStr, rect(gx + halfW, y, gw - halfW, stripH), muted, 11.f, DWRITE_FONT_WEIGHT_MEDIUM, true, true);
+        const int maxNetTextW = std::max(px(40), gw - diskGroupW - px(24));
+        float netFont = 11.f;
+        int netNeed = draw ? (measure(netStr, netFont, DWRITE_FONT_WEIGHT_MEDIUM) + px(4)) : maxNetTextW;
+        if (draw && netNeed > maxNetTextW) {
+            netFont = 10.5f;
+            netNeed = measure(netStr, netFont, DWRITE_FONT_WEIGHT_MEDIUM) + px(4);
+        }
+        const int netTextW = std::clamp(netNeed, px(40), maxNetTextW);
+        const int netTextX = gx + gw - netTextW;
+        drawIcon(icons::IconId::Network, rect(netTextX - px(19), y, px(15), stripH), muted, 13.f);
+        text(netStr, rect(netTextX, y, netTextW, stripH), fg, netFont, DWRITE_FONT_WEIGHT_MEDIUM, true, true);
         y += stripH + px(8);
 
         // 2. GPU + VRAM + Temperature card (identical inner grid gx..gx+gw)
@@ -1193,7 +1231,9 @@ int PopoverWindow::LayoutContent(bool draw) {
                 const size_t count = std::min<size_t>(3, procs.size());
                 for (size_t i = 0; i < count; ++i) {
                     const auto& proc = procs[i];
-                    const std::wstring val = isCpu ? (std::to_wstring(proc.cpuPercent) + L"%") : FormatProcRam(proc.ramMb);
+                    // A process that used some CPU but less than half a percent reads "<1%", not "0%".
+                    const std::wstring val = isCpu ? (proc.cpuPercent > 0 ? std::to_wstring(proc.cpuPercent) + L"%" : std::wstring(L"<1%"))
+                                                   : FormatProcRam(proc.ramMb);
                     text(proc.name, rect(x0, cy, w0 - px(56), ph(20)), fg, 11.5f, DWRITE_FONT_WEIGHT_MEDIUM);
                     text(val, rect(x0 + w0 - px(56), cy, px(56), ph(20)), muted, 11.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, true, true);
                     cy += ph(20);
@@ -1277,6 +1317,34 @@ int PopoverWindow::HitTestIndex(POINT pt) const {
         if (PointInRect(pt, targets_[static_cast<size_t>(i)].rect)) return i;
     }
     return -1;
+}
+
+std::wstring PopoverWindow::TooltipForTarget(const HitTarget& t) const {
+    if (t.kind != HitKind::OutputDevice && t.kind != HitKind::InputDevice) return {};
+    const auto& devices = t.kind == HitKind::OutputDevice ? state_.audio.outputs : state_.audio.inputs;
+    for (const auto& d : devices) {
+        // Only when the row shows a shortened label: never repeat the same text.
+        if (d.id == t.payload) return d.name != d.shortName ? d.name : std::wstring{};
+    }
+    return {};
+}
+
+void PopoverWindow::UpdateHoverTooltip(int index) {
+    if (!hwnd_ || !visible_ || index < 0 || index >= static_cast<int>(targets_.size()) || draggingAppPid_ != 0) {
+        tooltip_.Hide();
+        return;
+    }
+    const auto& t = targets_[static_cast<size_t>(index)];
+    const std::wstring text = TooltipForTarget(t);
+    if (text.empty()) {
+        tooltip_.Hide();
+        return;
+    }
+    POINT tl{t.rect.left, t.rect.top};
+    POINT br{t.rect.right, t.rect.bottom};
+    ClientToScreen(hwnd_, &tl);
+    ClientToScreen(hwnd_, &br);
+    tooltip_.Track(RECT{tl.x, tl.y, br.x, br.y}, text, dpi_, true, 460);
 }
 
 void PopoverWindow::HandleAppSliderAt(uint32_t pid, int x, bool forceCommit) {
@@ -1511,6 +1579,11 @@ LRESULT PopoverWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         EndPaint(hwnd_, &ps);
         return 0;
     }
+    case WM_DPICHANGED:
+        // The popover is transient and anchored to a point of the panel computed for the old DPI:
+        // close it rather than show it at a wrong size (the panel re-lays itself out).
+        if (visible_) Hide(false);
+        return 0;
     case WM_TIMER:
         if (wParam == kPopoverAnimTimer && animTimerActive_) {
             const uint64_t now = GetTickCount64();
@@ -1536,18 +1609,21 @@ LRESULT PopoverWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         const int idx = HitTestIndex(pt);
         if (idx != hoveredIndex_) {
             hoveredIndex_ = idx;
+            UpdateHoverTooltip(idx);
             Render();
         }
         return 0;
     }
     case WM_MOUSELEAVE:
         trackingMouse_ = false;
+        tooltip_.Hide();
         if (hoveredIndex_ != -1) {
             hoveredIndex_ = -1;
             Render();
         }
         return 0;
     case WM_LBUTTONDOWN: {
+        tooltip_.Hide();
         const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
         const int idx = HitTestIndex(pt);
         pressedIndex_ = idx;

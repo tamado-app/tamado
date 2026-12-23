@@ -1,51 +1,99 @@
 #include <windows.h>
-#include <commctrl.h>
+#include <d2d1.h>
 #include <dwmapi.h>
+#include <dwrite.h>
 #include <objbase.h>
-#include <objidl.h>
-#include <gdiplus.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
-#include <uxtheme.h>
+#include <wincodec.h>
 #include <windowsx.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <functional>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "app/AppInfo.h"
+#include "app/InstallLogic.h"
+
+#ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
+#define DWMWA_USE_IMMERSIVE_DARK_MODE 20
+#endif
+#ifndef DWMWA_CAPTION_COLOR
+#define DWMWA_CAPTION_COLOR 35
+#endif
+#ifndef DWMWA_TEXT_COLOR
+#define DWMWA_TEXT_COLOR 36
+#endif
 
 namespace {
 
 constexpr int kPayloadResId = 1001;
 constexpr int kIconResId = 101;
 constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-constexpr wchar_t kSetupClass[] = L"Tamado_SetupWindow";
+constexpr wchar_t kSetupClass[] = L"Tamado_SetupWindow_D2D";
 
-constexpr WORD kIdInstall = 101;
-constexpr WORD kIdBrowse = 102;
-constexpr WORD kIdCancel = IDCANCEL;
+constexpr UINT WM_SETUP_PROGRESS = WM_APP + 1;
+constexpr UINT WM_SETUP_FINISHED = WM_APP + 2;
+constexpr UINT_PTR kTimerAnim = 1;
 
-// Light Fluent palette (always light theme)
-constexpr COLORREF kBgWindow = RGB(245, 247, 251);
-constexpr COLORREF kBgCard = RGB(255, 255, 255);
-constexpr COLORREF kBgFooter = RGB(239, 243, 249);
-constexpr COLORREF kTextPrimary = RGB(20, 25, 36);
-constexpr COLORREF kTextSecondary = RGB(92, 102, 120);
-constexpr COLORREF kAccentBlue = RGB(37, 99, 235);
-constexpr COLORREF kAccentBlueHover = RGB(29, 78, 216);
-constexpr COLORREF kAccentBluePress = RGB(30, 64, 175);
-constexpr COLORREF kSuccessGreen = RGB(21, 128, 61);
-constexpr COLORREF kErrorRed = RGB(185, 28, 28);
+constexpr DWORD kExitWaitMs = 10000;
+constexpr uint64_t kMinInstallVisualMs = 920;
+
+template <typename T>
+void SafeRelease(T*& p) {
+    if (p) {
+        p->Release();
+        p = nullptr;
+    }
+}
+
+D2D1_COLOR_F Rgba(uint8_t r, uint8_t g, uint8_t b, float a = 1.0f) {
+    return D2D1::ColorF(r / 255.0f, g / 255.0f, b / 255.0f, a);
+}
+
+D2D1_COLOR_F LerpColor(D2D1_COLOR_F a, D2D1_COLOR_F b, float t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t};
+}
+
+float EaseOutCubic(float t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    const float u = 1.0f - t;
+    return 1.0f - u * u * u;
+}
+
+float EaseOutBack(float t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    constexpr float c1 = 1.70158f;
+    constexpr float c3 = c1 + 1.0f;
+    const float u = t - 1.0f;
+    return 1.0f + c3 * u * u * u + c1 * u * u;
+}
+
+enum class PreviewStage {
+    Configure = 0,
+    Installing,
+    Done,
+    Error
+};
 
 struct SetupOptions {
     bool silent = false;
     bool relaunch = false;
     bool noShortcuts = false;
+    bool explicitDir = false;
     DWORD waitPid = 0;
     std::wstring installDir;
     std::wstring screenshotPath;
+    PreviewStage screenshotStage = PreviewStage::Configure;
 };
 
 std::wstring DefaultInstallDir() {
@@ -55,27 +103,26 @@ std::wstring DefaultInstallDir() {
     return std::wstring(buf) + L"\\Tamado";
 }
 
-void WaitForProcessExit(DWORD pid, DWORD maxMs) {
-    if (pid == 0) return;
-    HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, pid);
-    if (!proc) return;
-    WaitForSingleObject(proc, maxMs);
-    CloseHandle(proc);
+std::wstring ReadRegString(const wchar_t* subKey, const wchar_t* name) {
+    wchar_t buf[1024]{};
+    DWORD size = sizeof(buf);
+    if (RegGetValueW(HKEY_CURRENT_USER, subKey, name, RRF_RT_REG_SZ, nullptr, buf, &size) != ERROR_SUCCESS) return {};
+    return buf;
 }
 
-void CloseRunningTamado() {
-    for (int attempt = 0; attempt < 25; ++attempt) {
-        HWND wnd = FindWindowW(tamado::kControllerWindowClass, nullptr);
-        if (!wnd) break;
-        DWORD pid = 0;
-        GetWindowThreadProcessId(wnd, &pid);
-        PostMessageW(wnd, WM_CLOSE, 0, 0);
-        if (pid != 0) {
-            WaitForProcessExit(pid, 400);
-        } else {
-            Sleep(150);
-        }
-    }
+bool FileExists(const std::wstring& path) {
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+void ResolveInstallDir(SetupOptions& opts, const tamado::TamadoProcess& updating) {
+    tamado::InstallDirCandidates c;
+    c.explicitDir = opts.installDir;
+    c.runningExe = updating.Path();
+    c.registeredDir = ReadRegString(tamado::kUninstallRegKey, L"InstallLocation");
+    c.registeredHasExe = !c.registeredDir.empty() && FileExists(c.registeredDir + L"\\Tamado.exe");
+    c.defaultDir = DefaultInstallDir();
+    opts.installDir = tamado::ChooseInstallDir(c);
 }
 
 bool EnsureDirectoryRecursive(const std::wstring& dir) {
@@ -117,6 +164,10 @@ bool CreateStartMenuShortcut(const std::wstring& exePath, const std::wstring& wo
     }
     link->Release();
     return ok;
+}
+
+bool AutoStartEntryExists() {
+    return RegGetValueW(HKEY_CURRENT_USER, kRunKey, L"Tamado", RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
 }
 
 bool WriteRegString(HKEY root, const wchar_t* subKey, const wchar_t* name, const std::wstring& val) {
@@ -171,68 +222,30 @@ bool BrowseInstallFolder(HWND owner, const std::wstring& currentDir, std::wstrin
     return ok;
 }
 
-void AddRoundedRectPath(Gdiplus::GraphicsPath& path, Gdiplus::REAL x, Gdiplus::REAL y,
-                        Gdiplus::REAL w, Gdiplus::REAL h, Gdiplus::REAL r) {
-    const Gdiplus::REAL d = std::min(r * 2.0f, std::min(w, h));
-    path.AddArc(x, y, d, d, 180.0f, 90.0f);
-    path.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
-    path.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
-    path.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
-    path.CloseFigure();
-}
-
-bool SaveWindowPng(HWND hwnd, const std::wstring& path) {
-    RECT rc{};
-    if (!GetWindowRect(hwnd, &rc)) return false;
-    const int w = rc.right - rc.left;
-    const int h = rc.bottom - rc.top;
-    if (w <= 0 || h <= 0) return false;
-
-    HDC screenDc = GetDC(nullptr);
-    HDC memDc = CreateCompatibleDC(screenDc);
-    HBITMAP bmp = CreateCompatibleBitmap(screenDc, w, h);
-    HGDIOBJ old = SelectObject(memDc, bmp);
-    PrintWindow(hwnd, memDc, PW_RENDERFULLCONTENT);
-    SelectObject(memDc, old);
-    DeleteDC(memDc);
-    ReleaseDC(nullptr, screenDc);
-
-    Gdiplus::Bitmap gdipBmp(bmp, nullptr);
-    CLSID pngClsid{};
-    UINT num = 0, size = 0;
-    Gdiplus::GetImageEncodersSize(&num, &size);
-    bool saved = false;
-    if (size > 0) {
-        std::string buf(size, '\0');
-        auto* encoders = reinterpret_cast<Gdiplus::ImageCodecInfo*>(buf.data());
-        Gdiplus::GetImageEncoders(num, size, encoders);
-        for (UINT i = 0; i < num; ++i) {
-            if (encoders[i].MimeType && wcscmp(encoders[i].MimeType, L"image/png") == 0) {
-                pngClsid = encoders[i].Clsid;
-                saved = (gdipBmp.Save(path.c_str(), &pngClsid, nullptr) == Gdiplus::Ok);
-                break;
-            }
-        }
-    }
-    DeleteObject(bmp);
-    return saved;
-}
-
 bool PerformInstall(
     HINSTANCE instance,
     const std::wstring& targetDir,
     bool createShortcut,
-    bool enableAutoStart,
+    tamado::AutoStartChange autoStart,
     bool registerUninstall,
     bool launchAfter,
-    DWORD waitPid,
-    std::wstring& outError) {
+    const tamado::TamadoProcess& updating,
+    bool leaveOtherCopies,
+    std::wstring& outError,
+    const std::function<void(float, const wchar_t*)>& onStep = nullptr) {
     outError.clear();
-    if (waitPid != 0) {
-        WaitForProcessExit(waitPid, 12000);
+    if (onStep) onStep(0.18f, L"Закрытие запущенной копии…");
+    updating.WaitOrTerminate(kExitWaitMs);
+    {
+        const tamado::TamadoProcess running = tamado::TamadoProcess::FromControllerWindow();
+        const bool other = leaveOtherCopies && !tamado::SamePath(tamado::DirOf(running.Path()), targetDir);
+        if (running && !other) {
+            running.RequestClose();
+            running.WaitOrTerminate(kExitWaitMs);
+        }
     }
-    CloseRunningTamado();
 
+    if (onStep) onStep(0.42f, L"Копирование файлов…");
     if (!EnsureDirectoryRecursive(targetDir)) {
         outError = L"Не удалось создать папку установки.";
         return false;
@@ -270,26 +283,21 @@ bool PerformInstall(
         return false;
     }
 
-    bool moved = false;
-    for (int retry = 0; retry < 15; ++retry) {
-        if (MoveFileExW(tmpExe.c_str(), destExe.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-            moved = true;
-            break;
-        }
-        Sleep(200);
-    }
-    if (!moved) {
+    if (!tamado::ReplaceExe(tmpExe, destExe)) {
         DeleteFileW(tmpExe.c_str());
         outError = L"Tamado.exe занят другим процессом. Закройте программу и повторите.";
         return false;
     }
 
+    if (onStep) onStep(0.84f, L"Настройка ярлыка и автозапуска…");
     if (createShortcut) {
         CreateStartMenuShortcut(destExe, targetDir);
     }
-    if (enableAutoStart) {
+    if (autoStart == tamado::AutoStartChange::Write) {
         const std::wstring cmd = L"\"" + destExe + L"\"";
         WriteRegString(HKEY_CURRENT_USER, kRunKey, L"Tamado", cmd);
+    } else if (autoStart == tamado::AutoStartChange::Remove) {
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, L"Tamado");
     }
     if (registerUninstall) {
         const std::wstring uninstallCmd = L"\"" + destExe + L"\" --uninstall";
@@ -310,33 +318,115 @@ bool PerformInstall(
     if (launchAfter) {
         ShellExecuteW(nullptr, L"open", destExe.c_str(), nullptr, targetDir.c_str(), SW_SHOWNORMAL);
     }
+    if (onStep) onStep(1.0f, L"Завершение…");
     return true;
 }
 
-class SetupDialog {
+bool SavePbgraToPng(const uint8_t* pbgra, int w, int h, const std::wstring& path) {
+    if (!pbgra || w <= 0 || h <= 0 || path.empty()) return false;
+    IWICImagingFactory* wic = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) || !wic) {
+        return false;
+    }
+    bool ok = false;
+    IWICStream* stream = nullptr;
+    if (SUCCEEDED(wic->CreateStream(&stream)) && stream) {
+        if (SUCCEEDED(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE))) {
+            IWICBitmapEncoder* enc = nullptr;
+            if (SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) && enc) {
+                if (SUCCEEDED(enc->Initialize(stream, WICBitmapEncoderNoCache))) {
+                    IWICBitmapFrameEncode* frame = nullptr;
+                    if (SUCCEEDED(enc->CreateNewFrame(&frame, nullptr)) && frame) {
+                        if (SUCCEEDED(frame->Initialize(nullptr)) &&
+                            SUCCEEDED(frame->SetSize(static_cast<UINT>(w), static_cast<UINT>(h)))) {
+                            WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+                            if (SUCCEEDED(frame->SetPixelFormat(&fmt))) {
+                                std::vector<uint8_t> opaque(static_cast<size_t>(w) * h * 4);
+                                std::memcpy(opaque.data(), pbgra, opaque.size());
+                                for (size_t i = 3; i < opaque.size(); i += 4) opaque[i] = 255;
+                                ok = SUCCEEDED(frame->WritePixels(static_cast<UINT>(h), static_cast<UINT>(w * 4),
+                                                                  static_cast<UINT>(opaque.size()), opaque.data())) &&
+                                     SUCCEEDED(frame->Commit()) &&
+                                     SUCCEEDED(enc->Commit());
+                            }
+                        }
+                        frame->Release();
+                    }
+                }
+                enc->Release();
+            }
+        }
+        stream->Release();
+    }
+    wic->Release();
+    return ok;
+}
+
+bool DecodeIconToPbgra(HICON icon, std::vector<uint8_t>& out, int& outW, int& outH) {
+    out.clear();
+    outW = outH = 0;
+    if (!icon) return false;
+    IWICImagingFactory* wic = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) || !wic) {
+        return false;
+    }
+    bool ok = false;
+    IWICBitmap* bmp = nullptr;
+    if (SUCCEEDED(wic->CreateBitmapFromHICON(icon, &bmp)) && bmp) {
+        IWICFormatConverter* conv = nullptr;
+        if (SUCCEEDED(wic->CreateFormatConverter(&conv)) && conv) {
+            if (SUCCEEDED(conv->Initialize(bmp, GUID_WICPixelFormat32bppPBGRA,
+                                           WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+                UINT w = 0, h = 0;
+                if (SUCCEEDED(conv->GetSize(&w, &h)) && w > 0 && h > 0) {
+                    out.resize(static_cast<size_t>(w) * h * 4);
+                    if (SUCCEEDED(conv->CopyPixels(nullptr, w * 4, static_cast<UINT>(out.size()), out.data()))) {
+                        outW = static_cast<int>(w);
+                        outH = static_cast<int>(h);
+                        ok = true;
+                    }
+                }
+            }
+            conv->Release();
+        }
+        bmp->Release();
+    }
+    wic->Release();
+    return ok;
+}
+
+class SetupWindow {
 public:
-    SetupDialog(HINSTANCE inst, const SetupOptions& opts)
-        : instance_(inst), opts_(opts) {}
+    SetupWindow(HINSTANCE inst, const SetupOptions& opts)
+        : instance_(inst), opts_(opts) {
+        updatingExisting_ = FileExists(opts_.installDir + L"\\Tamado.exe");
+        createShortcut_ = !opts_.noShortcuts;
+        enableAutostart_ = updatingExisting_ ? AutoStartEntryExists() : !opts_.noShortcuts;
+    }
+
+    ~SetupWindow() {
+        JoinWorker();
+        ReleaseGraphics();
+        if (appIconBig_) DestroyIcon(appIconBig_);
+    }
 
     int Run() {
-        Gdiplus::GdiplusStartupInput gdipInput;
-        ULONG_PTR gdipToken = 0;
-        Gdiplus::GdiplusStartup(&gdipToken, &gdipInput, nullptr);
-
         WNDCLASSEXW wc{sizeof(wc)};
         wc.hInstance = instance_;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.hIcon = LoadIconW(instance_, MAKEINTRESOURCEW(kIconResId));
-        wc.hIconSm = static_cast<HICON>(LoadImageW(instance_, MAKEINTRESOURCEW(kIconResId), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR));
-        wc.lpfnWndProc = &SetupDialog::WndProc;
+        wc.hIconSm = static_cast<HICON>(LoadImageW(
+            instance_, MAKEINTRESOURCEW(kIconResId), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR | LR_SHARED));
+        wc.lpfnWndProc = &SetupWindow::WndProc;
         wc.lpszClassName = kSetupClass;
         RegisterClassExW(&wc);
 
-        const UINT dpi = GetDpiForSystem();
-        dpi_ = dpi ? dpi : 96;
-        const int w = Px(520);
-        const int h = Px(418);
-        RECT rc{0, 0, w, h};
+        dpi_ = GetDpiForSystem();
+        if (dpi_ == 0) dpi_ = 96;
+
+        const int cw = Px(kClientWidthDip);
+        const int ch = Px(kClientHeightDip);
+        RECT rc{0, 0, cw, ch};
         constexpr DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         AdjustWindowRectExForDpi(&rc, style, FALSE, 0, dpi_);
         const int winW = rc.right - rc.left;
@@ -348,219 +438,1054 @@ public:
             0, kSetupClass, L"Установка Tamado", style,
             (sx - winW) / 2, (sy - winH) / 2, winW, winH,
             nullptr, nullptr, instance_, this);
-        if (!hwnd_) {
-            Gdiplus::GdiplusShutdown(gdipToken);
-            return 1;
-        }
-
-        ShowWindow(hwnd_, opts_.screenshotPath.empty() ? SW_SHOW : SW_SHOWNOACTIVATE);
-        UpdateWindow(hwnd_);
+        if (!hwnd_) return 1;
 
         if (!opts_.screenshotPath.empty()) {
-            MSG m{};
-            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
-                TranslateMessage(&m);
-                DispatchMessageW(&m);
-            }
-            const bool ok = SaveWindowPng(hwnd_, opts_.screenshotPath);
+            ApplyPreviewStage(opts_.screenshotStage);
+            ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+            UpdateWindow(hwnd_);
+            RenderFrame(nullptr);
+            const bool ok = SavePbgraToPng(pixels_, surfW_, surfH_, opts_.screenshotPath);
             DestroyWindow(hwnd_);
-            Gdiplus::GdiplusShutdown(gdipToken);
             return ok ? 0 : 1;
         }
 
+        ShowWindow(hwnd_, SW_SHOW);
+        UpdateWindow(hwnd_);
+
         MSG msg{};
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-            if (!IsDialogMessageW(hwnd_, &msg)) {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
         }
-        Gdiplus::GdiplusShutdown(gdipToken);
+        JoinWorker();
         return exitCode_;
     }
 
 private:
-    int Px(int dip) const { return MulDiv(dip, static_cast<int>(dpi_), 96); }
+    static constexpr int kClientWidthDip = 520;
+    static constexpr int kClientHeightDip = 408;
 
-    static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-        SetupDialog* self = nullptr;
-        if (msg == WM_NCCREATE) {
-            self = static_cast<SetupDialog*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
-            self->hwnd_ = hwnd;
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
-        } else {
-            self = reinterpret_cast<SetupDialog*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    enum class Stage {
+        Configure,
+        Installing,
+        Done,
+        Error
+    };
+
+    enum class HitId {
+        None,
+        Browse,
+        CheckShortcut,
+        CheckAutostart,
+        PrimaryBtn,
+        SecondaryBtn
+    };
+
+    struct HitTarget {
+        D2D1_RECT_F rect{};
+        HitId id = HitId::None;
+        bool enabled = true;
+    };
+
+    float S() const { return static_cast<float>(dpi_) / 96.0f; }
+    int Px(float dip) const { return static_cast<int>(std::lround(dip * S())); }
+    float Pf(float dip) const { return dip * S(); }
+
+    void ApplyPreviewStage(PreviewStage ps) {
+        switch (ps) {
+        case PreviewStage::Configure:
+            stage_ = Stage::Configure;
+            break;
+        case PreviewStage::Installing:
+            stage_ = Stage::Installing;
+            visualProgress_ = 0.64f;
+            targetProgress_ = 0.64f;
+            stepText_ = L"Копирование файлов…";
+            shimmerPhase_ = 0.42f;
+            stageEnterMs_ = 0;
+            break;
+        case PreviewStage::Done:
+            stage_ = Stage::Done;
+            doneAnimMs_ = 1; // far in the past -> fully settled checkmark
+            break;
+        case PreviewStage::Error:
+            stage_ = Stage::Error;
+            errorText_ = L"Tamado.exe занят другим процессом. Закройте программу и повторите.";
+            break;
         }
-        if (self) return self->HandleMessage(msg, wp, lp);
-        return DefWindowProcW(hwnd, msg, wp, lp);
     }
 
-    static LRESULT CALLBACK ButtonHoverProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
-                                            UINT_PTR, DWORD_PTR refData) {
-        auto* self = reinterpret_cast<SetupDialog*>(refData);
-        if (self) {
-            if (msg == WM_MOUSEMOVE) {
-                if (self->hoveredBtn_ != hwnd) {
-                    self->hoveredBtn_ = hwnd;
-                    TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
-                    TrackMouseEvent(&tme);
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                }
-            } else if (msg == WM_MOUSELEAVE) {
-                if (self->hoveredBtn_ == hwnd) {
-                    self->hoveredBtn_ = nullptr;
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                }
+    bool EnsureGraphics(int w, int h) {
+        if (w <= 0 || h <= 0) return false;
+        if (!d2dFactory_) {
+            if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &d2dFactory_))) return false;
+        }
+        if (!dwriteFactory_) {
+            if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                           reinterpret_cast<IUnknown**>(&dwriteFactory_)))) {
+                return false;
+            }
+            ResolveFontFamily();
+        }
+        if (!target_) {
+            const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+                D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+                96.0f, 96.0f);
+            if (FAILED(d2dFactory_->CreateDCRenderTarget(&props, &target_)) || !target_) return false;
+            target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            IDWriteRenderingParams* params = nullptr;
+            if (SUCCEEDED(dwriteFactory_->CreateCustomRenderingParams(
+                    1.8f, 0.55f, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT,
+                    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, &params)) && params) {
+                target_->SetTextRenderingParams(params);
+                params->Release();
             }
         }
-        return DefSubclassProc(hwnd, msg, wp, lp);
+        if (!iconBitmap_ && !iconPixels_.empty() && iconW_ > 0 && iconH_ > 0) {
+            const auto bProps = D2D1::BitmapProperties(
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+            target_->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(iconW_), static_cast<UINT32>(iconH_)),
+                                  iconPixels_.data(), static_cast<UINT32>(iconW_ * 4), bProps, &iconBitmap_);
+        }
+        if (w == surfW_ && h == surfH_ && memDc_ && dib_) return true;
+
+        if (memDc_ && oldBmp_) {
+            SelectObject(memDc_, oldBmp_);
+            oldBmp_ = nullptr;
+        }
+        if (dib_) {
+            DeleteObject(dib_);
+            dib_ = nullptr;
+        }
+        if (memDc_) {
+            DeleteDC(memDc_);
+            memDc_ = nullptr;
+        }
+        pixels_ = nullptr;
+        surfW_ = surfH_ = 0;
+
+        HDC screenDc = GetDC(nullptr);
+        memDc_ = CreateCompatibleDC(screenDc);
+        ReleaseDC(nullptr, screenDc);
+        if (!memDc_) return false;
+
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        dib_ = CreateDIBSection(memDc_, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!dib_ || !bits) return false;
+        oldBmp_ = static_cast<HBITMAP>(SelectObject(memDc_, dib_));
+        pixels_ = static_cast<uint8_t*>(bits);
+        surfW_ = w;
+        surfH_ = h;
+        return true;
     }
 
-    void PaintBackground(HDC dc) {
+    void ReleaseGraphics() {
+        SafeRelease(iconBitmap_);
+        SafeRelease(target_);
+        SafeRelease(dwriteFactory_);
+        SafeRelease(d2dFactory_);
+        if (memDc_ && oldBmp_) {
+            SelectObject(memDc_, oldBmp_);
+            oldBmp_ = nullptr;
+        }
+        if (dib_) {
+            DeleteObject(dib_);
+            dib_ = nullptr;
+        }
+        if (memDc_) {
+            DeleteDC(memDc_);
+            memDc_ = nullptr;
+        }
+        pixels_ = nullptr;
+        surfW_ = surfH_ = 0;
+    }
+
+    void ResolveFontFamily() {
+        fontFamily_ = L"Segoe UI";
+        if (!dwriteFactory_) return;
+        IDWriteFontCollection* sys = nullptr;
+        if (FAILED(dwriteFactory_->GetSystemFontCollection(&sys, FALSE)) || !sys) return;
+        UINT32 idx = 0;
+        BOOL exists = FALSE;
+        if (SUCCEEDED(sys->FindFamilyName(L"Segoe UI Variable Text", &idx, &exists)) && exists) {
+            fontFamily_ = L"Segoe UI Variable Text";
+        } else if (SUCCEEDED(sys->FindFamilyName(L"Segoe UI Variable", &idx, &exists)) && exists) {
+            fontFamily_ = L"Segoe UI Variable";
+        }
+        sys->Release();
+    }
+
+    void LoadAppIcon() {
+        if (appIconBig_) DestroyIcon(appIconBig_);
+        const int sz = std::max(64, Px(64));
+        appIconBig_ = static_cast<HICON>(LoadImageW(
+            instance_, MAKEINTRESOURCEW(kIconResId), IMAGE_ICON, sz, sz, LR_DEFAULTCOLOR));
+        DecodeIconToPbgra(appIconBig_, iconPixels_, iconW_, iconH_);
+        SafeRelease(iconBitmap_);
+    }
+
+    void FillRR(D2D1_RECT_F r, float radDip, D2D1_COLOR_F fill,
+                D2D1_COLOR_F stroke = Rgba(0, 0, 0, 0), float strokeDip = 1.0f) {
+        const float rad = Pf(radDip);
+        const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(r, rad, rad);
+        if (fill.a > 0.001f) {
+            ID2D1SolidColorBrush* br = nullptr;
+            if (SUCCEEDED(target_->CreateSolidColorBrush(fill, &br)) && br) {
+                target_->FillRoundedRectangle(rr, br);
+                br->Release();
+            }
+        }
+        if (stroke.a > 0.001f) {
+            ID2D1SolidColorBrush* br = nullptr;
+            if (SUCCEEDED(target_->CreateSolidColorBrush(stroke, &br)) && br) {
+                const float sw = std::max(1.0f, Pf(strokeDip));
+                const D2D1_ROUNDED_RECT ir = D2D1::RoundedRect(
+                    D2D1::RectF(r.left + sw * 0.5f, r.top + sw * 0.5f, r.right - sw * 0.5f, r.bottom - sw * 0.5f),
+                    std::max(0.0f, rad - sw * 0.5f), std::max(0.0f, rad - sw * 0.5f));
+                target_->DrawRoundedRectangle(ir, br, sw);
+                br->Release();
+            }
+        }
+    }
+
+    void DrawCard(D2D1_RECT_F r, float radDip = 11.0f) {
+        // Soft multi-pass elevation shadow matching Tamado Light Settings.
+        for (int pass = 0; pass < 3; ++pass) {
+            const float spread = Pf(static_cast<float>(3 - pass) * 1.6f);
+            const float dy = Pf(static_cast<float>(3 - pass) * 1.1f);
+            const float alpha = (pass == 0) ? 0.018f : (pass == 1 ? 0.026f : 0.036f);
+            const D2D1_RECT_F sr = D2D1::RectF(r.left - spread * 0.4f, r.top + dy * 0.4f,
+                                               r.right + spread * 0.4f, r.bottom + dy + spread * 0.5f);
+            FillRR(sr, radDip + 1.5f, Rgba(15, 23, 42, alpha));
+        }
+        FillRR(r, radDip, Rgba(255, 255, 255, 1.0f), Rgba(15, 23, 42, 0.085f), 1.0f);
+    }
+
+    void DrawTextEx(const std::wstring& text, D2D1_RECT_F r, float sizeDip,
+                    DWRITE_FONT_WEIGHT weight, D2D1_COLOR_F col,
+                    DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING,
+                    DWRITE_PARAGRAPH_ALIGNMENT valign = DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                    bool wrap = false, bool ellipsis = true) {
+        if (text.empty() || !dwriteFactory_ || !target_) return;
+        const float optScale = (fontFamily_.find(L"Variable") != std::wstring::npos) ? 1.04f : 1.0f;
+        IDWriteTextFormat* fmt = nullptr;
+        if (FAILED(dwriteFactory_->CreateTextFormat(
+                fontFamily_.c_str(), nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL, Pf(sizeDip * optScale), L"ru-RU", &fmt)) || !fmt) {
+            return;
+        }
+        fmt->SetTextAlignment(align);
+        fmt->SetParagraphAlignment(valign);
+        fmt->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+        if (ellipsis && !wrap) {
+            IDWriteInlineObject* trimSign = nullptr;
+            if (SUCCEEDED(dwriteFactory_->CreateEllipsisTrimmingSign(fmt, &trimSign)) && trimSign) {
+                DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+                fmt->SetTrimming(&trim, trimSign);
+                trimSign->Release();
+            }
+        }
+        ID2D1SolidColorBrush* br = nullptr;
+        if (SUCCEEDED(target_->CreateSolidColorBrush(col, &br)) && br) {
+            target_->DrawTextW(text.c_str(), static_cast<UINT32>(text.size()), fmt, r, br,
+                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            br->Release();
+        }
+        fmt->Release();
+    }
+
+    float MeasureTextW(const std::wstring& text, float sizeDip, DWRITE_FONT_WEIGHT weight) {
+        if (text.empty() || !dwriteFactory_) return 0.0f;
+        const float optScale = (fontFamily_.find(L"Variable") != std::wstring::npos) ? 1.04f : 1.0f;
+        IDWriteTextFormat* fmt = nullptr;
+        if (FAILED(dwriteFactory_->CreateTextFormat(
+                fontFamily_.c_str(), nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL, Pf(sizeDip * optScale), L"ru-RU", &fmt)) || !fmt) {
+            return 0.0f;
+        }
+        IDWriteTextLayout* lay = nullptr;
+        float w = 0.0f;
+        if (SUCCEEDED(dwriteFactory_->CreateTextLayout(
+                text.c_str(), static_cast<UINT32>(text.size()), fmt, 4096.0f, 128.0f, &lay)) && lay) {
+            DWRITE_TEXT_METRICS m{};
+            if (SUCCEEDED(lay->GetMetrics(&m))) w = m.widthIncludingTrailingWhitespace;
+            lay->Release();
+        }
+        fmt->Release();
+        return w;
+    }
+
+    void DrawButton(D2D1_RECT_F r, HitId id, const std::wstring& label, bool primary, bool enabled = true) {
+        targets_.push_back({r, id, enabled});
+        const bool hot = enabled && hovered_ == id;
+        const bool down = enabled && pressed_ == id;
+
+        if (primary) {
+            const D2D1_COLOR_F bg = !enabled ? Rgba(148, 178, 238, 1.0f)
+                                  : down     ? Rgba(30, 64, 175, 1.0f)
+                                  : hot      ? Rgba(29, 78, 216, 1.0f)
+                                             : Rgba(37, 99, 235, 1.0f);
+            if (enabled && !down) {
+                FillRR(D2D1::RectF(r.left, r.top + Pf(2.0f), r.right, r.bottom + Pf(3.0f)),
+                       8.0f, Rgba(37, 99, 235, hot ? 0.22f : 0.16f));
+            }
+            FillRR(r, 8.0f, bg);
+            // Subtle top inner light rim for modern tactile depth.
+            if (enabled) {
+                FillRR(D2D1::RectF(r.left + 1.0f, r.top + 1.0f, r.right - 1.0f, r.bottom - 1.0f),
+                       7.0f, Rgba(0, 0, 0, 0), Rgba(255, 255, 255, 0.22f), 1.0f);
+            }
+            DrawTextEx(label, r, 13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, Rgba(255, 255, 255, 1.0f),
+                       DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        } else {
+            const D2D1_COLOR_F bg = !enabled ? Rgba(248, 250, 252, 0.7f)
+                                  : down     ? Rgba(234, 240, 249, 1.0f)
+                                  : hot      ? Rgba(247, 249, 253, 1.0f)
+                                             : Rgba(255, 255, 255, 1.0f);
+            const D2D1_COLOR_F brd = hot ? Rgba(15, 23, 42, 0.20f) : Rgba(15, 23, 42, 0.12f);
+            FillRR(r, 8.0f, bg, brd, 1.0f);
+            DrawTextEx(label, r, 13.0f, DWRITE_FONT_WEIGHT_MEDIUM,
+                       enabled ? Rgba(20, 25, 38, 1.0f) : Rgba(148, 163, 184, 1.0f),
+                       DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        }
+    }
+
+    void DrawCheckboxRow(D2D1_RECT_F rowR, HitId id, bool checked, const std::wstring& title,
+                         const std::wstring& subtitle, bool enabled = true) {
+        targets_.push_back({rowR, id, enabled});
+        const bool hot = enabled && hovered_ == id;
+        const bool down = enabled && pressed_ == id;
+        if (down) {
+            FillRR(rowR, 8.0f, Rgba(37, 99, 235, 0.08f));
+        } else if (hot) {
+            FillRR(rowR, 8.0f, Rgba(15, 23, 42, 0.042f));
+        }
+
+        const float boxSz = Pf(18.0f);
+        const float bx = rowR.left + Pf(8.0f);
+        const float by = (rowR.top + rowR.bottom - boxSz) * 0.5f;
+        const D2D1_RECT_F boxR = D2D1::RectF(bx, by, bx + boxSz, by + boxSz);
+
+        if (checked) {
+            FillRR(boxR, 5.5f, enabled ? Rgba(37, 99, 235, 1.0f) : Rgba(148, 178, 238, 1.0f));
+            ID2D1SolidColorBrush* br = nullptr;
+            ID2D1StrokeStyle* st = nullptr;
+            if (SUCCEEDED(target_->CreateSolidColorBrush(Rgba(255, 255, 255, 1.0f), &br)) && br) {
+                d2dFactory_->CreateStrokeStyle(
+                    D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                                                D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND),
+                    nullptr, 0, &st);
+                const float sw = std::max(1.6f, Pf(2.0f));
+                const D2D1_POINT_2F p0{bx + boxSz * 0.24f, by + boxSz * 0.52f};
+                const D2D1_POINT_2F p1{bx + boxSz * 0.43f, by + boxSz * 0.71f};
+                const D2D1_POINT_2F p2{bx + boxSz * 0.77f, by + boxSz * 0.31f};
+                target_->DrawLine(p0, p1, br, sw, st);
+                target_->DrawLine(p1, p2, br, sw, st);
+                SafeRelease(st);
+                br->Release();
+            }
+        } else {
+            FillRR(boxR, 5.5f, Rgba(255, 255, 255, 1.0f),
+                   hot ? Rgba(37, 99, 235, 0.65f) : Rgba(15, 23, 42, 0.24f), 1.25f);
+        }
+
+        const float tx = bx + boxSz + Pf(11.0f);
+        const float tr = rowR.right - Pf(8.0f);
+        if (subtitle.empty()) {
+            DrawTextEx(title, D2D1::RectF(tx, rowR.top, tr, rowR.bottom), 13.0f,
+                       DWRITE_FONT_WEIGHT_NORMAL,
+                       enabled ? Rgba(20, 25, 38, 1.0f) : Rgba(148, 163, 184, 1.0f));
+        } else {
+            const float mid = (rowR.top + rowR.bottom) * 0.5f;
+            DrawTextEx(title, D2D1::RectF(tx, rowR.top + Pf(3.0f), tr, mid + Pf(2.0f)), 13.0f,
+                       DWRITE_FONT_WEIGHT_MEDIUM,
+                       enabled ? Rgba(20, 25, 38, 1.0f) : Rgba(148, 163, 184, 1.0f));
+            DrawTextEx(subtitle, D2D1::RectF(tx, mid + Pf(1.0f), tr, rowR.bottom - Pf(3.0f)), 11.2f,
+                       DWRITE_FONT_WEIGHT_NORMAL, Rgba(100, 112, 132, 1.0f));
+        }
+    }
+
+    void DrawAnimatedCheckmark(float cx, float cy, float tElapsedSec) {
+        // 0.0 .. 0.65 s: ripple wave + emerald circle spring-in + stroke-drawn white checkmark.
+        const float waveT = std::clamp(tElapsedSec / 0.62f, 0.0f, 1.0f);
+        const float circleT = std::clamp(tElapsedSec / 0.34f, 0.0f, 1.0f);
+        const float checkT = std::clamp((tElapsedSec - 0.16f) / 0.38f, 0.0f, 1.0f);
+
+        const float baseR = Pf(30.0f);
+
+        // Soft expanding wave ring
+        if (waveT > 0.01f && waveT < 0.99f) {
+            const float eased = EaseOutCubic(waveT);
+            const float ringR = baseR + Pf(20.0f) * eased;
+            const float alpha = 0.36f * (1.0f - eased);
+            ID2D1SolidColorBrush* br = nullptr;
+            if (SUCCEEDED(target_->CreateSolidColorBrush(Rgba(22, 163, 74, alpha), &br)) && br) {
+                target_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), ringR, ringR), br,
+                                     std::max(1.5f, Pf(2.4f * (1.0f - 0.5f * eased))));
+                br->Release();
+            }
+        }
+
+        // Permanent soft emerald halo behind the badge
+        {
+            ID2D1SolidColorBrush* br = nullptr;
+            if (SUCCEEDED(target_->CreateSolidColorBrush(Rgba(22, 163, 74, 0.11f), &br)) && br) {
+                const float haloR = baseR + Pf(8.0f) * EaseOutCubic(circleT);
+                target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), haloR, haloR), br);
+                br->Release();
+            }
+        }
+
+        // Solid emerald disc with subtle spring pop
+        const float discScale = (tElapsedSec >= 0.65f) ? 1.0f : (0.72f + 0.28f * EaseOutBack(circleT));
+        const float discR = baseR * discScale;
+        {
+            ID2D1SolidColorBrush* br = nullptr;
+            if (SUCCEEDED(target_->CreateSolidColorBrush(Rgba(22, 163, 74, 1.0f), &br)) && br) {
+                target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), discR, discR), br);
+                br->Release();
+            }
+        }
+
+        // White checkmark smoothly drawn along its two segments
+        if (checkT > 0.01f) {
+            const float e = EaseOutCubic(checkT);
+            const D2D1_POINT_2F p0{cx - discR * 0.36f, cy + discR * 0.02f};
+            const D2D1_POINT_2F p1{cx - discR * 0.10f, cy + discR * 0.28f};
+            const D2D1_POINT_2F p2{cx + discR * 0.38f, cy - discR * 0.24f};
+
+            ID2D1SolidColorBrush* br = nullptr;
+            ID2D1StrokeStyle* st = nullptr;
+            if (SUCCEEDED(target_->CreateSolidColorBrush(Rgba(255, 255, 255, 1.0f), &br)) && br) {
+                d2dFactory_->CreateStrokeStyle(
+                    D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                                                D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND),
+                    nullptr, 0, &st);
+                const float sw = std::max(2.6f, Pf(3.4f));
+                constexpr float split = 0.38f;
+                if (e <= split) {
+                    const float f = e / split;
+                    const D2D1_POINT_2F q{p0.x + (p1.x - p0.x) * f, p0.y + (p1.y - p0.y) * f};
+                    target_->DrawLine(p0, q, br, sw, st);
+                } else {
+                    const float f = (e - split) / (1.0f - split);
+                    const D2D1_POINT_2F q{p1.x + (p2.x - p1.x) * f, p1.y + (p2.y - p1.y) * f};
+                    target_->DrawLine(p0, p1, br, sw, st);
+                    target_->DrawLine(p1, q, br, sw, st);
+                }
+                SafeRelease(st);
+                br->Release();
+            }
+        }
+    }
+
+    std::wstring PayloadSizeHint() const {
+        if (updatingExisting_) {
+            return L"Обновление поверх текущей копии · ваши настройки и данные сохранятся";
+        }
+        std::wstring hint = L"Без прав администратора · займёт около 4 МБ на диске";
+        if (HRSRC payRes = FindResourceW(instance_, MAKEINTRESOURCEW(kPayloadResId), RT_RCDATA)) {
+            const DWORD sz = SizeofResource(instance_, payRes);
+            if (sz > 0) {
+                const int tenths = static_cast<int>((static_cast<double>(sz) / (1024.0 * 1024.0)) * 10.0 + 0.5);
+                hint = L"Без прав администратора · займёт около " +
+                       std::to_wstring(tenths / 10) + L"," + std::to_wstring(tenths % 10) +
+                       L" МБ на диске";
+            }
+        }
+        return hint;
+    }
+
+    void RenderConfigureStage(float w, float h, float footerTop) {
+        const float padX = Pf(24.0f);
+
+        // Header: crisp icon + "Tamado" + version pill + subtitle
+        if (iconBitmap_) {
+            const float icSz = Pf(48.0f);
+            target_->DrawBitmap(iconBitmap_, D2D1::RectF(padX, Pf(22.0f), padX + icSz, Pf(22.0f) + icSz),
+                                1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        }
+        const float titleX = padX + Pf(62.0f);
+        const std::wstring appTitle = L"Tamado";
+        const float titleW = MeasureTextW(appTitle, 22.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        DrawTextEx(appTitle, D2D1::RectF(titleX, Pf(19.0f), titleX + titleW + Pf(8.0f), Pf(49.0f)),
+                   22.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, Rgba(20, 25, 38, 1.0f));
+
+        const std::wstring verStr = std::wstring(L"v") + tamado::kAppVersion;
+        const float pillW = std::max(Pf(50.0f), MeasureTextW(verStr, 11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD) + Pf(18.0f));
+        const float pillX = titleX + titleW + Pf(10.0f);
+        const D2D1_RECT_F pillR = D2D1::RectF(pillX, Pf(24.0f), pillX + pillW, Pf(45.0f));
+        FillRR(pillR, 10.5f, Rgba(224, 236, 255, 1.0f), Rgba(37, 99, 235, 0.16f), 1.0f);
+        DrawTextEx(verStr, pillR, 11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, Rgba(29, 78, 216, 1.0f),
+                   DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+        DrawTextEx(L"Нативная мини-панель для панели задач Windows 11",
+                   D2D1::RectF(titleX, Pf(49.0f), w - padX, Pf(70.0f)),
+                   12.5f, DWRITE_FONT_WEIGHT_NORMAL, Rgba(92, 102, 120, 1.0f));
+
+        // Card 1: Папка установки
+        const D2D1_RECT_F card1 = D2D1::RectF(padX, Pf(90.0f), w - padX, Pf(194.0f));
+        DrawCard(card1);
+        const float c1L = card1.left + Pf(16.0f);
+        const float c1R = card1.right - Pf(16.0f);
+        DrawTextEx(L"ПАПКА УСТАНОВКИ", D2D1::RectF(c1L, card1.top + Pf(12.0f), c1R, card1.top + Pf(28.0f)),
+                   10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, Rgba(100, 116, 139, 1.0f));
+
+        const float browseW = Pf(88.0f);
+        const float wellH = Pf(34.0f);
+        const float wellY = card1.top + Pf(34.0f);
+        const D2D1_RECT_F wellR = D2D1::RectF(c1L, wellY, c1R - browseW - Pf(8.0f), wellY + wellH);
+        FillRR(wellR, 8.0f, Rgba(244, 246, 250, 1.0f), Rgba(15, 23, 42, 0.10f), 1.0f);
+        DrawTextEx(opts_.installDir,
+                   D2D1::RectF(wellR.left + Pf(10.0f), wellR.top, wellR.right - Pf(10.0f), wellR.bottom),
+                   12.5f, DWRITE_FONT_WEIGHT_NORMAL, Rgba(20, 25, 38, 1.0f),
+                   DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true);
+
+        DrawButton(D2D1::RectF(c1R - browseW, wellY, c1R, wellY + wellH), HitId::Browse, L"Обзор…", false, true);
+
+        DrawTextEx(PayloadSizeHint(),
+                   D2D1::RectF(c1L, wellY + wellH + Pf(8.0f), c1R, card1.bottom - Pf(8.0f)),
+                   11.2f, DWRITE_FONT_WEIGHT_NORMAL, Rgba(100, 112, 132, 1.0f));
+
+        // Card 2: Параметры установки
+        const D2D1_RECT_F card2 = D2D1::RectF(padX, Pf(206.0f), w - padX, Pf(322.0f));
+        DrawCard(card2);
+        DrawTextEx(L"ПАРАМЕТРЫ УСТАНОВКИ", D2D1::RectF(c1L, card2.top + Pf(12.0f), c1R, card2.top + Pf(28.0f)),
+                   10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, Rgba(100, 116, 139, 1.0f));
+
+        const float rowY1 = card2.top + Pf(34.0f);
+        const float rowH = Pf(38.0f);
+        DrawCheckboxRow(D2D1::RectF(c1L - Pf(8.0f), rowY1, c1R + Pf(8.0f), rowY1 + rowH),
+                        HitId::CheckShortcut, createShortcut_,
+                        L"Создать ярлык в меню «Пуск»", L"", !opts_.noShortcuts);
+        DrawCheckboxRow(D2D1::RectF(c1L - Pf(8.0f), rowY1 + rowH, c1R + Pf(8.0f), rowY1 + rowH * 2.0f),
+                        HitId::CheckAutostart, enableAutostart_,
+                        L"Запускать Tamado вместе с Windows", L"", !opts_.noShortcuts);
+
+        // Footer
+        const float btnH = Pf(36.0f);
+        const float btnY = footerTop + (h - footerTop - btnH) * 0.5f;
+        const float cancelW = Pf(96.0f);
+        const float installW = Pf(132.0f);
+        const D2D1_RECT_F cancelR = D2D1::RectF(w - padX - cancelW, btnY, w - padX, btnY + btnH);
+        const D2D1_RECT_F installR = D2D1::RectF(cancelR.left - Pf(10.0f) - installW, btnY,
+                                                 cancelR.left - Pf(10.0f), btnY + btnH);
+
+        DrawTextEx(updatingExisting_ ? L"Найдена установленная версия" : L"Готово к установке",
+                   D2D1::RectF(padX, footerTop, installR.left - Pf(12.0f), h),
+                   11.8f, DWRITE_FONT_WEIGHT_NORMAL, Rgba(100, 112, 132, 1.0f));
+
+        DrawButton(installR, HitId::PrimaryBtn, updatingExisting_ ? L"Обновить" : L"Установить", true, true);
+        DrawButton(cancelR, HitId::SecondaryBtn, L"Отмена", false, true);
+    }
+
+    void RenderInstallingStage(float w, float h, float footerTop) {
+        const float padX = Pf(24.0f);
+        const D2D1_RECT_F card = D2D1::RectF(padX, Pf(32.0f), w - padX, footerTop - Pf(24.0f));
+        DrawCard(card, 14.0f);
+
+        const float cx = (card.left + card.right) * 0.5f;
+        // Soft ambient halo behind icon
+        {
+            ID2D1SolidColorBrush* br = nullptr;
+            if (SUCCEEDED(target_->CreateSolidColorBrush(Rgba(37, 99, 235, 0.08f), &br)) && br) {
+                target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, card.top + Pf(74.0f)), Pf(40.0f), Pf(40.0f)), br);
+                br->Release();
+            }
+        }
+        if (iconBitmap_) {
+            const float icSz = Pf(56.0f);
+            target_->DrawBitmap(iconBitmap_,
+                                D2D1::RectF(cx - icSz * 0.5f, card.top + Pf(46.0f),
+                                            cx + icSz * 0.5f, card.top + Pf(46.0f) + icSz),
+                                1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        }
+
+        DrawTextEx(updatingExisting_ ? L"Обновление Tamado…" : L"Установка Tamado…",
+                   D2D1::RectF(card.left + Pf(24.0f), card.top + Pf(118.0f),
+                               card.right - Pf(24.0f), card.top + Pf(148.0f)),
+                   19.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, Rgba(20, 25, 38, 1.0f),
+                   DWRITE_TEXT_ALIGNMENT_CENTER);
+
+        std::wstring stepCopy;
+        {
+            std::lock_guard<std::mutex> lk(workerMutex_);
+            stepCopy = stepText_;
+        }
+        DrawTextEx(stepCopy.empty() ? L"Подготовка файлов…" : stepCopy,
+                   D2D1::RectF(card.left + Pf(24.0f), card.top + Pf(150.0f),
+                               card.right - Pf(24.0f), card.top + Pf(172.0f)),
+                   12.8f, DWRITE_FONT_WEIGHT_NORMAL, Rgba(92, 102, 120, 1.0f),
+                   DWRITE_TEXT_ALIGNMENT_CENTER);
+
+        // Animated progress bar with travelling specular shimmer
+        const float barPad = Pf(44.0f);
+        const float barY = card.top + Pf(196.0f);
+        const float barH = Pf(9.0f);
+        const float barW = (card.right - card.left) - barPad * 2.0f;
+        const D2D1_RECT_F trackR = D2D1::RectF(card.left + barPad, barY, card.left + barPad + barW, barY + barH);
+        FillRR(trackR, 4.5f, Rgba(226, 232, 240, 1.0f));
+
+        const float frac = std::clamp(visualProgress_, 0.04f, 1.0f);
+        const float fillW = std::max(barH, barW * frac);
+        const D2D1_RECT_F fillR = D2D1::RectF(trackR.left, trackR.top, trackR.left + fillW, trackR.bottom);
+
+        // Cobalt linear gradient fill
+        ID2D1GradientStopCollection* stops = nullptr;
+        const D2D1_GRADIENT_STOP gStops[2] = {
+            {0.0f, Rgba(37, 99, 235, 1.0f)},
+            {1.0f, Rgba(59, 130, 246, 1.0f)}
+        };
+        if (SUCCEEDED(target_->CreateGradientStopCollection(gStops, 2, &stops)) && stops) {
+            ID2D1LinearGradientBrush* lg = nullptr;
+            if (SUCCEEDED(target_->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties(D2D1::Point2F(fillR.left, fillR.top),
+                                                        D2D1::Point2F(fillR.right, fillR.top)),
+                    stops, &lg)) && lg) {
+                target_->FillRoundedRectangle(D2D1::RoundedRect(fillR, Pf(4.5f), Pf(4.5f)), lg);
+                lg->Release();
+            }
+            stops->Release();
+        }
+
+        // Travelling shimmer highlight clipped inside the filled portion
+        {
+            ID2D1RoundedRectangleGeometry* clipGeo = nullptr;
+            if (SUCCEEDED(d2dFactory_->CreateRoundedRectangleGeometry(
+                    D2D1::RoundedRect(fillR, Pf(4.5f), Pf(4.5f)), &clipGeo)) && clipGeo) {
+                ID2D1Layer* layer = nullptr;
+                if (SUCCEEDED(target_->CreateLayer(&layer)) && layer) {
+                    target_->PushLayer(D2D1::LayerParameters(fillR, clipGeo), layer);
+                    const float bandW = Pf(72.0f);
+                    const float sx = fillR.left - bandW + (fillW + bandW * 2.0f) * shimmerPhase_;
+                    const D2D1_GRADIENT_STOP sStops[3] = {
+                        {0.0f, Rgba(255, 255, 255, 0.0f)},
+                        {0.5f, Rgba(255, 255, 255, 0.42f)},
+                        {1.0f, Rgba(255, 255, 255, 0.0f)}
+                    };
+                    ID2D1GradientStopCollection* ss = nullptr;
+                    if (SUCCEEDED(target_->CreateGradientStopCollection(sStops, 3, &ss)) && ss) {
+                        ID2D1LinearGradientBrush* sb = nullptr;
+                        if (SUCCEEDED(target_->CreateLinearGradientBrush(
+                                D2D1::LinearGradientBrushProperties(D2D1::Point2F(sx, barY),
+                                                                    D2D1::Point2F(sx + bandW, barY)),
+                                ss, &sb)) && sb) {
+                            target_->FillRectangle(D2D1::RectF(sx, barY, sx + bandW, barY + barH), sb);
+                            sb->Release();
+                        }
+                        ss->Release();
+                    }
+                    target_->PopLayer();
+                    layer->Release();
+                }
+                clipGeo->Release();
+            }
+        }
+
+        const int pct = std::clamp(static_cast<int>(std::lround(visualProgress_ * 100.0f)), 0, 100);
+        DrawTextEx(std::to_wstring(pct) + L"%",
+                   D2D1::RectF(trackR.left, barY + barH + Pf(10.0f), trackR.right, barY + barH + Pf(30.0f)),
+                   12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, Rgba(37, 99, 235, 1.0f),
+                   DWRITE_TEXT_ALIGNMENT_CENTER);
+
+        // Footer
+        DrawTextEx(L"Пожалуйста, подождите — это займёт секунду",
+                   D2D1::RectF(padX, footerTop, w - padX, h),
+                   11.8f, DWRITE_FONT_WEIGHT_NORMAL, Rgba(100, 112, 132, 1.0f),
+                   DWRITE_TEXT_ALIGNMENT_CENTER);
+    }
+
+    void RenderDoneStage(float w, float h, float footerTop, uint64_t nowMs) {
+        const float padX = Pf(24.0f);
+        const D2D1_RECT_F card = D2D1::RectF(padX, Pf(32.0f), w - padX, footerTop - Pf(24.0f));
+        DrawCard(card, 14.0f);
+
+        const float cx = (card.left + card.right) * 0.5f;
+        const float elapsedSec = (doneAnimMs_ == 0 || doneAnimMs_ == 1)
+            ? 1.0f
+            : static_cast<float>(nowMs >= doneAnimMs_ ? (nowMs - doneAnimMs_) : 0) / 1000.0f;
+        DrawAnimatedCheckmark(cx, card.top + Pf(82.0f), elapsedSec);
+
+        DrawTextEx(updatingExisting_ ? L"Tamado обновлён" : L"Tamado установлен",
+                   D2D1::RectF(card.left + Pf(24.0f), card.top + Pf(132.0f),
+                               card.right - Pf(24.0f), card.top + Pf(164.0f)),
+                   20.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, Rgba(20, 25, 38, 1.0f),
+                   DWRITE_TEXT_ALIGNMENT_CENTER);
+
+        const std::wstring sub = std::wstring(L"Версия ") + tamado::kAppVersion +
+            (createShortcut_ ? L" · ярлык добавлен в меню «Пуск»" : L" · готово к запуску");
+        DrawTextEx(sub,
+                   D2D1::RectF(card.left + Pf(24.0f), card.top + Pf(168.0f),
+                               card.right - Pf(24.0f), card.top + Pf(190.0f)),
+                   12.8f, DWRITE_FONT_WEIGHT_NORMAL, Rgba(92, 102, 120, 1.0f),
+                   DWRITE_TEXT_ALIGNMENT_CENTER);
+
+        // Subtle folder pill at the bottom of the card
+        const D2D1_RECT_F pathPill = D2D1::RectF(card.left + Pf(32.0f), card.top + Pf(206.0f),
+                                                 card.right - Pf(32.0f), card.top + Pf(236.0f));
+        FillRR(pathPill, 8.0f, Rgba(244, 246, 250, 1.0f), Rgba(15, 23, 42, 0.08f), 1.0f);
+        DrawTextEx(opts_.installDir,
+                   D2D1::RectF(pathPill.left + Pf(12.0f), pathPill.top, pathPill.right - Pf(12.0f), pathPill.bottom),
+                   11.6f, DWRITE_FONT_WEIGHT_NORMAL, Rgba(71, 85, 105, 1.0f),
+                   DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true);
+
+        // Footer: prominent "Запустить Tamado" + "Закрыть"
+        const float btnH = Pf(36.0f);
+        const float btnY = footerTop + (h - footerTop - btnH) * 0.5f;
+        const float closeW = Pf(96.0f);
+        const float launchW = Pf(164.0f);
+        const D2D1_RECT_F closeR = D2D1::RectF(w - padX - closeW, btnY, w - padX, btnY + btnH);
+        const D2D1_RECT_F launchR = D2D1::RectF(closeR.left - Pf(10.0f) - launchW, btnY,
+                                                closeR.left - Pf(10.0f), btnY + btnH);
+
+        DrawTextEx(L"Установка завершена успешно",
+                   D2D1::RectF(padX, footerTop, launchR.left - Pf(12.0f), h),
+                   11.8f, DWRITE_FONT_WEIGHT_MEDIUM, Rgba(21, 128, 61, 1.0f));
+
+        DrawButton(launchR, HitId::PrimaryBtn, L"Запустить Tamado", true, true);
+        DrawButton(closeR, HitId::SecondaryBtn, L"Закрыть", false, true);
+    }
+
+    void RenderErrorStage(float w, float h, float footerTop) {
+        const float padX = Pf(24.0f);
+        const D2D1_RECT_F card = D2D1::RectF(padX, Pf(32.0f), w - padX, footerTop - Pf(24.0f));
+        DrawCard(card, 14.0f);
+
+        const float cx = (card.left + card.right) * 0.5f;
+        const float cy = card.top + Pf(80.0f);
+        const float r = Pf(28.0f);
+        {
+            ID2D1SolidColorBrush* halo = nullptr;
+            if (SUCCEEDED(target_->CreateSolidColorBrush(Rgba(220, 38, 38, 0.11f), &halo)) && halo) {
+                target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r + Pf(8.0f), r + Pf(8.0f)), halo);
+                halo->Release();
+            }
+            ID2D1SolidColorBrush* disc = nullptr;
+            if (SUCCEEDED(target_->CreateSolidColorBrush(Rgba(220, 38, 38, 1.0f), &disc)) && disc) {
+                target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), disc);
+                disc->Release();
+            }
+            ID2D1SolidColorBrush* white = nullptr;
+            ID2D1StrokeStyle* st = nullptr;
+            if (SUCCEEDED(target_->CreateSolidColorBrush(Rgba(255, 255, 255, 1.0f), &white)) && white) {
+                d2dFactory_->CreateStrokeStyle(
+                    D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                                                D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND),
+                    nullptr, 0, &st);
+                target_->DrawLine(D2D1::Point2F(cx, cy - Pf(11.0f)), D2D1::Point2F(cx, cy + Pf(2.5f)),
+                                  white, std::max(2.6f, Pf(3.2f)), st);
+                target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy + Pf(10.5f)), Pf(2.1f), Pf(2.1f)), white);
+                SafeRelease(st);
+                white->Release();
+            }
+        }
+
+        DrawTextEx(L"Не удалось установить Tamado",
+                   D2D1::RectF(card.left + Pf(24.0f), card.top + Pf(130.0f),
+                               card.right - Pf(24.0f), card.top + Pf(162.0f)),
+                   19.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, Rgba(20, 25, 38, 1.0f),
+                   DWRITE_TEXT_ALIGNMENT_CENTER);
+
+        DrawTextEx(errorText_.empty() ? L"Произошла ошибка при записи файлов." : errorText_,
+                   D2D1::RectF(card.left + Pf(32.0f), card.top + Pf(168.0f),
+                               card.right - Pf(32.0f), card.bottom - Pf(20.0f)),
+                   13.0f, DWRITE_FONT_WEIGHT_NORMAL, Rgba(153, 27, 27, 1.0f),
+                   DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true, false);
+
+        const float btnH = Pf(36.0f);
+        const float btnY = footerTop + (h - footerTop - btnH) * 0.5f;
+        const float closeW = Pf(96.0f);
+        const float retryW = Pf(124.0f);
+        const D2D1_RECT_F closeR = D2D1::RectF(w - padX - closeW, btnY, w - padX, btnY + btnH);
+        const D2D1_RECT_F retryR = D2D1::RectF(closeR.left - Pf(10.0f) - retryW, btnY,
+                                               closeR.left - Pf(10.0f), btnY + btnH);
+        DrawButton(retryR, HitId::PrimaryBtn, L"Повторить", true, true);
+        DrawButton(closeR, HitId::SecondaryBtn, L"Закрыть", false, true);
+    }
+
+    void RenderFrame(HDC paintDc) {
         RECT client{};
         GetClientRect(hwnd_, &client);
-        const int w = client.right;
-        const int h = client.bottom;
+        const int w = client.right - client.left;
+        const int h = client.bottom - client.top;
+        if (!EnsureGraphics(w, h)) return;
 
-        HDC memDc = CreateCompatibleDC(dc);
-        HBITMAP bmp = CreateCompatibleBitmap(dc, w, h);
-        HGDIOBJ oldBmp = SelectObject(memDc, bmp);
+        std::memset(pixels_, 0, static_cast<size_t>(w) * h * 4);
+        RECT bindRc{0, 0, w, h};
+        if (FAILED(target_->BindDC(memDc_, &bindRc))) return;
 
-        FillRect(memDc, &client, bgBrush_);
+        targets_.clear();
+        const uint64_t nowMs = GetTickCount64();
 
+        target_->BeginDraw();
+        // Clean luminous light surface (always light theme per decision 1A)
+        target_->Clear(Rgba(245, 247, 252, 1.0f));
+
+        // Subtle atmospheric cobalt-ice top glow for modern depth
         {
-            Gdiplus::Graphics g(memDc);
-            g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
-            g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
-
-            // Footer bar background + crisp top divider
-            const int footerTop = Px(344);
-            RECT footerRc{0, footerTop, w, h};
-            FillRect(memDc, &footerRc, footerBrush_);
-            Gdiplus::Pen divPen(Gdiplus::Color(255, 224, 231, 241), 1.0f);
-            g.DrawLine(&divPen, 0, footerTop, w, footerTop);
-
-            // Version pill next to "Tamado"
-            {
-                Gdiplus::GraphicsPath pill;
-                AddRoundedRectPath(pill, static_cast<Gdiplus::REAL>(Px(182)), static_cast<Gdiplus::REAL>(Px(27)),
-                                   static_cast<Gdiplus::REAL>(Px(56)), static_cast<Gdiplus::REAL>(Px(22)),
-                                   static_cast<Gdiplus::REAL>(Px(11)));
-                Gdiplus::SolidBrush pillBg(Gdiplus::Color(255, 224, 236, 255));
-                g.FillPath(&pillBg, &pill);
-                Gdiplus::FontFamily ff(L"Segoe UI");
-                Gdiplus::Font badgeFont(&ff, static_cast<Gdiplus::REAL>(Px(11)), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-                Gdiplus::SolidBrush badgeText(Gdiplus::Color(255, 29, 78, 216));
-                Gdiplus::StringFormat sf;
-                sf.SetAlignment(Gdiplus::StringAlignmentCenter);
-                sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-                const std::wstring verText = std::wstring(L"v") + tamado::kAppVersion;
-                Gdiplus::RectF badgeRect(static_cast<Gdiplus::REAL>(Px(182)), static_cast<Gdiplus::REAL>(Px(27)),
-                                         static_cast<Gdiplus::REAL>(Px(56)), static_cast<Gdiplus::REAL>(Px(22)));
-                g.DrawString(verText.c_str(), -1, &badgeFont, badgeRect, &sf, &badgeText);
-            }
-
-            // Card helper (crisp white Fluent card with subtle 1px border)
-            auto drawCard = [&](int x, int y, int cw, int ch) {
-                Gdiplus::GraphicsPath p;
-                AddRoundedRectPath(p, static_cast<Gdiplus::REAL>(Px(x)), static_cast<Gdiplus::REAL>(Px(y)),
-                                   static_cast<Gdiplus::REAL>(Px(cw)), static_cast<Gdiplus::REAL>(Px(ch)),
-                                   static_cast<Gdiplus::REAL>(Px(10)));
-                Gdiplus::SolidBrush fill(Gdiplus::Color(255, 255, 255, 255));
-                Gdiplus::Pen border(Gdiplus::Color(255, 222, 229, 240), 1.0f);
-                g.FillPath(&fill, &p);
-                g.DrawPath(&border, &p);
+            ID2D1GradientStopCollection* stops = nullptr;
+            const D2D1_GRADIENT_STOP gs[2] = {
+                {0.0f, Rgba(59, 130, 246, 0.065f)},
+                {1.0f, Rgba(59, 130, 246, 0.0f)}
             };
-
-            // Card 1: Папка установки
-            drawCard(24, 92, 472, 102);
-
-            // Path input well inside Card 1
-            {
-                Gdiplus::GraphicsPath p;
-                AddRoundedRectPath(p, static_cast<Gdiplus::REAL>(Px(40)), static_cast<Gdiplus::REAL>(Px(126)),
-                                   static_cast<Gdiplus::REAL>(Px(346)), static_cast<Gdiplus::REAL>(Px(32)),
-                                   static_cast<Gdiplus::REAL>(Px(7)));
-                Gdiplus::SolidBrush fill(Gdiplus::Color(255, 246, 248, 252));
-                Gdiplus::Pen border(Gdiplus::Color(255, 216, 224, 236), 1.0f);
-                g.FillPath(&fill, &p);
-                g.DrawPath(&border, &p);
+            if (SUCCEEDED(target_->CreateGradientStopCollection(gs, 2, &stops)) && stops) {
+                ID2D1RadialGradientBrush* rg = nullptr;
+                if (SUCCEEDED(target_->CreateRadialGradientBrush(
+                        D2D1::RadialGradientBrushProperties(
+                            D2D1::Point2F(static_cast<float>(w) * 0.22f, -Pf(30.0f)),
+                            D2D1::Point2F(0.0f, 0.0f),
+                            static_cast<float>(w) * 0.65f, Pf(220.0f)),
+                        stops, &rg)) && rg) {
+                    target_->FillRectangle(D2D1::RectF(0.0f, 0.0f, static_cast<float>(w), Pf(220.0f)), rg);
+                    rg->Release();
+                }
+                stops->Release();
             }
-
-            // Card 2: Параметры установки
-            drawCard(24, 206, 472, 126);
         }
 
-        // App icon in header (48x48 DIP) — drawn after Gdiplus::Graphics scope ends
-        if (headerIcon_) {
-            DrawIconEx(memDc, Px(24), Px(22), headerIcon_, Px(48), Px(48), 0, nullptr, DI_NORMAL);
+        // Footer bar + crisp hairline separator
+        const float footerTop = static_cast<float>(h) - Pf(66.0f);
+        {
+            ID2D1SolidColorBrush* fBr = nullptr;
+            if (SUCCEEDED(target_->CreateSolidColorBrush(Rgba(238, 242, 249, 1.0f), &fBr)) && fBr) {
+                target_->FillRectangle(D2D1::RectF(0.0f, footerTop, static_cast<float>(w), static_cast<float>(h)), fBr);
+                fBr->Release();
+            }
+            ID2D1SolidColorBrush* dBr = nullptr;
+            if (SUCCEEDED(target_->CreateSolidColorBrush(Rgba(15, 23, 42, 0.085f), &dBr)) && dBr) {
+                target_->DrawLine(D2D1::Point2F(0.0f, footerTop + 0.5f),
+                                  D2D1::Point2F(static_cast<float>(w), footerTop + 0.5f), dBr, 1.0f);
+                dBr->Release();
+            }
         }
 
-        BitBlt(dc, 0, 0, w, h, memDc, 0, 0, SRCCOPY);
-        SelectObject(memDc, oldBmp);
-        DeleteObject(bmp);
-        DeleteDC(memDc);
+        const float wf = static_cast<float>(w);
+        const float hf = static_cast<float>(h);
+        switch (stage_) {
+        case Stage::Configure:
+            RenderConfigureStage(wf, hf, footerTop);
+            break;
+        case Stage::Installing:
+            RenderInstallingStage(wf, hf, footerTop);
+            break;
+        case Stage::Done:
+            RenderDoneStage(wf, hf, footerTop, nowMs);
+            break;
+        case Stage::Error:
+            RenderErrorStage(wf, hf, footerTop);
+            break;
+        }
+
+        target_->EndDraw();
+
+        if (paintDc) {
+            BitBlt(paintDc, 0, 0, w, h, memDc_, 0, 0, SRCCOPY);
+        }
     }
 
-    void DrawOwnerButton(const DRAWITEMSTRUCT& dis) {
-        HDC dc = dis.hDC;
-        const RECT rc = dis.rcItem;
-        const int w = rc.right - rc.left;
-        const int h = rc.bottom - rc.top;
-        if (w <= 0 || h <= 0) return;
+    HitId HitTest(POINT pt) const {
+        for (auto it = targets_.rbegin(); it != targets_.rend(); ++it) {
+            if (!it->enabled) continue;
+            if (pt.x >= it->rect.left && pt.x < it->rect.right &&
+                pt.y >= it->rect.top && pt.y < it->rect.bottom) {
+                return it->id;
+            }
+        }
+        return HitId::None;
+    }
 
-        const bool isPrimary = (dis.hwndItem == btnInstall_);
-        const bool isBrowse = (dis.hwndItem == btnBrowse_);
-        const bool disabled = (dis.itemState & ODS_DISABLED) != 0;
-        const bool pressed = (dis.itemState & ODS_SELECTED) != 0;
-        const bool hovered = !disabled && (hoveredBtn_ == dis.hwndItem);
+    void StartAnimTimer() {
+        if (!animTimerActive_ && hwnd_) {
+            animTimerActive_ = SetTimer(hwnd_, kTimerAnim, 16, nullptr) != 0;
+        }
+    }
 
-        // Fill parent background cleanly behind rounded corners
-        FillRect(dc, &rc, isBrowse ? cardBrush_ : footerBrush_);
+    void StopAnimTimer() {
+        if (animTimerActive_ && hwnd_) {
+            KillTimer(hwnd_, kTimerAnim);
+            animTimerActive_ = false;
+        }
+    }
 
-        // Draw rounded button and crisp text cleanly in one GDI+ pass.
-        wchar_t text[128]{};
-        GetWindowTextW(dis.hwndItem, text, static_cast<int>(std::size(text)));
+    void JoinWorker() {
+        if (worker_.joinable()) worker_.join();
+    }
+
+    void BeginInstall() {
+        JoinWorker();
+        stage_ = Stage::Installing;
+        hovered_ = HitId::None;
+        pressed_ = HitId::None;
+        visualProgress_ = 0.08f;
+        targetProgress_ = 0.20f;
+        shimmerPhase_ = 0.0f;
+        workerFinished_ = false;
+        workerSucceeded_ = false;
+        errorText_.clear();
         {
-            Gdiplus::Graphics g(dc);
-            g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
-            g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+            std::lock_guard<std::mutex> lk(workerMutex_);
+            stepText_ = L"Закрытие запущенной копии…";
+        }
+        stageEnterMs_ = GetTickCount64();
+        lastTickMs_ = stageEnterMs_;
+        StartAnimTimer();
+        InvalidateRect(hwnd_, nullptr, FALSE);
 
-            Gdiplus::GraphicsPath p;
-            AddRoundedRectPath(p, 0.5f, 0.5f, static_cast<Gdiplus::REAL>(w) - 1.0f,
-                               static_cast<Gdiplus::REAL>(h) - 1.0f, static_cast<Gdiplus::REAL>(Px(7)));
+        const HINSTANCE inst = instance_;
+        const std::wstring dir = opts_.installDir;
+        const bool shortcut = createShortcut_ && !opts_.noShortcuts;
+        const auto autoStartChange =
+            tamado::DecideAutoStart(false, enableAutostart_, AutoStartEntryExists(), !opts_.noShortcuts);
+        const bool registerUninstall = !opts_.noShortcuts;
+        const DWORD waitPid = opts_.waitPid;
+        const HWND notify = hwnd_;
 
-            if (isPrimary) {
-                const COLORREF c = disabled ? RGB(147, 179, 236)
-                                 : pressed  ? kAccentBluePress
-                                 : hovered  ? kAccentBlueHover
-                                            : kAccentBlue;
-                Gdiplus::SolidBrush fill(Gdiplus::Color(255, GetRValue(c), GetGValue(c), GetBValue(c)));
-                g.FillPath(&fill, &p);
-            } else {
-                const Gdiplus::Color fillCol = pressed  ? Gdiplus::Color(255, 234, 239, 247)
-                                             : hovered  ? Gdiplus::Color(255, 244, 247, 252)
-                                                        : Gdiplus::Color(255, 255, 255, 255);
-                const Gdiplus::Color edgeCol = hovered  ? Gdiplus::Color(255, 160, 176, 200)
-                                                        : Gdiplus::Color(255, 198, 208, 222);
-                Gdiplus::SolidBrush fill(fillCol);
-                Gdiplus::Pen border(edgeCol, 1.0f);
-                g.FillPath(&fill, &p);
-                g.DrawPath(&border, &p);
+        worker_ = std::thread([this, inst, dir, shortcut, autoStartChange, registerUninstall, waitPid, notify]() {
+            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            std::wstring err;
+            const bool ok = PerformInstall(
+                inst, dir, shortcut, autoStartChange, registerUninstall,
+                false, tamado::TamadoProcess::FromPid(waitPid), false, err,
+                [this, notify](float prog, const wchar_t* step) {
+                    {
+                        std::lock_guard<std::mutex> lk(workerMutex_);
+                        targetProgress_ = std::max(targetProgress_, prog);
+                        stepText_ = step ? step : L"";
+                    }
+                    if (notify) PostMessageW(notify, WM_SETUP_PROGRESS, 0, 0);
+                });
+            {
+                std::lock_guard<std::mutex> lk(workerMutex_);
+                workerError_ = err;
+                workerSucceeded_ = ok;
+                workerFinished_ = true;
+                if (ok) {
+                    targetProgress_ = 1.0f;
+                    stepText_ = L"Завершение…";
+                }
+            }
+            CoUninitialize();
+            if (notify) PostMessageW(notify, WM_SETUP_FINISHED, 0, 0);
+        });
+    }
+
+    void OnAnimTick() {
+        const uint64_t now = GetTickCount64();
+        const float dt = std::clamp(static_cast<float>(now >= lastTickMs_ ? (now - lastTickMs_) : 16) / 1000.0f, 0.004f, 0.05f);
+        lastTickMs_ = now;
+
+        if (stage_ == Stage::Installing) {
+            shimmerPhase_ += dt * 1.15f;
+            if (shimmerPhase_ > 1.35f) shimmerPhase_ = -0.25f;
+
+            float tgt = 0.0f;
+            bool fin = false;
+            bool ok = false;
+            std::wstring err;
+            {
+                std::lock_guard<std::mutex> lk(workerMutex_);
+                tgt = targetProgress_;
+                fin = workerFinished_;
+                ok = workerSucceeded_;
+                err = workerError_;
             }
 
-            const COLORREF txtRgb = isPrimary ? RGB(255, 255, 255) : (disabled ? kTextSecondary : kTextPrimary);
-            Gdiplus::SolidBrush txtBr(Gdiplus::Color(255, GetRValue(txtRgb), GetGValue(txtRgb), GetBValue(txtRgb)));
-            Gdiplus::FontFamily ff(L"Segoe UI");
-            Gdiplus::Font btnFont(&ff, static_cast<Gdiplus::REAL>(Px(13)),
-                                  isPrimary ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular,
-                                  Gdiplus::UnitPixel);
-            Gdiplus::StringFormat sf;
-            sf.SetAlignment(Gdiplus::StringAlignmentCenter);
-            sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-            Gdiplus::RectF tr(0.0f, 0.0f, static_cast<Gdiplus::REAL>(w), static_cast<Gdiplus::REAL>(h));
-            g.DrawString(text, -1, &btnFont, tr, &sf, &txtBr);
+            const uint64_t elapsed = now >= stageEnterMs_ ? (now - stageEnterMs_) : 0;
+            const float timeFrac = std::clamp(static_cast<float>(elapsed) / static_cast<float>(kMinInstallVisualMs), 0.0f, 1.0f);
+            // Smoothly advance visual progress, pacing to at least kMinInstallVisualMs so the bar glides naturally.
+            const float pacedTarget = fin ? std::min(1.0f, EaseOutCubic(timeFrac)) : std::min(tgt, 0.92f);
+            visualProgress_ += (pacedTarget - visualProgress_) * std::min(1.0f, dt * 10.0f);
+            if (visualProgress_ < pacedTarget && pacedTarget - visualProgress_ < 0.005f) {
+                visualProgress_ = pacedTarget;
+            }
+
+            if (fin && (!ok || (elapsed >= kMinInstallVisualMs && visualProgress_ >= 0.99f))) {
+                if (ok) {
+                    stage_ = Stage::Done;
+                    exitCode_ = 0;
+                    doneAnimMs_ = now;
+                } else {
+                    stage_ = Stage::Error;
+                    exitCode_ = 1;
+                    errorText_ = err;
+                    StopAnimTimer();
+                }
+            }
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
         }
+
+        if (stage_ == Stage::Done) {
+            const uint64_t elapsed = now >= doneAnimMs_ ? (now - doneAnimMs_) : 0;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            if (elapsed >= 700) {
+                StopAnimTimer();
+            }
+            return;
+        }
+
+        StopAnimTimer();
+    }
+
+    void Activate(HitId id) {
+        switch (id) {
+        case HitId::Browse: {
+            std::wstring chosen;
+            if (BrowseInstallFolder(hwnd_, opts_.installDir, chosen)) {
+                opts_.installDir = chosen;
+                updatingExisting_ = FileExists(opts_.installDir + L"\\Tamado.exe");
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            break;
+        }
+        case HitId::CheckShortcut:
+            createShortcut_ = !createShortcut_;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            break;
+        case HitId::CheckAutostart:
+            enableAutostart_ = !enableAutostart_;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            break;
+        case HitId::PrimaryBtn:
+            if (stage_ == Stage::Configure || stage_ == Stage::Error) {
+                BeginInstall();
+            } else if (stage_ == Stage::Done) {
+                const std::wstring destExe = opts_.installDir + L"\\Tamado.exe";
+                ShellExecuteW(nullptr, L"open", destExe.c_str(), nullptr, opts_.installDir.c_str(), SW_SHOWNORMAL);
+                exitCode_ = 0;
+                DestroyWindow(hwnd_);
+            }
+            break;
+        case HitId::SecondaryBtn:
+            if (stage_ != Stage::Installing) {
+                DestroyWindow(hwnd_);
+            }
+            break;
+        default:
+            break;
+        }
+    }
+
+    static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+        SetupWindow* self = nullptr;
+        if (msg == WM_NCCREATE) {
+            self = static_cast<SetupWindow*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+            self->hwnd_ = hwnd;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        self = reinterpret_cast<SetupWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (self) return self->HandleMessage(msg, wp, lp);
+        return DefWindowProcW(hwnd, msg, wp, lp);
     }
 
     LRESULT HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
@@ -569,113 +1494,27 @@ private:
             dpi_ = GetDpiForWindow(hwnd_);
             if (dpi_ == 0) dpi_ = 96;
 
-            // Always light theme (caption bar + borders)
+            // Strictly light theme caption bar
             const BOOL darkVal = FALSE;
             DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkVal, sizeof(darkVal));
-            COLORREF capColor = kBgWindow;
-            COLORREF capText = kTextPrimary;
+            COLORREF capColor = RGB(245, 247, 252);
+            COLORREF capText = RGB(20, 25, 38);
             DwmSetWindowAttribute(hwnd_, DWMWA_CAPTION_COLOR, &capColor, sizeof(capColor));
             DwmSetWindowAttribute(hwnd_, DWMWA_TEXT_COLOR, &capText, sizeof(capText));
 
-            bgBrush_ = CreateSolidBrush(kBgWindow);
-            cardBrush_ = CreateSolidBrush(kBgCard);
-            pathWellBrush_ = CreateSolidBrush(RGB(246, 248, 252));
-            footerBrush_ = CreateSolidBrush(kBgFooter);
-
-            headerIcon_ = static_cast<HICON>(LoadImageW(
-                instance_, MAKEINTRESOURCEW(kIconResId), IMAGE_ICON, Px(48), Px(48), LR_DEFAULTCOLOR));
-
-            titleFont_ = CreateFontW(-Px(24), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                     OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-            sectionFont_ = CreateFontW(-Px(12), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                       OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-            bodyFont_ = CreateFontW(-Px(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                    OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-            smallFont_ = CreateFontW(-Px(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                     OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-            buttonBoldFont_ = CreateFontW(-Px(14), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                          OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-
-            // Header
-            titleLabel_ = CreateWindowW(L"STATIC", L"Tamado", WS_CHILD | WS_VISIBLE,
-                                        Px(86), Px(21), Px(96), Px(30), hwnd_, nullptr, instance_, nullptr);
-            SendMessageW(titleLabel_, WM_SETFONT, reinterpret_cast<WPARAM>(titleFont_), TRUE);
-
-            subtitleLabel_ = CreateWindowW(L"STATIC",
-                                           L"Нативная мини-панель для панели задач Windows 11",
-                                           WS_CHILD | WS_VISIBLE,
-                                           Px(86), Px(52), Px(410), Px(22), hwnd_, nullptr, instance_, nullptr);
-            SendMessageW(subtitleLabel_, WM_SETFONT, reinterpret_cast<WPARAM>(bodyFont_), TRUE);
-
-            // Card 1: Папка установки
-            secFolder_ = CreateWindowW(L"STATIC", L"ПАПКА УСТАНОВКИ", WS_CHILD | WS_VISIBLE,
-                                       Px(40), Px(104), Px(300), Px(18), hwnd_, nullptr, instance_, nullptr);
-            SendMessageW(secFolder_, WM_SETFONT, reinterpret_cast<WPARAM>(sectionFont_), TRUE);
-
-            pathLabel_ = CreateWindowW(L"STATIC", opts_.installDir.c_str(),
-                                       WS_CHILD | WS_VISIBLE | SS_PATHELLIPSIS | SS_CENTERIMAGE,
-                                       Px(50), Px(128), Px(326), Px(28), hwnd_, nullptr, instance_, nullptr);
-            SendMessageW(pathLabel_, WM_SETFONT, reinterpret_cast<WPARAM>(bodyFont_), TRUE);
-
-            btnBrowse_ = CreateWindowW(L"BUTTON", L"Обзор…",
-                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                       Px(394), Px(126), Px(86), Px(32), hwnd_,
-                                       reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBrowse)), instance_, nullptr);
-
-            std::wstring hintText = L"Без прав администратора · займёт около 4 МБ на диске";
-            if (HRSRC payRes = FindResourceW(instance_, MAKEINTRESOURCEW(kPayloadResId), RT_RCDATA)) {
-                const DWORD sz = SizeofResource(instance_, payRes);
-                if (sz > 0) {
-                    const int tenths = static_cast<int>((static_cast<double>(sz) / (1024.0 * 1024.0)) * 10.0 + 0.5);
-                    hintText = L"Без прав администратора · займёт около " +
-                               std::to_wstring(tenths / 10) + L"," + std::to_wstring(tenths % 10) +
-                               L" МБ на диске";
-                }
+            LoadAppIcon();
+            return 0;
+        }
+        case WM_DPICHANGED: {
+            dpi_ = HIWORD(wp);
+            if (dpi_ == 0) dpi_ = 96;
+            LoadAppIcon();
+            if (const auto* suggested = reinterpret_cast<const RECT*>(lp)) {
+                SetWindowPos(hwnd_, nullptr, suggested->left, suggested->top,
+                             suggested->right - suggested->left, suggested->bottom - suggested->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
             }
-            folderHint_ = CreateWindowW(L"STATIC", hintText.c_str(),
-                                        WS_CHILD | WS_VISIBLE,
-                                        Px(40), Px(166), Px(440), Px(20), hwnd_, nullptr, instance_, nullptr);
-            SendMessageW(folderHint_, WM_SETFONT, reinterpret_cast<WPARAM>(smallFont_), TRUE);
-
-            // Card 2: Параметры установки
-            secOptions_ = CreateWindowW(L"STATIC", L"ПАРАМЕТРЫ УСТАНОВКИ", WS_CHILD | WS_VISIBLE,
-                                        Px(40), Px(218), Px(300), Px(18), hwnd_, nullptr, instance_, nullptr);
-            SendMessageW(secOptions_, WM_SETFONT, reinterpret_cast<WPARAM>(sectionFont_), TRUE);
-
-            chkShortcut_ = CreateWindowW(L"BUTTON", L"Создать ярлык в меню «Пуск»",
-                                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                                         Px(40), Px(244), Px(430), Px(24), hwnd_, nullptr, instance_, nullptr);
-            chkAutostart_ = CreateWindowW(L"BUTTON", L"Запускать Tamado вместе с Windows",
-                                          WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                                          Px(40), Px(272), Px(430), Px(24), hwnd_, nullptr, instance_, nullptr);
-            chkLaunch_ = CreateWindowW(L"BUTTON", L"Запустить Tamado сразу после установки",
-                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                                       Px(40), Px(300), Px(430), Px(24), hwnd_, nullptr, instance_, nullptr);
-
-            for (HWND chk : {chkShortcut_, chkAutostart_, chkLaunch_}) {
-                SendMessageW(chk, WM_SETFONT, reinterpret_cast<WPARAM>(bodyFont_), TRUE);
-                SendMessageW(chk, BM_SETCHECK, BST_CHECKED, 0);
-                SetWindowTheme(chk, L"Explorer", nullptr);
-            }
-
-            // Footer: status + primary/secondary buttons
-            statusLabel_ = CreateWindowW(L"STATIC", L"Готово к установке",
-                                         WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE | SS_ENDELLIPSIS,
-                                         Px(24), Px(364), Px(236), Px(34), hwnd_, nullptr, instance_, nullptr);
-            SendMessageW(statusLabel_, WM_SETFONT, reinterpret_cast<WPARAM>(smallFont_), TRUE);
-
-            btnInstall_ = CreateWindowW(L"BUTTON", L"Установить",
-                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                        Px(270), Px(364), Px(126), Px(34), hwnd_,
-                                        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdInstall)), instance_, nullptr);
-            btnCancel_ = CreateWindowW(L"BUTTON", L"Отмена",
-                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                       Px(404), Px(364), Px(92), Px(34), hwnd_,
-                                       reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdCancel)), instance_, nullptr);
-
-            for (HWND btn : {btnBrowse_, btnInstall_, btnCancel_}) {
-                SetWindowSubclass(btn, &SetupDialog::ButtonHoverProc, 1, reinterpret_cast<DWORD_PTR>(this));
-            }
+            InvalidateRect(hwnd_, nullptr, FALSE);
             return 0;
         }
         case WM_ERASEBKGND:
@@ -683,114 +1522,89 @@ private:
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             HDC dc = BeginPaint(hwnd_, &ps);
-            PaintBackground(dc);
+            RenderFrame(dc);
             EndPaint(hwnd_, &ps);
             return 0;
         }
-        case WM_PRINTCLIENT:
-            PaintBackground(reinterpret_cast<HDC>(wp));
-            return 0;
-        case WM_DRAWITEM:
-            DrawOwnerButton(*reinterpret_cast<const DRAWITEMSTRUCT*>(lp));
-            return TRUE;
-        case WM_CTLCOLORSTATIC:
-        case WM_CTLCOLORBTN: {
-            HDC dc = reinterpret_cast<HDC>(wp);
-            HWND child = reinterpret_cast<HWND>(lp);
-            if (child == pathLabel_) {
-                SetTextColor(dc, kTextPrimary);
-                SetBkColor(dc, RGB(246, 248, 252));
-                return reinterpret_cast<LRESULT>(pathWellBrush_);
-            }
-            if (child == secFolder_ || child == secOptions_ || child == folderHint_) {
-                SetTextColor(dc, kTextSecondary);
-                SetBkColor(dc, kBgCard);
-                return reinterpret_cast<LRESULT>(cardBrush_);
-            }
-            if (child == chkShortcut_ || child == chkAutostart_ || child == chkLaunch_) {
-                SetTextColor(dc, kTextPrimary);
-                SetBkColor(dc, kBgCard);
-                return reinterpret_cast<LRESULT>(cardBrush_);
-            }
-            if (child == statusLabel_) {
-                const COLORREF col = statusError_ ? kErrorRed : (installed_ ? kSuccessGreen : kTextSecondary);
-                SetTextColor(dc, col);
-                SetBkColor(dc, kBgFooter);
-                return reinterpret_cast<LRESULT>(footerBrush_);
-            }
-            if (child == subtitleLabel_) {
-                SetTextColor(dc, kTextSecondary);
-                SetBkColor(dc, kBgWindow);
-                return reinterpret_cast<LRESULT>(bgBrush_);
-            }
-            SetTextColor(dc, kTextPrimary);
-            SetBkColor(dc, kBgWindow);
-            return reinterpret_cast<LRESULT>(bgBrush_);
-        }
-        case WM_COMMAND: {
-            const WORD id = LOWORD(wp);
-            if (id == kIdCancel) {
-                DestroyWindow(hwnd_);
-                return 0;
-            }
-            if (id == kIdBrowse && !installed_) {
-                std::wstring chosen;
-                if (BrowseInstallFolder(hwnd_, opts_.installDir, chosen)) {
-                    opts_.installDir = chosen;
-                    SetWindowTextW(pathLabel_, opts_.installDir.c_str());
-                }
-                return 0;
-            }
-            if (id == kIdInstall) {
-                if (installed_) {
-                    DestroyWindow(hwnd_);
-                    return 0;
-                }
-                statusError_ = false;
-                EnableWindow(btnInstall_, FALSE);
-                EnableWindow(btnBrowse_, FALSE);
-                SetWindowTextW(statusLabel_, L"Установка Tamado…");
-                InvalidateRect(statusLabel_, nullptr, TRUE);
-                UpdateWindow(hwnd_);
-
-                const bool shortcut = SendMessageW(chkShortcut_, BM_GETCHECK, 0, 0) == BST_CHECKED;
-                const bool autostart = SendMessageW(chkAutostart_, BM_GETCHECK, 0, 0) == BST_CHECKED;
-                const bool launch = SendMessageW(chkLaunch_, BM_GETCHECK, 0, 0) == BST_CHECKED;
-                std::wstring err;
-                if (PerformInstall(instance_, opts_.installDir, shortcut && !opts_.noShortcuts,
-                                   autostart && !opts_.noShortcuts, !opts_.noShortcuts,
-                                   launch, opts_.waitPid, err)) {
-                    installed_ = true;
-                    exitCode_ = 0;
-                    SetWindowTextW(statusLabel_, L"Tamado успешно установлен!");
-                    SetWindowTextW(btnInstall_, L"Готово");
-                    SetWindowTextW(btnCancel_, L"Закрыть");
-                    EnableWindow(btnInstall_, TRUE);
-                } else {
-                    statusError_ = true;
-                    exitCode_ = 1;
-                    SetWindowTextW(statusLabel_, err.c_str());
-                    EnableWindow(btnInstall_, TRUE);
-                    EnableWindow(btnBrowse_, TRUE);
-                }
-                InvalidateRect(statusLabel_, nullptr, TRUE);
-                InvalidateRect(btnInstall_, nullptr, FALSE);
-                InvalidateRect(btnCancel_, nullptr, FALSE);
+        case WM_TIMER:
+            if (wp == kTimerAnim) {
+                OnAnimTick();
                 return 0;
             }
             break;
+        case WM_SETUP_PROGRESS:
+        case WM_SETUP_FINISHED:
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return 0;
+        case WM_MOUSEMOVE: {
+            if (!trackingMouse_) {
+                TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
+                TrackMouseEvent(&tme);
+                trackingMouse_ = true;
+            }
+            const POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            const HitId hit = HitTest(pt);
+            if (hit != hovered_) {
+                hovered_ = hit;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            return 0;
         }
+        case WM_SETCURSOR:
+            if (LOWORD(lp) == HTCLIENT) {
+                SetCursor(LoadCursorW(nullptr, hovered_ != HitId::None ? IDC_HAND : IDC_ARROW));
+                return TRUE;
+            }
+            break;
+        case WM_MOUSELEAVE:
+            trackingMouse_ = false;
+            if (hovered_ != HitId::None) {
+                hovered_ = HitId::None;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            return 0;
+        case WM_LBUTTONDOWN: {
+            const POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            const HitId hit = HitTest(pt);
+            if (hit != HitId::None) {
+                pressed_ = hit;
+                SetCapture(hwnd_);
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            return 0;
+        }
+        case WM_LBUTTONUP: {
+            if (pressed_ != HitId::None) {
+                const HitId was = pressed_;
+                pressed_ = HitId::None;
+                ReleaseCapture();
+                const POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                if (HitTest(pt) == was) {
+                    Activate(was);
+                }
+            }
+            return 0;
+        }
+        case WM_KEYDOWN:
+            if (wp == VK_RETURN) {
+                if (stage_ == Stage::Configure || stage_ == Stage::Done || stage_ == Stage::Error) {
+                    Activate(HitId::PrimaryBtn);
+                }
+                return 0;
+            }
+            if (wp == VK_ESCAPE && stage_ != Stage::Installing) {
+                DestroyWindow(hwnd_);
+                return 0;
+            }
+            break;
+        case WM_CLOSE:
+            if (stage_ == Stage::Installing) return 0; // wait for copy to finish (~1 s)
+            DestroyWindow(hwnd_);
+            return 0;
         case WM_DESTROY:
-            if (headerIcon_) DestroyIcon(headerIcon_);
-            if (titleFont_) DeleteObject(titleFont_);
-            if (sectionFont_) DeleteObject(sectionFont_);
-            if (bodyFont_) DeleteObject(bodyFont_);
-            if (smallFont_) DeleteObject(smallFont_);
-            if (buttonBoldFont_) DeleteObject(buttonBoldFont_);
-            if (bgBrush_) DeleteObject(bgBrush_);
-            if (cardBrush_) DeleteObject(cardBrush_);
-            if (pathWellBrush_) DeleteObject(pathWellBrush_);
-            if (footerBrush_) DeleteObject(footerBrush_);
+            StopAnimTimer();
+            ReleaseGraphics();
             PostQuitMessage(0);
             return 0;
         }
@@ -799,40 +1613,57 @@ private:
 
     HINSTANCE instance_ = nullptr;
     SetupOptions opts_;
-    bool installed_ = false;
-    bool statusError_ = false;
-    int exitCode_ = 0;
-    UINT dpi_ = 96;
     HWND hwnd_ = nullptr;
-    HWND hoveredBtn_ = nullptr;
-    HWND titleLabel_ = nullptr;
-    HWND subtitleLabel_ = nullptr;
-    HWND secFolder_ = nullptr;
-    HWND pathLabel_ = nullptr;
-    HWND folderHint_ = nullptr;
-    HWND btnBrowse_ = nullptr;
-    HWND secOptions_ = nullptr;
-    HWND chkShortcut_ = nullptr;
-    HWND chkAutostart_ = nullptr;
-    HWND chkLaunch_ = nullptr;
-    HWND statusLabel_ = nullptr;
-    HWND btnInstall_ = nullptr;
-    HWND btnCancel_ = nullptr;
-    HICON headerIcon_ = nullptr;
-    HFONT titleFont_ = nullptr;
-    HFONT sectionFont_ = nullptr;
-    HFONT bodyFont_ = nullptr;
-    HFONT smallFont_ = nullptr;
-    HFONT buttonBoldFont_ = nullptr;
-    HBRUSH bgBrush_ = nullptr;
-    HBRUSH cardBrush_ = nullptr;
-    HBRUSH pathWellBrush_ = nullptr;
-    HBRUSH footerBrush_ = nullptr;
+    UINT dpi_ = 96;
+    int exitCode_ = 0;
+
+    Stage stage_ = Stage::Configure;
+    bool updatingExisting_ = false;
+    bool createShortcut_ = true;
+    bool enableAutostart_ = true;
+
+    std::vector<HitTarget> targets_;
+    HitId hovered_ = HitId::None;
+    HitId pressed_ = HitId::None;
+    bool trackingMouse_ = false;
+
+    bool animTimerActive_ = false;
+    uint64_t stageEnterMs_ = 0;
+    uint64_t lastTickMs_ = 0;
+    uint64_t doneAnimMs_ = 0;
+    float visualProgress_ = 0.0f;
+    float shimmerPhase_ = 0.0f;
+
+    std::mutex workerMutex_;
+    std::thread worker_;
+    float targetProgress_ = 0.0f;
+    std::wstring stepText_;
+    std::wstring workerError_;
+    std::wstring errorText_;
+    bool workerFinished_ = false;
+    bool workerSucceeded_ = false;
+
+    HICON appIconBig_ = nullptr;
+    std::vector<uint8_t> iconPixels_;
+    int iconW_ = 0;
+    int iconH_ = 0;
+
+    ID2D1Factory* d2dFactory_ = nullptr;
+    IDWriteFactory* dwriteFactory_ = nullptr;
+    ID2D1DCRenderTarget* target_ = nullptr;
+    ID2D1Bitmap* iconBitmap_ = nullptr;
+    std::wstring fontFamily_ = L"Segoe UI";
+
+    HDC memDc_ = nullptr;
+    HBITMAP dib_ = nullptr;
+    HGDIOBJ oldBmp_ = nullptr;
+    uint8_t* pixels_ = nullptr;
+    int surfW_ = 0;
+    int surfH_ = 0;
 };
 
 SetupOptions ParseSetupArgs() {
     SetupOptions opts;
-    opts.installDir = DefaultInstallDir();
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) return opts;
@@ -848,8 +1679,15 @@ SetupOptions ParseSetupArgs() {
             opts.waitPid = static_cast<DWORD>(_wtoi(argv[++i]));
         } else if (a == L"--install-dir" && i + 1 < argc) {
             opts.installDir = argv[++i];
+            opts.explicitDir = !opts.installDir.empty();
         } else if (a == L"--screenshot" && i + 1 < argc) {
             opts.screenshotPath = argv[++i];
+        } else if (a == L"--screenshot-stage" && i + 1 < argc) {
+            std::wstring st = argv[++i];
+            if (st == L"installing") opts.screenshotStage = PreviewStage::Installing;
+            else if (st == L"done") opts.screenshotStage = PreviewStage::Done;
+            else if (st == L"error") opts.screenshotStage = PreviewStage::Error;
+            else opts.screenshotStage = PreviewStage::Configure;
         }
     }
     LocalFree(argv);
@@ -861,25 +1699,37 @@ SetupOptions ParseSetupArgs() {
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    const INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_STANDARD_CLASSES};
-    InitCommonControlsEx(&icc);
 
-    const SetupOptions opts = ParseSetupArgs();
+    SetupOptions opts = ParseSetupArgs();
     int rc = 0;
     if (opts.silent) {
         std::wstring err;
+        const auto updating = tamado::TamadoProcess::FromPid(opts.waitPid);
+        ResolveInstallDir(opts, updating);
         const bool ok = PerformInstall(
             hInstance,
             opts.installDir,
             !opts.noShortcuts,
-            false,
+            tamado::DecideAutoStart(true, false, AutoStartEntryExists(), !opts.noShortcuts),
             !opts.noShortcuts,
             opts.relaunch,
-            opts.waitPid,
+            updating,
+            opts.explicitDir,
             err);
         rc = ok ? 0 : 1;
+        const std::wstring log = opts.noShortcuts ? std::wstring{} : tamado::UpdateLogPath(DefaultInstallDir());
+        if (ok) {
+            tamado::AppendUpdateLog(log, false, std::wstring(L"установлена версия ") + tamado::kAppVersion);
+        } else {
+            tamado::AppendUpdateLog(log, true, err);
+            const std::wstring previous = opts.installDir + L"\\Tamado.exe";
+            if (opts.relaunch && FileExists(previous)) {
+                ShellExecuteW(nullptr, L"open", previous.c_str(), nullptr, opts.installDir.c_str(), SW_SHOWNORMAL);
+            }
+        }
     } else {
-        SetupDialog dlg(hInstance, opts);
+        ResolveInstallDir(opts, tamado::TamadoProcess::FromPid(opts.waitPid));
+        SetupWindow dlg(hInstance, opts);
         rc = dlg.Run();
     }
 

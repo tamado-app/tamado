@@ -1,10 +1,7 @@
 #include "battery/LogitechHidppAdapter.h"
 
 #include <windows.h>
-#include <objbase.h>
 #include <hidsdi.h>
-#include <setupapi.h>
-#include <devpropdef.h>
 
 #include <algorithm>
 #include <array>
@@ -19,9 +16,6 @@
 namespace tamado {
 
 namespace {
-
-static constexpr DEVPROPKEY kPropContainerId = {
-    {0x8c7ed206, 0x3f8a, 0x4827, {0xb3, 0xab, 0xae, 0x9e, 0x1f, 0xae, 0xfc, 0x6c}}, 2};
 
 struct HidEndpoint {
     std::wstring path;
@@ -61,21 +55,6 @@ public:
 private:
     HANDLE h_ = INVALID_HANDLE_VALUE;
 };
-
-std::wstring ReadSetupContainerId(HDEVINFO devInfo, PSP_DEVINFO_DATA devData) {
-    DEVPROPTYPE propType = 0;
-    GUID guid{};
-    DWORD required = 0;
-    if (!SetupDiGetDevicePropertyW(
-            devInfo, devData, &kPropContainerId, &propType,
-            reinterpret_cast<PBYTE>(&guid), sizeof(guid), &required, 0)) {
-        return {};
-    }
-    if (propType != DEVPROP_TYPE_GUID) return {};
-    wchar_t buf[64]{};
-    if (StringFromGUID2(guid, buf, 64) <= 0) return {};
-    return NormalizeContainerId(buf);
-}
 
 bool WriteReportSync(HANDLE h, const uint8_t* data, size_t dataLen, USHORT outReportLen, DWORD timeoutMs) {
     if (!h || h == INVALID_HANDLE_VALUE || outReportLen == 0) return false;
@@ -263,15 +242,21 @@ std::wstring QueryDeviceName20(HANDLE h, const HidEndpoint& ep, uint8_t devIdx) 
     return wide;
 }
 
-bool QueryHidpp20Battery(HANDLE h, const HidEndpoint& ep, uint8_t devIdx, hidpp::HidppBatteryInfo& out) {
+bool QueryHidpp20Battery(HANDLE h, const HidEndpoint& ep, uint8_t devIdx, hidpp::HidppBatteryInfo& out,
+                         hidpp::UnifiedBatteryCaps& caps) {
     uint8_t featIdx = 0;
     std::vector<uint8_t> resp;
     uint8_t err = 0;
 
     if (FindFeatureIndex(h, ep, devIdx, hidpp::kFeatUnifiedBattery, featIdx)) {
+        // 0x1004 fn 0 = get_capabilities, asked once: without the SoC flag a SoC of 0 is not 0 %.
+        if (!caps.valid &&
+            TransactHidpp20(h, ep, devIdx, featIdx, 0x00, nullptr, 0, resp, err, 180)) {
+            hidpp::ParseUnifiedBatteryCapabilities1004(resp.data(), resp.size(), caps);
+        }
         // 0x1004 fn 1 = get_status
         if (TransactHidpp20(h, ep, devIdx, featIdx, 0x01, nullptr, 0, resp, err, 180) &&
-            hidpp::ParseUnifiedBattery1004(resp.data(), resp.size(), out)) {
+            hidpp::ParseUnifiedBattery1004(resp.data(), resp.size(), out, caps)) {
             return true;
         }
     }
@@ -288,6 +273,14 @@ bool QueryHidpp20Battery(HANDLE h, const HidEndpoint& ep, uint8_t devIdx, hidpp:
         // 0x1001 fn 0 = GetBatteryVoltage
         if (TransactHidpp20(h, ep, devIdx, featIdx, 0x00, nullptr, 0, resp, err, 180) &&
             hidpp::ParseBatteryVoltage1001(resp.data(), resp.size(), out)) {
+            return true;
+        }
+    }
+
+    if (FindFeatureIndex(h, ep, devIdx, hidpp::kFeatAdcMeasurement, featIdx)) {
+        // 0x1F20 fn 0 = getADCMeasurement (G-series headsets)
+        if (TransactHidpp20(h, ep, devIdx, featIdx, 0x00, nullptr, 0, resp, err, 180) &&
+            hidpp::ParseAdcMeasurement1F20(resp.data(), resp.size(), out)) {
             return true;
         }
     }
@@ -329,103 +322,43 @@ bool PingHidpp20(HANDLE h, const HidEndpoint& ep, uint8_t devIdx, uint8_t& outEr
 
 } // namespace
 
-std::vector<BatteryReading> LogitechHidppAdapter::Query(const std::atomic<bool>& stopFlag) {
+std::vector<BatteryReading> LogitechHidppAdapter::Query(
+    const std::atomic<bool>& stopFlag,
+    const std::vector<const wireless::HidCollectionInfo*>& collections) {
     std::vector<BatteryReading> results;
     if (stopFlag.load()) return results;
 
-    GUID hidGuid{};
-    HidD_GetHidGuid(&hidGuid);
-
-    HDEVINFO devInfo = SetupDiGetClassDevsW(&hidGuid, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
-    if (devInfo == INVALID_HANDLE_VALUE) {
-        return results;
-    }
-
+    // Collections arrive from the shared enumeration pass, already matched to the exact HID++
+    // shapes (short 0x10 = 7/7 bytes, long 0x11 = 20/20 bytes) and claimed for HID++.
     std::map<std::wstring, HidGroup> groups;
-    SP_DEVICE_INTERFACE_DATA ifData{};
-    ifData.cbSize = sizeof(ifData);
-
-    for (DWORD idx = 0; SetupDiEnumDeviceInterfaces(devInfo, nullptr, &hidGuid, idx, &ifData); ++idx) {
-        if (stopFlag.load()) break;
-
-        DWORD reqSize = 0;
-        SetupDiGetDeviceInterfaceDetailW(devInfo, &ifData, nullptr, 0, &reqSize, nullptr);
-        if (reqSize == 0) continue;
-
-        std::vector<uint8_t> detailBuf(reqSize, 0);
-        auto* detail = reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W*>(detailBuf.data());
-        detail->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
-        SP_DEVINFO_DATA devData{};
-        devData.cbSize = sizeof(devData);
-
-        if (!SetupDiGetDeviceInterfaceDetailW(devInfo, &ifData, detail, reqSize, nullptr, &devData)) {
-            continue;
-        }
-
-        const std::wstring path(detail->DevicePath);
-        ScopedHandle h(CreateFileW(
-            path.c_str(),
-            0, // Сначала открываем с нулевым доступом для быстрой проверки VID и Caps
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            nullptr,
-            OPEN_EXISTING,
-            0,
-            nullptr));
-        if (!h.Valid()) continue;
-
-        HIDD_ATTRIBUTES attrs{};
-        attrs.Size = sizeof(attrs);
-        if (!HidD_GetAttributes(h.Get(), &attrs) || attrs.VendorID != hidpp::kLogitechVendorId) {
-            continue;
-        }
-
-        PHIDP_PREPARSED_DATA preparsed = nullptr;
-        if (!HidD_GetPreparsedData(h.Get(), &preparsed) || !preparsed) {
-            continue;
-        }
-
-        HIDP_CAPS caps{};
-        const NTSTATUS capStatus = HidP_GetCaps(preparsed, &caps);
-        HidD_FreePreparsedData(preparsed);
-        if (capStatus != HIDP_STATUS_SUCCESS || caps.UsagePage != hidpp::kHidppUsagePage) {
-            continue;
-        }
-
-        wchar_t prodBuf[128]{};
-        std::wstring prodName;
-        if (HidD_GetProductString(h.Get(), prodBuf, sizeof(prodBuf))) {
-            prodName = prodBuf;
-        }
-
-        const std::wstring cid = ReadSetupContainerId(devInfo, &devData);
-        const std::wstring gKey = !cid.empty() ? cid : path;
+    for (const auto* c : collections) {
+        if (!c || c->vid != hidpp::kLogitechVendorId || c->usagePage != hidpp::kHidppUsagePage) continue;
+        const std::wstring gKey = !c->containerId.empty() ? c->containerId : c->path;
 
         HidEndpoint ep;
-        ep.path = path;
-        ep.containerId = cid;
-        ep.productName = prodName;
-        ep.outputLen = caps.OutputReportByteLength;
-        ep.inputLen = caps.InputReportByteLength;
+        ep.path = c->path;
+        ep.containerId = c->containerId;
+        ep.productName = c->productName;
+        ep.outputLen = c->outLen;
+        ep.inputLen = c->inLen;
 
         auto& grp = groups[gKey];
         grp.groupKey = gKey;
-        if (grp.containerId.empty() && !cid.empty()) grp.containerId = cid;
-        if (grp.productName.empty() && !prodName.empty()) grp.productName = prodName;
+        if (grp.containerId.empty() && !c->containerId.empty()) grp.containerId = c->containerId;
+        if (grp.productName.empty() && !c->productName.empty()) grp.productName = c->productName;
 
-        if (caps.OutputReportByteLength >= 20 && caps.InputReportByteLength >= 20) {
+        if (c->outLen == 20 && c->inLen == 20) {
             if (!grp.hasLong) {
                 grp.longEp = ep;
                 grp.hasLong = true;
             }
-        } else if (caps.OutputReportByteLength >= 7 && caps.InputReportByteLength >= 7) {
+        } else if (c->outLen == 7 && c->inLen == 7) {
             if (!grp.hasShort) {
                 grp.shortEp = ep;
                 grp.hasShort = true;
             }
         }
     }
-
-    SetupDiDestroyDeviceInfoList(devInfo);
 
     const int64_t nowSec = static_cast<int64_t>(std::time(nullptr));
     for (const auto& [gKey, grp] : groups) {
@@ -440,7 +373,8 @@ std::vector<BatteryReading> LogitechHidppAdapter::Query(const std::atomic<bool>&
             uint8_t err = 0;
             if (PingHidpp20(hLong.Get(), grp.longEp, 0xFF, err)) {
                 hidpp::HidppBatteryInfo info;
-                if (QueryHidpp20Battery(hLong.Get(), grp.longEp, 0xFF, info) && info.valid) {
+                auto& caps = unifiedCaps_[gKey + L":direct"];
+                if (QueryHidpp20Battery(hLong.Get(), grp.longEp, 0xFF, info, caps) && info.valid) {
                     std::wstring name = QueryDeviceName20(hLong.Get(), grp.longEp, 0xFF);
                     if (name.empty()) name = grp.productName.empty() ? L"Logitech" : grp.productName;
 
@@ -475,7 +409,8 @@ std::vector<BatteryReading> LogitechHidppAdapter::Query(const std::atomic<bool>&
             if (hLong.Valid()) {
                 uint8_t err = 0;
                 if (PingHidpp20(hLong.Get(), grp.longEp, slot, err)) {
-                    if (QueryHidpp20Battery(hLong.Get(), grp.longEp, slot, info) && info.valid) {
+                    auto& caps = unifiedCaps_[gKey + L":slot" + std::to_wstring(slot)];
+                    if (QueryHidpp20Battery(hLong.Get(), grp.longEp, slot, info, caps) && info.valid) {
                         devName = QueryDeviceName20(hLong.Get(), grp.longEp, slot);
                         gotSlot = true;
                     }

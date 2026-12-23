@@ -28,9 +28,32 @@ void TrayIcon::Destroy() {
     }
 }
 
-UINT TrayIcon::ShowContextMenu(PlacementMode placement, ThemeStyle style, bool aiQuotasEnabled, bool openDown) const {
+void TrayIcon::ShowNotice(const wchar_t* title, const std::wstring& text) {
+    if (!added_) return;
+    NOTIFYICONDATAW n = nid_;
+    n.uFlags = NIF_INFO;
+    n.dwInfoFlags = NIIF_WARNING | NIIF_RESPECT_QUIET_TIME;
+    wcsncpy_s(n.szInfoTitle, title, _TRUNCATE);
+    wcsncpy_s(n.szInfo, text.c_str(), _TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY, &n);
+}
+
+UINT TrayIcon::ShowContextMenu(
+    PlacementMode placement,
+    ThemeStyle style,
+    bool aiQuotasEnabled,
+    bool openDown,
+    const std::wstring& availableUpdateVersion) const {
     HMENU menu = CreatePopupMenu();
     if (!menu) return 0;
+
+    if (!availableUpdateVersion.empty()) {
+        std::wstring ver = availableUpdateVersion;
+        if (ver.front() == L'v' || ver.front() == L'V') ver.erase(ver.begin());
+        const std::wstring itemText = L"Доступна Tamado v" + ver + L"…";
+        AppendMenuW(menu, MF_STRING, CmdOpenUpdate, itemText.c_str());
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    }
 
     AppendMenuW(menu, MF_STRING, CmdTogglePopup, L"Открыть панель");
     AppendMenuW(menu, MF_STRING, CmdOpenSettings, L"Настройки…");
@@ -62,6 +85,7 @@ UINT TrayIcon::ShowContextMenu(PlacementMode placement, ThemeStyle style, bool a
         L"Модуль: ИИ-лимиты");
 
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, CmdExportDiagnostics, L"Собрать диагностику…");
     AppendMenuW(menu, MF_STRING, CmdExit, L"Выход");
 
     POINT pt{};

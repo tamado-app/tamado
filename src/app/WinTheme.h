@@ -27,6 +27,8 @@ COLORREF RgbHexToColorRef(uint32_t rgbHex);
 uint32_t ColorRefToRgbHex(COLORREF color);
 COLORREF ResolveAccent(AccentPreset preset, bool dark, uint32_t customAccentRgb = 0x529CFFu);
 bool IsAccentLight(COLORREF color);
+// Remote Desktop session (SM_REMOTESESSION): Tamado draws flat, without blur and animations.
+bool IsRemoteSession();
 bool SystemAllowsAnimations();
 bool IsTransparencyEnabled();
 bool IsHighContrastEnabled();

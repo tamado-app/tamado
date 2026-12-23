@@ -17,6 +17,7 @@
 #include <winrt/Windows.Devices.Enumeration.h>
 #include <winrt/Windows.Storage.Streams.h>
 
+#include "app/WinrtAwait.h"
 #include "battery/BatteryRegistry.h"
 
 namespace tamado {
@@ -39,62 +40,6 @@ using winrt::Windows::Foundation::AsyncStatus;
 using winrt::Windows::Foundation::IAsyncOperation;
 using winrt::Windows::Storage::Streams::DataReader;
 using winrt::Windows::Storage::Streams::IBuffer;
-
-template <typename T>
-struct AsyncWaitState {
-    std::mutex mtx;
-    std::condition_variable cv;
-    bool done = false;
-    AsyncStatus status = AsyncStatus::Started;
-    std::optional<T> value;
-};
-
-template <typename T>
-std::optional<T> AwaitWithTimeout(
-    const IAsyncOperation<T>& op,
-    int timeoutMs,
-    const std::atomic<bool>& stopFlag) {
-    if (!op) return std::nullopt;
-
-    auto state = std::make_shared<AsyncWaitState<T>>();
-    op.Completed([state](const IAsyncOperation<T>& sender, AsyncStatus asyncStatus) {
-        std::optional<T> res;
-        if (asyncStatus == AsyncStatus::Completed) {
-            try {
-                res = sender.GetResults();
-            } catch (...) {
-            }
-        }
-        {
-            std::lock_guard<std::mutex> lk(state->mtx);
-            state->status = asyncStatus;
-            state->value = std::move(res);
-            state->done = true;
-        }
-        state->cv.notify_all();
-    });
-
-    int elapsed = 0;
-    std::unique_lock<std::mutex> lk(state->mtx);
-    while (!state->done) {
-        if (stopFlag.load() || elapsed >= timeoutMs) {
-            lk.unlock();
-            try {
-                op.Cancel();
-            } catch (...) {
-            }
-            return std::nullopt;
-        }
-        const int step = std::min(100, timeoutMs - elapsed);
-        state->cv.wait_for(lk, std::chrono::milliseconds(step));
-        elapsed += step;
-    }
-
-    if (state->status == AsyncStatus::Completed) {
-        return state->value;
-    }
-    return std::nullopt;
-}
 
 int ExtractBatteryPercent(const IBuffer& buffer) {
     if (!buffer || buffer.Length() < 1) return -1;

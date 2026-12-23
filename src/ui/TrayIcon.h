@@ -3,6 +3,8 @@
 #include <windows.h>
 #include <shellapi.h>
 
+#include <string>
+
 #include "app/AppConfig.h"
 
 namespace tamado {
@@ -18,7 +20,9 @@ public:
         CmdStyleGlass = 1006,
         CmdToggleAiQuotas = 1007,
         CmdExit = 1008,
-        CmdOpenSettings = 1009
+        CmdOpenSettings = 1009,
+        CmdExportDiagnostics = 1010,
+        CmdOpenUpdate = 1011
     };
 
     TrayIcon() = default;
@@ -26,7 +30,14 @@ public:
 
     bool Create(HWND ownerHwnd, UINT callbackMessage);
     void Destroy();
-    UINT ShowContextMenu(PlacementMode placement, ThemeStyle style, bool aiQuotasEnabled, bool openDown) const;
+    // One Windows notification from the tray icon (settings were reset, an update failed).
+    void ShowNotice(const wchar_t* title, const std::wstring& text);
+    UINT ShowContextMenu(
+        PlacementMode placement,
+        ThemeStyle style,
+        bool aiQuotasEnabled,
+        bool openDown,
+        const std::wstring& availableUpdateVersion = {}) const;
 
 private:
     NOTIFYICONDATAW nid_{};

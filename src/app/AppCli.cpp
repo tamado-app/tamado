@@ -15,12 +15,15 @@
 #include "ai/MiniJson.h"
 #include "app/AppInfo.h"
 #include "app/ConfigStore.h"
+#include "app/InstallLogic.h"
+#include "app/SystemPaths.h"
 #include "app/MemoryStats.h"
 #include "audio/CameraController.h"
 #include "audio/PolicyConfigTest.h"
 #include "audio/RadioController.h"
 #include "battery/BatteryManager.h"
 #include "battery/BatteryRegistry.h"
+#include "diag/DiagnosticsExport.h"
 #include "sensors/SensorFormat.h"
 #include "sensors/SystemSensors.h"
 #include "taskbar/TaskbarLayout.h"
@@ -170,6 +173,13 @@ AppOptions ParseCommandLine(const UserConfig& userCfg) {
             else if (v == L"solid") opts.themeStyle = ThemeStyle::CleanSolid;
         } else if (arg == L"--uninstall") {
             opts.uninstall = true;
+        } else if (arg == L"--export-diag") {
+            opts.exportDiag = true;
+        } else if (arg == L"--listen-hid") {
+            opts.listenHid = nextVal();
+            if (opts.listenHid.empty()) opts.listenHid = L"?";
+        } else if (arg == L"--seconds") {
+            opts.listenSeconds = std::clamp(_wtoi(nextVal().c_str()), 5, 30);
         }
     }
 
@@ -190,9 +200,11 @@ int RunSensorsProbe() {
     EnsureConsoleForCli();
     SystemSensorsMonitor mon;
     mon.Initialize();
-    mon.SampleFull();
-    Sleep(300);
-    const SystemSensorsSnapshot s = mon.SampleFull();
+    mon.SampleFull(true);  // baselines for the delta-based sensors (network, disk, top CPU)
+    Sleep(1000);
+    const SystemSensorsSnapshot s = mon.SampleFull(true);
+    std::wstring vendorSource;
+    const int vendorTemp = mon.ProbeVendorGpuTemp(vendorSource);  // the AMD ADLX / Intel Level Zero fallback itself
     mon.Shutdown();
 
     std::wostringstream oss;
@@ -200,10 +212,20 @@ int RunSensorsProbe() {
         << L", ram=" << s.ramPercent << L"% (" << FormatRamSummary(s.ramUsedGb, s.ramTotalGb) << L")"
         << L", gpu=" << s.gpuPercent << L"%"
         << L", gpuTemp=" << FormatTempC(s.gpuTempC)
+        << L", vram=" << s.vramPercent << L"%"
         << L", disk=" << s.diskPercent << L"%"
         << L", netDown=" << FormatNetworkSpeed(s.netDownBytesPerSec)
         << L", netUp=" << FormatNetworkSpeed(s.netUpBytesPerSec);
     PrintLineUtf8(oss.str());
+    PrintLineUtf8(L"[Sensors] gpuName=" + (s.gpuName.empty() ? std::wstring(L"—") : s.gpuName));
+    PrintLineUtf8(L"[Sensors] gpuTempVendor=" +
+                  (vendorTemp > 0 ? vendorSource + L" " + FormatTempC(vendorTemp) : std::wstring(L"—")));
+    std::wostringstream top;
+    top << L"[Sensors] topCpu:";
+    for (const auto& p : s.topCpu) top << L" " << p.name << L"=" << (p.cpuPercent > 0 ? std::to_wstring(p.cpuPercent) : L"<1") << L"%";
+    top << L" | topRam:";
+    for (const auto& p : s.topRam) top << L" " << p.name << L"=" << static_cast<int>(p.ramMb + 0.5) << L"MB";
+    PrintLineUtf8(top.str());
     return 0;
 }
 
@@ -212,9 +234,19 @@ int RunBatteriesProbe(const AppOptions& opts) {
     BatteryModuleConfig cfg;
     cfg.enabled = true;
     cfg.enableLogitechHidpp = opts.logitechHidppEnabled;
+    cfg.enableWirelessHid = opts.wirelessHidEnabled;
+    cfg.enableWirelessExperimental = opts.wirelessExperimentalEnabled;
+    cfg.enableAppleBle = opts.appleBleEnabled;
     cfg.lowThresholdPercent = opts.batteryLowThreshold;
+    const std::wstring dataDir = GetAppDataDir();
+    if (!dataDir.empty()) cfg.profilesPath = dataDir + L"\\device_profiles.json";
 
-    const BatterySnapshot snap = BatteryManager::ProbeOnce(cfg);
+    std::vector<wireless::WirelessJobStatus> wirelessStatus;
+    const BatterySnapshot snap = BatteryManager::ProbeOnce(cfg, &wirelessStatus);
+    for (const auto& s : wirelessStatus) {
+        PrintLineUtf8(L"[Wireless] " + s.vidPid + L" | " + (s.product.empty() ? std::wstring(L"-") : s.product) +
+                      L" | " + wireless::FamilyLabel(s.family) + L" | " + s.result);
+    }
     if (snap.devices.empty()) {
         PrintLineUtf8(L"[Batteries] Подключённые беспроводные устройства не найдены.");
         return 0;
@@ -242,6 +274,47 @@ int RunBatteriesProbe(const AppOptions& opts) {
             << L" | containerId=" << (d.containerId.empty() ? L"-" : d.containerId);
     }
     PrintLineUtf8(oss.str());
+    return 0;
+}
+
+int RunExportDiagnostics(const AppOptions& opts) {
+    EnsureConsoleForCli();
+    PrintLineUtf8(L"[Diag] Собираем диагностику (без личных данных)…");
+    diag::DiagAppState state;
+    state.batteriesEnabled = opts.batteriesEnabled;
+    state.logitechHidppEnabled = opts.logitechHidppEnabled;
+    state.wirelessHidEnabled = opts.wirelessHidEnabled;
+    state.wirelessExperimentalEnabled = opts.wirelessExperimentalEnabled;
+    state.pauseInFullscreen = opts.batteryPauseInFullscreen;
+    state.appleBleEnabled = opts.appleBleEnabled;
+    state.batteryPollSec = BatteryPollIntervalSec(opts.batteryPollPreset);
+    const diag::DiagExportResult r = diag::ExportDiagnostics(state);
+    if (!r.ok) {
+        PrintLineUtf8(L"[Diag] Ошибка: " + r.error);
+        return 1;
+    }
+    PrintLineUtf8(L"[Diag] Отчёт: " + r.summaryPath);
+    PrintLineUtf8(L"[Diag] Архив для GitHub: " + r.zipPath);
+    return 0;
+}
+
+int RunListenHid(const AppOptions& opts) {
+    EnsureConsoleForCli();
+    uint16_t vid = 0, pid = 0;
+    if (!diag::ParseVidPid(opts.listenHid, vid, pid)) {
+        PrintLineUtf8(L"[Listen] Укажите устройство: Tamado.exe --listen-hid VID:PID [--seconds 5..30], например 1D57:FA60");
+        return 2;
+    }
+    PrintLineUtf8(L"[Listen] Пассивная проба " + wireless::FormatVidPid(vid, pid) + L": в устройство не отправляется ни одного байта.");
+    PrintLineUtf8(L"[Listen] Не печатайте на клавиатуре во время пробы. Подвигайте мышью или включите / выключите устройство.");
+    const diag::ListenResult r = diag::ListenHid(vid, pid, opts.listenSeconds,
+                                                 [](const std::wstring& line) { PrintLineUtf8(L"[Listen] " + line); });
+    if (!r.ok) {
+        PrintLineUtf8(L"[Listen] " + r.message);
+        return 1;
+    }
+    PrintLineUtf8(L"[Listen] Коллекций: " + std::to_wstring(r.collections) + L", кадров: " + std::to_wstring(r.frames));
+    PrintLineUtf8(L"[Listen] Файл: " + r.path);
     return 0;
 }
 
@@ -422,8 +495,10 @@ int RunMemoryBenchmark(HINSTANCE hInstance, const AppOptions& opts) {
         << L", capsuleD2D=" << capsule.D2DDriverType()
         << L", popupD2D=" << popup.D2DDriverType()
         << L"\n  Idle (capsule only): WS=" << idleSnap.workingSetMb << L" MiB, Private=" << idleSnap.privateBytesMb << L" MiB"
+        << L", PrivateWS=" << idleSnap.privateWorkingSetMb << L" MiB"
         << L"\n  First Open:          WS=" << firstOpenSnap.workingSetMb << L" MiB, Private=" << firstOpenSnap.privateBytesMb << L" MiB"
         << L"\n  After " << opts.benchmarkCycles << L"x (open):  WS=" << afterCyclesOpen.workingSetMb << L" MiB, Private=" << afterCyclesOpen.privateBytesMb << L" MiB"
+        << L", PrivateWS=" << afterCyclesOpen.privateWorkingSetMb << L" MiB"
         << L"\n  After " << opts.benchmarkCycles << L"x (closed):WS=" << afterCyclesClosed.workingSetMb << L" MiB, Private=" << afterCyclesClosed.privateBytesMb << L" MiB"
         << L", PeakWS=" << afterCyclesOpen.peakWorkingSetMb << L" MiB"
         << L"\n  Settings + popup:    WS=" << firstSettingsOpen.workingSetMb << L" MiB"
@@ -457,15 +532,13 @@ int RunUninstall() {
         return 0;
     }
 
-    // Close running Tamado instances gracefully.
-    for (int attempt = 0; attempt < 20; ++attempt) {
-        HWND wnd = FindWindowW(kControllerWindowClass, nullptr);
-        if (!wnd) break;
-        DWORD pid = 0;
-        GetWindowThreadProcessId(wnd, &pid);
-        if (pid == GetCurrentProcessId()) break;
-        PostMessageW(wnd, WM_CLOSE, 0, 0);
-        Sleep(150);
+    // The process, not its window: the window goes first and the exe stays locked until the exit.
+    {
+        const TamadoProcess running = TamadoProcess::FromControllerWindow();
+        if (running) {
+            running.RequestClose();
+            running.WaitOrTerminate(10000);
+        }
     }
 
     SetAutoStart(false);
@@ -478,33 +551,27 @@ int RunUninstall() {
         CoTaskMemFree(programsDir);
     }
 
+    // Before the clean-up: this very exe stays locked for as long as the message is open.
+    MessageBoxW(nullptr, L"Tamado удалён.", L"Tamado", MB_OK | MB_ICONINFORMATION);
+
     std::wstring exePath(32768, L'\0');
     const DWORD len = GetModuleFileNameW(nullptr, exePath.data(), static_cast<DWORD>(exePath.size()));
     if (len > 0 && len < exePath.size()) {
         exePath.resize(len);
-        const std::wstring exeDir = GetExecutableDir();
-        const std::wstring dataDir = GetAppDataDir();
-
-        // Schedule silent self-cleanup right after this process exits (no UAC needed).
-        std::wstring cmd = L"cmd.exe /c ping 127.0.0.1 -n 2 >nul & del /f /q \"" + exePath + L"\"";
-        if (deleteUserData && !dataDir.empty()) {
-            cmd += L" & rmdir /s /q \"" + dataDir + L"\"";
-        } else if (!exeDir.empty()) {
-            cmd += L" & rmdir \"" + exeDir + L"\"";
-        }
+        std::wstring cmd = BuildUninstallCleanupCommand(exePath, GetExecutableDir(), GetAppDataDir(), deleteUserData != FALSE);
+        const std::wstring cmdExe = SystemToolPath(L"cmd.exe");
+        const std::wstring workDir = SystemDirectory();  // not the folder that is about to be removed
         STARTUPINFOW si{};
         si.cb = sizeof(si);
         si.dwFlags = STARTF_USESHOWWINDOW;
         si.wShowWindow = SW_HIDE;
         PROCESS_INFORMATION pi{};
-        if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
-                           CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        if (CreateProcessW(cmdExe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                           CREATE_NO_WINDOW, nullptr, workDir.c_str(), &si, &pi)) {
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
         }
     }
-
-    MessageBoxW(nullptr, L"Tamado удалён.", L"Tamado", MB_OK | MB_ICONINFORMATION);
     return 0;
 }
 

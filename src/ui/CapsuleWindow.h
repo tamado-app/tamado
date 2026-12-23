@@ -87,6 +87,8 @@ public:
     void ApplySettings(const UserConfig& config);
     void PreviewTint(int percent);
     void RefreshTheme();
+    // Sleep / screen off / Win + L: every animation timer (equalizer, number fades, slides) stops.
+    void SetSystemPaused(bool paused);
     void Hide();
     void Render();
     void DrawPreview(HDC destination, const RECT& bounds) const;
@@ -111,6 +113,8 @@ public:
     const wchar_t* D2DDriverType() const { return d2dSurface_.DriverTypeName(); }
     // Offscreen snapshot of the premultiplied BGRA canvas (review sheets and tests).
     bool CaptureCanvas(std::vector<uint8_t>& pixels, int& width, int& height);
+    // True while a number crossfade or a hover / press animation keeps redrawing the capsule (tests).
+    bool IsFadeRunning() const { return fadeTimerActive_; }
     // Clickable cells in client pixels (tests and accessibility checks).
     std::vector<std::pair<RECT, PanelTarget>> TargetAreas() const;
     RECT PillRect() const { return pillRect_; }
@@ -175,10 +179,12 @@ private:
     bool highContrast_ = false;
     bool showAi_ = true;
     bool systemMotion_ = true;
+    bool systemPaused_ = false;
     bool hovered_ = false;
     bool trackingMouse_ = false;
     bool eqTimerActive_ = false;
     bool fadeTimerActive_ = false;
+    UINT fadeTimerMs_ = 0;
     bool toastTimerActive_ = false;
     bool mediaClickTimerActive_ = false;
     int mediaClickCount_ = 0;

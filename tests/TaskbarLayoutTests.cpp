@@ -222,6 +222,57 @@ void TestMultiMonitorLayoutAndPopup() {
            "Popup on secondary monitor stays inside secondary monitor bounds above its capsule");
 }
 
+void TestAutoHideAndShellFlyoutHelpers() {
+    auto g = MakeSampleGeometry(96);
+    const auto fullLay = ComputeCapsuleLayout(g, PlacementMode::RightAdaptive, 8);
+    Expect(fullLay.visible, "Baseline full layout must be visible");
+
+    // 1. Taskbar fully hidden (2 px strip at bottom) -> HideNow, settled.
+    RectI hiddenTb{0, 1078, 1920, 1126};
+    auto stHidden = EvaluateAutoHideStep(hiddenTb, g.monitorRect, 96, 2, g, fullLay);
+    Expect(stHidden.action == AutoHideAction::HideNow && stHidden.settled,
+           "Auto-hide: hidden taskbar must hide capsule immediately");
+
+    // 2. Taskbar starts sliding up (visibleHeight = 20 px, previous was 2 px) -> ShowCached immediately with dy shift!
+    RectI slideUpTb{0, 1060, 1920, 1108};
+    auto stUp = EvaluateAutoHideStep(slideUpTb, g.monitorRect, 96, 2, g, fullLay);
+    Expect(stUp.action == AutoHideAction::ShowCached && stUp.slidingIn && !stUp.settled,
+           "Auto-hide: sliding up with cached layout must show immediately");
+    Expect(stUp.shiftedLayout.rectPx.top == fullLay.rectPx.top + (1060 - 1032),
+           "Auto-hide: cached capsule rect must shift with sliding taskbar");
+
+    // 3. Taskbar finishes sliding up (fully extended 48 px) -> ShowCached, settled.
+    auto stSettled = EvaluateAutoHideStep(g.taskbarRect, g.monitorRect, 96, 20, g, fullLay);
+    Expect(stSettled.action == AutoHideAction::ShowCached && !stSettled.slidingIn && stSettled.settled,
+           "Auto-hide: settled taskbar must report settled");
+
+    // 4. Taskbar starts sliding down from 48 px to 40 px -> HideNow on the very first frame!
+    RectI slideDownTb{0, 1040, 1920, 1088};
+    auto stDown = EvaluateAutoHideStep(slideDownTb, g.monitorRect, 96, 48, g, fullLay);
+    Expect(stDown.action == AutoHideAction::HideNow && !stDown.settled,
+           "Auto-hide: sliding down must hide capsule on the first frame");
+
+    // 5. DPI mismatch invalidates cached layout -> NeedFullLayout.
+    auto stDpi = EvaluateAutoHideStep(g.taskbarRect, g.monitorRect, 120, 2, g, fullLay);
+    Expect(stDpi.action == AutoHideAction::NeedFullLayout,
+           "Auto-hide: DPI change must force full layout");
+
+    // 6. Popup stays open when taskbar auto-hides, closes in fullscreen or when no space.
+    Expect(!ShouldClosePopupOnLayout(true, false, true, false),
+           "Auto-hide hiding taskbar must NOT close open popup");
+    Expect(ShouldClosePopupOnLayout(true, false, true, true),
+           "Fullscreen must close open popup even if taskbar hidden");
+    Expect(ShouldClosePopupOnLayout(true, false, false, false),
+           "Hidden capsule without auto-hide must close popup");
+    Expect(!ShouldClosePopupOnLayout(true, true, false, false),
+           "Visible capsule keeps popup open");
+
+    // 7. Windows 11 Quick Settings / shell flyout class detection.
+    Expect(IsShellFlyoutClassName(L"Windows.UI.Core.CoreWindow"), "CoreWindow is a shell flyout");
+    Expect(IsShellFlyoutClassName(L"ControlCenter"), "ControlCenter is a shell flyout");
+    Expect(!IsShellFlyoutClassName(L"Notepad"), "Regular app is not a shell flyout");
+}
+
 } // namespace
 
 int main() {
@@ -232,6 +283,7 @@ int main() {
     TestPopupPositioning();
     TestTrayClusteringAndJitterStabilization();
     TestMultiMonitorLayoutAndPopup();
+    TestAutoHideAndShellFlyoutHelpers();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test(s) failed.\n";

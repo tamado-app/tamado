@@ -12,6 +12,12 @@ MetricLevel EvaluateUsageLevel(int percent) {
     return MetricLevel::Normal;
 }
 
+MetricLevel EvaluateGpuThermalLevel(int tempC) {
+    if (tempC >= 92) return MetricLevel::Critical;
+    if (tempC >= 83) return MetricLevel::Warning;
+    return MetricLevel::Normal;
+}
+
 std::wstring FormatNetworkSpeed(double bytesPerSec) {
     const double safe = std::max(0.0, bytesPerSec);
     const double kbPerSec = safe / 1024.0;

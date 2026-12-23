@@ -273,7 +273,8 @@ bool FindSha256InSumsFile(const std::string& sumsText, const std::string& fileNa
     const std::string target = ToLowerAscii(TrimAscii(fileName));
     if (target.empty()) return false;
 
-    std::istringstream iss(sumsText);
+    // Windows PowerShell 5.1 writes a UTF-8 BOM: it must not hide the first line.
+    std::istringstream iss(sumsText.starts_with("\xEF\xBB\xBF") ? sumsText.substr(3) : sumsText);
     std::string line;
     while (std::getline(iss, line)) {
         line = TrimAscii(line);

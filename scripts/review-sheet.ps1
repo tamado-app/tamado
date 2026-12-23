@@ -121,8 +121,21 @@ if ($Only -eq 'All' -or $Only -eq 'Popup') {
         @('popup-dark-liquid.png',    'Смешанная пара: Тёмный Liquid на светлом Windows', $false, $false, $true)
     )
 
+    $stage2Row = @(
+        @('popup-dark-nodevices.png',  'v1.1 Этап 2: нет устройств → кнопка диагностики', $false, $true,  $true),
+        @('popup-dark-receivers.png',  'v1.1 Этап 2: донгл 2.4 ГГц, DualSense, подсказка G435', $false, $true,  $true),
+        @('popup-light-nodevices.png', 'v1.1 Этап 2: нет устройств (светлая)', $false, $false, $false),
+        @('popup-light-receivers.png', 'v1.1 Этап 2: донглы и подсказка (светлая)', $false, $false, $false)
+    )
+    $stage3Row = @(
+        @('popup-dark-wave2.png',         'v1.1 Этап 3: AirPods (Л · П · Кейс), гарнитуры, ROG', $false, $true,  $true),
+        @('popup-dark-wave2-rich.png',    'v1.1 Этап 3: режим «Наглядно»', $false, $true,  $true),
+        @('popup-dark-wave2-compact.png', 'v1.1 Этап 3: режим «Компактно»', $false, $true,  $true),
+        @('popup-light-wave2.png',        'v1.1 Этап 3: AirPods и Волна 2 (светлая)', $false, $false, $false)
+    )
+
     $imgs = @{}
-    foreach ($row in @($darkRow1, $darkRow2, $lightRow, $mixedRow)) {
+    foreach ($row in @($darkRow1, $darkRow2, $lightRow, $mixedRow, $stage2Row, $stage3Row)) {
         foreach ($item in $row) {
             if (!$imgs.ContainsKey($item[0])) { $imgs[$item[0]] = LoadImg $item[0] }
         }
@@ -133,10 +146,14 @@ if ($Only -eq 'All' -or $Only -eq 'Popup') {
         if (!$m) { return 0 } else { return [int]$m }
     }
     $hD1 = RowHeight $darkRow1; $hD2 = RowHeight $darkRow2; $hL1 = RowHeight $lightRow; $hM1 = RowHeight $mixedRow
+    $hS2 = RowHeight $stage2Row
+    $hS3 = RowHeight $stage3Row
     $darkH = 90 + $hD1 + 90 + $hD2 + 60
     $lightH = 90 + $hL1 + 60
     $mixedH = 90 + $hM1 + 60
-    $bmp = [Drawing.Bitmap]::new($W, $darkH + $lightH + $mixedH)
+    $stage2H = if ($hS2 -gt 0) { 90 + $hS2 + 60 } else { 0 }
+    $stage3H = if ($hS3 -gt 0) { 90 + $hS3 + 60 } else { 0 }
+    $bmp = [Drawing.Bitmap]::new($W, $darkH + $lightH + $mixedH + $stage2H + $stage3H)
     $g = [Drawing.Graphics]::FromImage($bmp)
     $g.SmoothingMode = 'AntiAlias'; $g.InterpolationMode = 'HighQualityBicubic'; $g.TextRenderingHint = 'AntiAliasGridFit'
 
@@ -174,6 +191,30 @@ if ($Only -eq 'All' -or $Only -eq 'Popup') {
         $popupDark = [bool]$it[4]
         DrawLabel $g $it[1] $x ($yMix + 28) $bgDark 13.0
         DrawPopupCard $g $im $x ($yMix + 76 + $hM1 - $im.Height) $popupDark $it[2]
+    }
+
+    if ($stage2H -gt 0) {
+        $yS2 = $darkH + $lightH + $mixedH
+        DrawWallpaper $g ([Drawing.Rectangle]::new(0, $yS2, [int]($W / 2), $stage2H)) $true
+        DrawWallpaper $g ([Drawing.Rectangle]::new([int]($W / 2), $yS2, $W - [int]($W / 2), $stage2H)) $false
+        for ($i = 0; $i -lt $stage2Row.Count; $i++) {
+            $it = $stage2Row[$i]; $im = $imgs[$it[0]]; if (!$im) { continue }
+            $x = $pad + $i * $colW
+            DrawLabel $g $it[1] $x ($yS2 + 28) ([bool]$it[3]) 13.0
+            DrawPopupCard $g $im $x ($yS2 + 76 + $hS2 - $im.Height) ([bool]$it[4]) $it[2]
+        }
+    }
+
+    if ($stage3H -gt 0) {
+        $yS3 = $darkH + $lightH + $mixedH + $stage2H
+        DrawWallpaper $g ([Drawing.Rectangle]::new(0, $yS3, [int]($W * 3 / 4), $stage3H)) $true
+        DrawWallpaper $g ([Drawing.Rectangle]::new([int]($W * 3 / 4), $yS3, $W - [int]($W * 3 / 4), $stage3H)) $false
+        for ($i = 0; $i -lt $stage3Row.Count; $i++) {
+            $it = $stage3Row[$i]; $im = $imgs[$it[0]]; if (!$im) { continue }
+            $x = $pad + $i * $colW
+            DrawLabel $g $it[1] $x ($yS3 + 28) ([bool]$it[3]) 13.0
+            DrawPopupCard $g $im $x ($yS3 + 76 + $hS3 - $im.Height) ([bool]$it[4]) $it[2]
+        }
     }
 
     $out = Join-Path $reviewDir 'sheet-popup.png'
@@ -265,8 +306,10 @@ if ($Only -eq 'All' -or $Only -eq 'Overlays') {
         @('keep_awake',   'Клик: таймер «Не спать»'),
         @('focus',        'Клик: «Фокус» (выбор времени)'),
         @('focus_active', 'Клик: «Фокус» (идёт отсчёт)'),
-        @('system',       'Клик: сводка «Система»'),
-        @('focus_toast',  'Уведомление: фокус завершён')
+        @('system',             'Клик: сводка «Система»'),
+        @('focus_toast',        'Уведомление: фокус завершён'),
+        @('update_toast',       'Уведомление: новая версия (стекло)'),
+        @('update_toast_solid', 'Уведомление: новая версия (CleanSolid)')
     )
     $ovImgs = @{}
     $maxW = 0; $maxH = 0

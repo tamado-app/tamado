@@ -64,7 +64,7 @@ void TestConfigRoundTrip() {
     original.aiQuotasPollMinutes = 60;
     original.aiProviders = {
         {"codex", L"Codex", "work", "app-server", true},
-        {"opencode", L"OpenCode", "default", "zen-payg", true},
+        {"opencode", L"OpenCode", "default", "local-sqlite", true},
         {"antigravity", L"Antigravity", "default", "cli", false}
     };
     original.customButtons = {

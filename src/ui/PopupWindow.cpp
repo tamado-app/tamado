@@ -67,6 +67,7 @@ bool TryIconIdFromGlyph(wchar_t g, icons::IconId& out) {
     case L'\xE962': out = icons::IconId::Mouse; return true;
     case L'\xE765': out = icons::IconId::Keyboard; return true;
     case L'\xE7F6': out = icons::IconId::Headphones; return true;
+    case L'\xE7F5': out = icons::IconId::Speaker; return true;
     case L'\xE7FC': out = icons::IconId::Gamepad; return true;
     case L'\xE702': out = icons::IconId::Bluetooth; return true;
     case L'\xE85A': out = icons::IconId::BatteryCharging; return true;
@@ -643,6 +644,16 @@ void PopupWindow::RefreshLiquidGlassBackdrop(const RectI& screenRect) {
     }
 }
 
+void PopupWindow::SetAvailableUpdateVersion(const std::wstring& version) {
+    std::wstring clean = version;
+    if (!clean.empty() && (clean.front() == L'v' || clean.front() == L'V')) {
+        clean.erase(clean.begin());
+    }
+    if (availableUpdateVersion_ == clean) return;
+    availableUpdateVersion_ = std::move(clean);
+    if (visible_) Render();
+}
+
 void PopupWindow::RefreshTheme() {
     if (!hwnd_) return;
     systemMotion_ = SystemAllowsAnimations();
@@ -781,6 +792,12 @@ void PopupWindow::RelayoutWindowHeight(bool recaptureBackdrop) {
 
 void PopupWindow::ShowAt(const RectI& capsuleRect, const RectI& monitorRect, int dpi, bool activateWindow) {
     if (!hwnd_) return;
+    const bool monitorChanged = hasLastAnchor_ &&
+        (monitorRect.left != lastMonitorRect_.left || monitorRect.top != lastMonitorRect_.top ||
+         monitorRect.right != lastMonitorRect_.right || monitorRect.bottom != lastMonitorRect_.bottom);
+    if (visible_ && (monitorChanged || (dpi > 0 && dpi != dpi_))) {
+        popover_.Hide(false);  // the panel moves to another monitor / scale: the popover would stay behind
+    }
     dpi_ = dpi > 0 ? dpi : 96;
     lastCapsuleRect_ = capsuleRect;
     lastMonitorRect_ = monitorRect;
@@ -838,6 +855,7 @@ void PopupWindow::Hide() {
     mediaHoldUntilMs_ = 0;
     lastScrollMs_ = 0;
     prevMediaArtPbgra_.clear();
+    prevMediaArtPbgra_.shrink_to_fit();
     mediaArtFade_ = {};
     animationTimer_ = false;
     entrance_ = {};
@@ -862,7 +880,10 @@ void PopupWindow::Hide() {
     if (releaseResourcesOnHide_) {
         liquidBackdropValid_ = false;
         liquidBgPbgra_.clear();
+        liquidBgPbgra_.shrink_to_fit();
         liquidBgW_ = liquidBgH_ = 0;
+        targets_.clear();
+        targets_.shrink_to_fit();
         d2dSurface_.Release();
         softCanvas_.Release();
     }
@@ -1340,8 +1361,14 @@ int PopupWindow::LayoutContent(bool draw) {
         const int camW = showCam ? pillH : 0;
         const int camReserve = showCam ? (camW + px(6)) : 0;
         const int rowW = W - camReserve;
-        const std::wstring output = audio_.defaultOutputName.empty() ? L"Нет вывода" : ShortenDeviceName(audio_.defaultOutputName);
-        const std::wstring micName = ShortenDeviceName(audio_.defaultInputName);
+        // Short labels ("G435" instead of "Наушники гар..."); the full name lives in the tooltip.
+        const std::wstring output = audio_.defaultOutputName.empty() ? L"Нет вывода"
+            : (audio_.defaultOutputShortName.empty() ? ShortenDeviceName(audio_.defaultOutputName) : audio_.defaultOutputShortName);
+        const std::wstring micName = audio_.defaultInputShortName.empty() ? ShortenDeviceName(audio_.defaultInputName)
+                                                                          : audio_.defaultInputShortName;
+        // Speakers, line out, S/PDIF and HDMI monitors get a speaker icon; head-worn devices headphones.
+        const AudioFormFactor outFf = audio_.defaultOutputFormFactor;
+        const bool outIsSpeaker = outFf != AudioFormFactor::Unknown && !IsHeadWornAudio(outFf);
         const bool multiMic = audio_.inputs.size() > 1;
         const int micDropW = multiMic ? px(26) : 0;
         const int micChrome = multiMic ? (px(32) + micDropW + px(24)) : (px(32) + px(24));
@@ -1360,7 +1387,7 @@ int PopupWindow::LayoutContent(bool draw) {
         if (draw) outputAnchorRect_ = outRect;
         const bool outOpen = popover_.IsVisible() && popover_.Kind() == PopoverKind::OutputMenu;
         pill(outRect,HitKind::OpenOutputMenu,outOpen);
-        icon(L'\xE7F6',rect(outRect.left+px(10),ry,px(18),pillH),outOpen?accentFg:fg,14.5f);
+        icon(outIsSpeaker?L'\xE7F5':L'\xE7F6',rect(outRect.left+px(10),ry,px(18),pillH),outOpen?accentFg:fg,14.5f);
         text(output,rect(outRect.left+px(32),ry,outW-px(56),pillH),outOpen?accentFg:fg,12.f,DWRITE_FONT_WEIGHT_MEDIUM);
         icon(outOpen?L'\xE70E':L'\xE70D',rect(outRect.right-px(24),ry,px(16),pillH),outOpen?accentFg:muted,10.f);
         if (audio_.hasMic) {
@@ -1538,14 +1565,26 @@ int PopupWindow::LayoutContent(bool draw) {
         const int devPad = compact ? px(10) : inner;
         const int titleGap = px(compact ? 4.f : 6.f);
         const int titleH = ph(18), rowH = ph(compact ? 26.f : rich ? 52.f : 44.f);
-        const int top = y, h = devPad + titleH + titleGap + (list.empty() ? ph(28) : static_cast<int>(list.size())*rowH) + devPad - px(2);
+        const bool offerDiag = list.empty() && !batteries_.isRefreshing && static_cast<bool>(actions_.onExportDiagnostics);
+        const int emptyH = offerDiag ? ph(58) : ph(28);
+        const int top = y, h = devPad + titleH + titleGap + (list.empty() ? emptyH : static_cast<int>(list.size())*rowH) + devPad - px(2);
         card(top,h);
         int ry = top + devPad;
         const std::wstring devHint = batteries_.isRefreshing ? L"Обновление…"
             : (list.empty() ? L"" : std::to_wstring(list.size()) + L" устр.");
         sectionTitle(ry,L"Устройства",devHint);
         ry += titleH + titleGap;
-        if (list.empty()) text(batteries_.isRefreshing?L"Ищем устройства…":L"Нет устройств с данными о заряде",rect(L,ry,W,ph(28)),muted,12.f);
+        if (list.empty()) {
+            text(batteries_.isRefreshing?L"Ищем устройства…":L"Нет устройств с данными о заряде",rect(L,ry,W,ph(24)),muted,12.f);
+            if (offerDiag) {
+                // Hint for an unknown 2.4 GHz receiver: a safe report the user can attach on GitHub.
+                const std::wstring label = L"Донгл не найден? Собрать диагностику";
+                const int bw = std::min(W, static_cast<int>(measure(label, 11.5f, DWRITE_FONT_WEIGHT_MEDIUM)) + px(22));
+                const RECT br = rect(L, ry + ph(26), bw, ph(26));
+                pill(br, HitKind::ExportDiagnostics, false);
+                text(label, rect(L + px(11), ry + ph(26), bw - px(14), ph(26)), fg, 11.5f, DWRITE_FONT_WEIGHT_MEDIUM);
+            }
+        }
         for (const auto& d : list) {
             if (draw) itemOffsets_[d.id] = ry;
             const RECT r = rect(L-px(6),ry,W+px(12),rowH); const int idx = target(r,HitKind::SelectDevice,d.id);
@@ -1560,6 +1599,11 @@ int PopupWindow::LayoutContent(bool draw) {
             const std::wstring ageLabel = FormatBatteryAge(d.updatedAtUnixSec, now);
             const bool showForecast = !d.isCharging && d.isConnected && !d.forecastText.empty();
             std::wstring sub = (d.isCharging ? std::wstring(L"Заряжается · ") : L"") + srcLabel + L" · " + ageLabel;
+            if (d.percent < 0 && !d.note.empty()) sub = d.note;  // e.g. "подключите по Bluetooth"
+            if (d.percent >= 0 && d.isConnected && !d.parts.empty()) {
+                // AirPods-like devices: the parts replace the source label ("Л 80 · П 70 · Кейс 40 · 1 мин").
+                sub = (d.isCharging ? std::wstring(L"Заряжается · ") : L"") + d.parts + L" · " + ageLabel;
+            }
             if (showForecast) {
                 sub += L" · " + d.forecastText;
             }
@@ -1597,6 +1641,7 @@ int PopupWindow::LayoutContent(bool draw) {
                     } else if (d.isCharging) {
                         sub = L"Заряжается · " + srcLabel;
                     }
+                    if (d.percent >= 0 && d.isConnected && !d.parts.empty()) sub = d.parts;
                 }
                 const float nameSize = rich ? 14.f : 13.f, valueSize = rich ? 17.5f : 15.f;
                 const int line1H = ph(rich ? 21.f : 19.f);
@@ -1884,19 +1929,29 @@ int PopupWindow::LayoutContent(bool draw) {
         }
 
         const std::wstring gpuSplitVal = sensors_.gpuTempC > 0 ? FormatTempC(sensors_.gpuTempC) : percent(sensors_.gpuPercent);
+        const bool gpuOverheated = EvaluateGpuThermalLevel(sensors_.gpuTempC) != MetricLevel::Normal;
         struct SplitMetricRow {
             icons::IconId ic;
             const wchar_t* label;
             std::wstring val;
             int level;
             const wchar_t* key;
-            bool warnOnHigh;
+            bool hot;
         };
+        // CPU / RAM warn by load; GPU only by overheating (a game keeps it at 90-99% legitimately).
         const SplitMetricRow rows[3] = {
-            {icons::IconId::Cpu, L"CPU", percent(sensors_.cpuPercent), sensors_.cpuPercent, L"cpu", true},
-            {icons::IconId::Ram, L"RAM", percent(sensors_.ramPercent), sensors_.ramPercent, L"ram", true},
-            {icons::IconId::Gpu, L"GPU", gpuSplitVal, sensors_.gpuTempC > 0 ? sensors_.gpuTempC : sensors_.gpuPercent, L"gpu", false}
+            {icons::IconId::Cpu, L"CPU", percent(sensors_.cpuPercent), sensors_.cpuPercent, L"cpu", sensors_.cpuPercent >= 90},
+            {icons::IconId::Ram, L"RAM", percent(sensors_.ramPercent), sensors_.ramPercent, L"ram", sensors_.ramPercent >= 90},
+            {icons::IconId::Gpu, L"GPU", gpuSplitVal, sensors_.gpuTempC > 0 ? sensors_.gpuTempC : sensors_.gpuPercent, L"gpu", gpuOverheated}
         };
+        const int rowsStartY = ry;
+        if (draw) {
+            const float openAmt = AnimateValue(L"sys/split/open", sysOpen ? 1.0f : 0.0f, design::Motion::kActiveMs);
+            if (openAmt > 0.01f) {
+                const RECT groupR = rect(sL - px(5), rowsStartY - px(2), sW + px(10), rowH * 3 + px(4));
+                fill(groupR, 7.f, D2D1::ColorF(selectFill.r, selectFill.g, selectFill.b, selectFill.a * openAmt));
+            }
+        }
         for (int i = 0; i < 3; ++i) {
             const auto& m = rows[i];
             const RECT rowR = rect(sL - px(5), ry, sW + px(10), rowH);
@@ -1909,13 +1964,11 @@ int PopupWindow::LayoutContent(bool draw) {
             if (draw) {
                 const bool hot = idx >= 0 && hoveredIndex_ == idx;
                 const float hAmt = AnimateValue(std::wstring(L"sys/") + m.key + L"/h", hot ? 1.0f : 0.0f, design::Motion::kHoverMs);
-                const float aAmt = AnimateValue(std::wstring(L"sys/") + m.key + L"/a", sysOpen ? 1.0f : 0.0f, design::Motion::kActiveMs);
-                if (hAmt > 0.01f || aAmt > 0.01f) {
+                if (hAmt > 0.01f) {
                     const D2D1_COLOR_F hCol{hoverFill.r, hoverFill.g, hoverFill.b, hoverFill.a * hAmt};
-                    const D2D1_COLOR_F aCol{selectFill.r, selectFill.g, selectFill.b, selectFill.a * aAmt};
-                    fill(rowR, 6.f, aAmt >= hAmt ? lerpColor(hCol, aCol, aAmt) : hCol);
+                    fill(rowR, 6.f, hCol);
                 }
-                const bool isHot = m.warnOnHigh && m.level >= 90;
+                const bool isHot = m.hot;
                 softCanvas_.DrawVectorIcon(
                     m.ic, iconPack_,
                     static_cast<float>(sL + px(6)),
@@ -1927,7 +1980,7 @@ int PopupWindow::LayoutContent(bool draw) {
             const int lblX = sL + px(18);
             const int lblW = std::max(px(28), sR - valW - px(4) - lblX);
             text(m.label, rect(lblX, ry, lblW, rowH), sysOpen ? accent : muted, 11.5f, DWRITE_FONT_WEIGHT_MEDIUM);
-            const bool isHot = m.warnOnHigh && m.level >= 90;
+            const bool isHot = m.hot;
             crossfadeNumber(std::wstring(L"num/sys/") + m.key, m.val, m.level,
                             rect(sR - valW, ry, valW, rowH), isHot ? warn : fg, 12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, true);
             ry += rowH;
@@ -1939,21 +1992,30 @@ int PopupWindow::LayoutContent(bool draw) {
         if (draw) sectionOffsets_[PanelSection::System] = y;
         const bool slimRow = settings_.compactSystem || compact;
         const int top = y;
-        const int h = ph(slimRow ? 36.f : (rich ? 58.f : 54.f));
-        const int padV = px(slimRow ? 5.f : 7.f);
-        // Align strictly to the global inner grid L..R (no custom padH or right-edge integer rounding gap).
-        const int innerL = L;
-        const int innerW = W;
+        const int h = ph(slimRow ? 40.f : (rich ? 68.f : 64.f));
+        const int padV = px(slimRow ? 4.f : 5.f);
+        // Tiles sit with 6 DIP card inset and 8 DIP inner padding, so content aligns pixel-for-pixel
+        // with the global inner grid L..R while hover/active highlights always have generous breathing room.
+        const int tileOuterPad = px(6);
+        const int innerL = cardL + tileOuterPad;
+        const int innerW = std::max(px(120), cardW - tileOuterPad * 2);
         card(top, h);
         if (draw) systemCardRect_ = rect(cardL, top, cardW, h);
         const bool sysOpen = popover_.IsVisible() && popover_.Kind() == PopoverKind::SystemDetail;
-        const int colGap = px(10);
+        if (draw) {
+            const float openAmt = AnimateValue(L"sys/card/open", sysOpen ? 1.0f : 0.0f, design::Motion::kActiveMs);
+            if (openAmt > 0.01f) {
+                const RECT activeR = rect(innerL, top + padV, innerW, h - padV * 2);
+                const D2D1_COLOR_F aCol{selectFill.r, selectFill.g, selectFill.b, selectFill.a * openAmt};
+                fill(activeR, subRad, aCol);
+            }
+        }
+        const int colGap = px(4);
         const int cwBase = (innerW - colGap * 2) / 3;
         const int cellH = h - padV * 2;
-        const auto levelColor = [&](int v) { return v >= 90 ? warn : neutralBar; };
 
         auto drawMetricCell = [&](int i, icons::IconId ic, const std::wstring& label, const std::wstring& val,
-                                  const std::wstring& hint, int level, const std::wstring& key) {
+                                  const std::wstring& hint, int level, const std::wstring& key, bool warnHot) {
             const int cx = innerL + i * (cwBase + colGap);
             const int cw = (i == 2) ? (innerL + innerW - cx) : cwBase;
             const int cy = top + padV;
@@ -1967,78 +2029,81 @@ int PopupWindow::LayoutContent(bool draw) {
             if (draw) {
                 const bool hot = idx >= 0 && hoveredIndex_ == idx;
                 const float hAmt = AnimateValue(L"sys/" + key + L"/h", hot ? 1.0f : 0.0f, design::Motion::kHoverMs);
-                const float aAmt = AnimateValue(L"sys/" + key + L"/a", sysOpen ? 1.0f : 0.0f, design::Motion::kActiveMs);
-                if (hAmt > 0.01f || aAmt > 0.01f) {
+                if (hAmt > 0.01f) {
                     const D2D1_COLOR_F hCol{hoverFill.r, hoverFill.g, hoverFill.b, hoverFill.a * hAmt};
-                    const D2D1_COLOR_F aCol{selectFill.r, selectFill.g, selectFill.b, selectFill.a * aAmt};
-                    fill(cellR, subRad, aAmt >= hAmt ? lerpColor(hCol, aCol, aAmt) : hCol);
+                    fill(cellR, subRad, hCol);
                 }
             }
             if (slimRow) {
-                // Compact 1-row strip (~36 DIP): evenly distributed 3 cells with centered icon + value.
+                // Compact 1-row strip (~40 DIP): evenly distributed 3 cells with generous inner padding.
+                const int padInX = px(6);
                 const int icSz = px(14);
                 const int gapIv = px(5);
                 float vFont = 12.5f;
                 int vw = measure(val, vFont, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-                if (icSz + gapIv + vw > cw - px(6)) {
+                if (icSz + gapIv + vw > cw - padInX * 2) {
                     vFont = 11.f;
                     vw = measure(val, vFont, DWRITE_FONT_WEIGHT_SEMI_BOLD);
                 }
-                const int totalW = std::min(cw - px(4), icSz + gapIv + vw);
-                const int sx = cx + std::max(px(2), (cw - totalW) / 2);
+                const int totalW = std::min(cw - padInX * 2, icSz + gapIv + vw);
+                const int sx = cx + std::max(padInX, (cw - totalW) / 2);
                 if (draw) {
                     softCanvas_.DrawVectorIcon(ic, iconPack_,
                         static_cast<float>(sx + icSz * 0.5f),
                         static_cast<float>(cy + cellH * 0.5f),
-                        static_cast<float>(icSz), sysOpen ? accent : (level >= 90 ? warn : muted), false);
+                        static_cast<float>(icSz), sysOpen ? accent : (warnHot ? warn : muted), false);
                 }
                 const int vx = sx + icSz + gapIv;
-                crossfadeNumber(L"num/sys/" + key, val, level, rect(vx, cy, std::max(px(16), cx + cw - vx - px(2)), cellH),
+                crossfadeNumber(L"num/sys/" + key, val, level, rect(vx, cy, std::max(px(16), cx + cw - vx - padInX), cellH),
                                 fg, vFont, DWRITE_FONT_WEIGHT_SEMI_BOLD, false);
                 return;
             }
-            // Normal modern micro-cell (~54 DIP): aligned cleanly to cell edges (no double icPad shift).
-            const int padIn = px(2);
-            const int row1H = ph(16);
-            const int icSz = px(13.2f);
+            // Normal modern micro-cell (~64 DIP): full 8 DIP horizontal & 6 DIP vertical padding inside highlight pill.
+            const int padInX = px(8);
+            const int padInY = px(6);
+            const int contentL = cx + padInX;
+            const int contentR = cx + cw - padInX;
+            const int contentW = std::max(px(28), contentR - contentL);
+            const int row1Y = cy + padInY;
+            const int row1H = ph(15);
+            const int icSz = px(13.f);
             if (draw) {
                 softCanvas_.DrawVectorIcon(ic, iconPack_,
-                    static_cast<float>(cx + padIn + icSz * 0.5f),
-                    static_cast<float>(cy + row1H * 0.5f),
-                    static_cast<float>(icSz), sysOpen ? accent : (level >= 90 ? warn : muted), false);
+                    static_cast<float>(contentL + icSz * 0.5f),
+                    static_cast<float>(row1Y + row1H * 0.5f),
+                    static_cast<float>(icSz), sysOpen ? accent : (warnHot ? warn : muted), false);
             }
-            const int lblX = cx + padIn + icSz + px(5);
+            const int lblX = contentL + icSz + px(5);
             const int lblW = std::max(px(18), measure(label, 10.5f, DWRITE_FONT_WEIGHT_MEDIUM) + px(2));
-            text(label, rect(lblX, cy, lblW, row1H), sysOpen ? accent : muted, 10.5f, DWRITE_FONT_WEIGHT_MEDIUM);
+            text(label, rect(lblX, row1Y, lblW, row1H), sysOpen ? accent : muted, 10.5f, DWRITE_FONT_WEIGHT_MEDIUM);
             bool hintOnBottom = false;
             if (!hint.empty()) {
-                const int hx = lblX + lblW + px(4);
-                const int hw = (cx + cw - padIn) - hx;
-                const int hintNeed = measure(hint, 10.5f, DWRITE_FONT_WEIGHT_NORMAL);
+                const int hx = lblX + lblW + px(3);
+                const int hw = contentR - hx;
+                const int hintNeed = measure(hint, 10.f, DWRITE_FONT_WEIGHT_NORMAL);
                 if (hw >= hintNeed + px(1)) {
-                    text(hint, rect(hx, cy, hw, row1H), muted, 10.5f, DWRITE_FONT_WEIGHT_NORMAL, true, true);
+                    text(hint, rect(hx, row1Y, hw, row1H), muted, 10.f, DWRITE_FONT_WEIGHT_NORMAL, true, true);
                 } else {
                     hintOnBottom = true;
                 }
             }
-            const int valY = cy + row1H + px(2);
-            const int valH = ph(rich ? 21.f : 19.f);
-            const int valW = cw - padIn * 2;
-            float vFont = rich ? 15.5f : 14.5f;
-            if (measure(val, vFont, DWRITE_FONT_WEIGHT_SEMI_BOLD) > valW) vFont -= 1.5f;
+            const int valY = row1Y + row1H + px(2);
+            const int valH = ph(rich ? 20.f : 18.f);
+            float vFont = rich ? 15.f : 14.2f;
+            if (measure(val, vFont, DWRITE_FONT_WEIGHT_SEMI_BOLD) > contentW) vFont -= 1.5f;
             if (hintOnBottom) {
                 const int valNeed = measure(val, vFont, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-                const int bhX = cx + padIn + valNeed + px(4);
-                const int bhW = (cx + cw - padIn) - bhX;
-                crossfadeNumber(L"num/sys/" + key, val, level, rect(cx + padIn, valY, std::min(valW, valNeed + px(4)), valH), fg, vFont, DWRITE_FONT_WEIGHT_SEMI_BOLD, false);
+                const int bhX = contentL + valNeed + px(4);
+                const int bhW = contentR - bhX;
+                crossfadeNumber(L"num/sys/" + key, val, level, rect(contentL, valY, std::min(contentW, valNeed + px(4)), valH), fg, vFont, DWRITE_FONT_WEIGHT_SEMI_BOLD, false);
                 if (bhW >= px(20)) {
-                    text(hint, rect(bhX, valY + px(2), bhW, std::max(px(12), valH - px(2))), muted, 10.f, DWRITE_FONT_WEIGHT_NORMAL, true, true);
+                    text(hint, rect(bhX, valY + px(2), bhW, std::max(px(12), valH - px(2))), muted, 9.8f, DWRITE_FONT_WEIGHT_NORMAL, true, true);
                 }
             } else {
-                crossfadeNumber(L"num/sys/" + key, val, level, rect(cx + padIn, valY, valW, valH), fg, vFont, DWRITE_FONT_WEIGHT_SEMI_BOLD, false);
+                crossfadeNumber(L"num/sys/" + key, val, level, rect(contentL, valY, contentW, valH), fg, vFont, DWRITE_FONT_WEIGHT_SEMI_BOLD, false);
             }
             if (level >= 0) {
-                bar(cx + padIn, cy + cellH - px(3.f), valW, level, key, levelColor(level), 2.5f);
+                bar(contentL, cy + cellH - padInY - px(2.5f), contentW, level, key, warnHot ? warn : neutralBar, 2.5f);
             }
         };
 
@@ -2063,9 +2128,13 @@ int PopupWindow::LayoutContent(bool draw) {
                 }
             }
         }
-        drawMetricCell(0, icons::IconId::Cpu, L"CPU", percent(sensors_.cpuPercent), L"", sensors_.cpuPercent, L"cpu");
-        drawMetricCell(1, icons::IconId::Ram, L"RAM", percent(sensors_.ramPercent), ramHint, sensors_.ramPercent, L"ram");
-        drawMetricCell(2, icons::IconId::Gpu, L"GPU", gpuVal, gpuHint, sensors_.gpuPercent, L"gpu");
+        // CPU / RAM warn by load; GPU only by overheating (a game keeps it at 90-99% legitimately).
+        const bool gpuOverheated = EvaluateGpuThermalLevel(sensors_.gpuTempC) != MetricLevel::Normal;
+        drawMetricCell(0, icons::IconId::Cpu, L"CPU", percent(sensors_.cpuPercent), L"", sensors_.cpuPercent, L"cpu",
+                       sensors_.cpuPercent >= 90);
+        drawMetricCell(1, icons::IconId::Ram, L"RAM", percent(sensors_.ramPercent), ramHint, sensors_.ramPercent, L"ram",
+                       sensors_.ramPercent >= 90);
+        drawMetricCell(2, icons::IconId::Gpu, L"GPU", gpuVal, gpuHint, sensors_.gpuPercent, L"gpu", gpuOverheated);
         y = top + h + gap;
     };
 
@@ -2273,6 +2342,13 @@ int PopupWindow::LayoutContent(bool draw) {
         softCanvas_.DrawVectorIcon(icons::IconId::Refresh, iconPack_, (refR.left + refR.right) * 0.5f, (refR.top + refR.bottom) * 0.5f, static_cast<float>(px(16.f)), fg, false);
         pill(setR, HitKind::OpenSettings, false, L"", D2D1::ColorF(0,0,0,0), true);
         softCanvas_.DrawVectorIcon(icons::IconId::Settings, iconPack_, (setR.left + setR.right) * 0.5f, (setR.top + setR.bottom) * 0.5f, static_cast<float>(px(16.5f)), fg, false);
+        if (!availableUpdateVersion_.empty()) {
+            softCanvas_.FillCircle(
+                static_cast<float>(setR.right - px(6.5f)),
+                static_cast<float>(setR.top + px(6.5f)),
+                static_cast<float>(px(2.7f)),
+                accent);
+        }
     } else {
         // Expanded Bottom Status Bar: quick action icon tiles above + aligned status & power strip below.
         int sy = fy;
@@ -2374,6 +2450,13 @@ int PopupWindow::LayoutContent(bool draw) {
         softCanvas_.DrawVectorIcon(icons::IconId::Refresh, iconPack_, (refR.left + refR.right) * 0.5f, (refR.top + refR.bottom) * 0.5f, static_cast<float>(px(14.5f)), fg, false);
         pill(setR, HitKind::OpenSettings, false, L"", D2D1::ColorF(0,0,0,0), true);
         softCanvas_.DrawVectorIcon(icons::IconId::Settings, iconPack_, (setR.left + setR.right) * 0.5f, (setR.top + setR.bottom) * 0.5f, static_cast<float>(px(15.f)), fg, false);
+        if (!availableUpdateVersion_.empty()) {
+            softCanvas_.FillCircle(
+                static_cast<float>(setR.right - px(5.5f)),
+                static_cast<float>(setR.top + px(5.5f)),
+                static_cast<float>(px(2.5f)),
+                accent);
+        }
     }
 
     return y + footerH;
@@ -2579,6 +2662,9 @@ void PopupWindow::CopyTextToClipboard(const std::wstring& text) const {
 std::wstring PopupWindow::TooltipForTarget(const HitTarget& target) const {
     switch (target.kind) {
     case HitKind::OpenSettings:
+        if (!availableUpdateVersion_.empty()) {
+            return L"Доступна Tamado v" + availableUpdateVersion_ + L"\nНажмите, чтобы открыть обновления";
+        }
         return L"Настройки Tamado";
     case HitKind::RefreshAll:
         return L"Обновить данные устройств и лимитов";
@@ -2587,11 +2673,15 @@ std::wstring PopupWindow::TooltipForTarget(const HitTarget& target) const {
     case HitKind::ToggleMixer:
         return L"Микшер громкости по приложениям";
     case HitKind::OpenOutputMenu:
-        return L"Выбрать устройство вывода";
-    case HitKind::MicMute:
-        return audio_.micMuted ? L"Включить микрофон" : L"Выключить микрофон";
+        // Full Windows name first: the button itself shows only the short label.
+        return audio_.defaultOutputName.empty() ? L"Выбрать устройство вывода"
+                                                : audio_.defaultOutputName + L"\nВыбрать устройство вывода";
+    case HitKind::MicMute: {
+        const std::wstring action = audio_.micMuted ? L"Включить микрофон" : L"Выключить микрофон";
+        return audio_.defaultInputName.empty() ? action : audio_.defaultInputName + L"\n" + action;
+    }
     case HitKind::OpenMicMenu:
-        return L"Выбрать микрофон";
+        return audio_.defaultInputName.empty() ? L"Выбрать микрофон" : audio_.defaultInputName + L"\nВыбрать микрофон";
     case HitKind::CameraToggle:
         if (!camera_.accessAllowed) return L"Камера отключена в Windows\nОткрыть настройки доступа";
         if (camera_.inUse) {
@@ -2610,6 +2700,8 @@ std::wstring PopupWindow::TooltipForTarget(const HitTarget& target) const {
         return L"Нажмите, чтобы скопировать название трека";
     case HitKind::CyclePowerMode:
         return L"Режим питания Windows\nНажмите, чтобы переключить";
+    case HitKind::ExportDiagnostics:
+        return L"Безопасный отчёт без личных данных\nдля GitHub: донглы, звук, экран";
     case HitKind::KeepDisplay:
         return keepAwake_ == KeepAwakeMode::DisplayAndSystem
             ? L"Экран не гаснет · нажмите, чтобы выключить"
@@ -2929,6 +3021,9 @@ void PopupWindow::ActivateTarget(const HitTarget& target) {
     case HitKind::CyclePowerMode:
         cyclePowerMode();
         break;
+    case HitKind::ExportDiagnostics:
+        if (actions_.onExportDiagnostics) actions_.onExportDiagnostics();
+        break;
     default:
         break;
     }
@@ -2966,8 +3061,13 @@ LRESULT PopupWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         const int newDpi = HIWORD(wParam);
         if (newDpi > 0 && newDpi != dpi_) {
             dpi_ = newDpi;
+            popover_.Hide(false);  // its size and position were computed for the old DPI
             if (visible_) {
+                // Second pass at the new DPI (150% <-> 100% monitors): size first, then the position,
+                // clamped into the monitor by ComputePopupRect. The suggested rect is not used: the
+                // panel is anchored to the capsule, not to where Windows moved it.
                 RelayoutWindowHeight();
+                PositionWindow(SWP_NOACTIVATE);
                 Render();
             }
         }
