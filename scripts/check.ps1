@@ -55,6 +55,13 @@ Write-Host "=== I18n Parity & Hygiene ==="
 & (Join-Path $PSScriptRoot 'check-i18n.ps1')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+$collectorTest = Join-Path $repoRoot 'collector\test\collector.test.mjs'
+if ((Test-Path $collectorTest) -and (Get-Command node -ErrorAction SilentlyContinue)) {
+    Write-Host "=== Hardware Collector Tests (Node) ==="
+    node --test $collectorTest
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
 Write-Host "=== CTest ==="
 & (Join-Path $PSScriptRoot 'run-hidden-ui.ps1') -Mode UiTests -OutputLog (Join-Path $buildDir 'hidden-ctest.log')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

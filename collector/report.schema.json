@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tamado-app/tamado/blob/main/collector/report.schema.json",
+  "title": "Tamado Anonymous Hardware Compatibility Report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "app_version", "os", "gpu", "device"],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "app_version": {
+      "type": "string",
+      "pattern": "^[0-9]{1,2}\\.[0-9]{1,2}\\.[0-9]{1,3}(-[a-z0-9.]{1,16})?$"
+    },
+    "os": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["family", "branch", "arch"],
+      "properties": {
+        "family": {
+          "type": "string",
+          "const": "windows"
+        },
+        "branch": {
+          "type": "string",
+          "pattern": "^(10|11)-[0-9A-Za-z]{2,8}$"
+        },
+        "arch": {
+          "type": "string",
+          "enum": ["x64", "arm64", "x86"]
+        }
+      }
+    },
+    "gpu": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pci_vendor", "pci_device"],
+      "properties": {
+        "pci_vendor": {
+          "type": "string",
+          "pattern": "^(|[0-9a-f]{4})$"
+        },
+        "pci_device": {
+          "type": "string",
+          "pattern": "^(|[0-9a-f]{4})$"
+        }
+      }
+    },
+    "device": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "transport",
+        "vid",
+        "pid",
+        "bcd_device_major",
+        "interface_num",
+        "hid_usage_page",
+        "hid_usage",
+        "hid_report_descriptor_hex",
+        "bt_service_uuids"
+      ],
+      "properties": {
+        "transport": {
+          "type": "string",
+          "enum": ["usb", "bt_classic", "ble"]
+        },
+        "vid": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{4}$"
+        },
+        "pid": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{4}$"
+        },
+        "bcd_device_major": {
+          "type": "string",
+          "pattern": "^(|[0-9a-f]{1,4})$"
+        },
+        "interface_num": {
+          "type": "integer",
+          "minimum": -1,
+          "maximum": 255
+        },
+        "hid_usage_page": {
+          "type": "string",
+          "pattern": "^(|0x[0-9a-f]{4})$"
+        },
+        "hid_usage": {
+          "type": "string",
+          "pattern": "^(|0x[0-9a-f]{4})$"
+        },
+        "hid_report_descriptor_hex": {
+          "type": "string",
+          "pattern": "^([0-9a-f]{2}){0,4096}$"
+        },
+        "bt_service_uuids": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "pattern": "^(0x[0-9a-f]{4}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+          }
+        }
+      }
+    }
+  }
+}

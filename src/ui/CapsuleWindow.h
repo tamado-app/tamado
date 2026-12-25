@@ -31,6 +31,8 @@ struct CapsuleBatteryItem {
 
 struct CapsuleMetrics {
     int cpuPercent = -1;
+    int cpuTempC = -1;
+    bool cpuTempIsAcpi = false;
     int ramPercent = 0;
     int gpuTempC = -1;
     bool hasMic = false;
@@ -95,6 +97,7 @@ public:
 
     HWND Hwnd() const { return hwnd_; }
     bool IsVisible() const { return visible_; }
+    void HideTooltip() { tooltip_.Hide(); }
     const TooltipWindow& Tooltip() const { return tooltip_; }
     RectI CurrentRect() const {
         if (hwnd_ && visible_) {

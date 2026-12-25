@@ -45,6 +45,9 @@ constexpr UINT WM_RADIO_UPDATED = WM_APP + 11;
 constexpr UINT WM_DIAG_FINISHED = WM_APP + 12;
 constexpr UINT WM_AUDIO_DEVICE_ARRIVED = WM_APP + 13;
 constexpr UINT WM_AUDIO_LEVELS = WM_APP + 14;
+constexpr UINT WM_HWREPORT_CANDIDATES = WM_APP + 15;
+constexpr UINT WM_HWREPORT_SENT = WM_APP + 16;
+constexpr UINT WM_HWREPORT_PROGRESS = WM_APP + 17;
 
 constexpr UINT_PTR TIMER_DEBOUNCE_LAYOUT = 1;
 constexpr UINT_PTR TIMER_WATCHDOG = 2;
@@ -61,6 +64,7 @@ constexpr UINT_PTR TIMER_ZORDER_BOOST = 12;    // re-lift capsule after Windows 
 constexpr UINT_PTR TIMER_AUTOHIDE_FAST = 13;   // fast GetWindowRect-only tracking while auto-hide taskbar is visible/sliding
 constexpr UINT_PTR TIMER_CRASH_TOAST = 14;     // one-shot post-crash notice once the capsule is placed
 constexpr UINT_PTR TIMER_NOTIFICATION_NEXT = 15; // short beat before showing the next queued notification toast
+constexpr UINT_PTR TIMER_HWREPORT_AUTO = 16;   // one-shot opt-in check for an unknown device (only when user ticked it)
 
 // GUID_CONSOLE_DISPLAY_STATE (winnt.h), defined locally so no INITGUID is needed.
 constexpr GUID kGuidConsoleDisplayState = {0x6fe69556, 0x704a, 0x47a0, {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
@@ -112,6 +116,10 @@ bool AppController::Init(HINSTANCE hInstance, const AppOptions& opts, bool isFir
         batteryModelPath_ = dataDir + L"\\battery_model.json";
         batteryForecast_.LoadFromFile(batteryModelPath_);
         pendingCrashLogPath_ = TakePendingCrashLog(GetCrashLogsDir(dataDir));
+        if (diag::ConsumeInstallHwOptInMarker(dataDir) && !opts_.hwReportAutoUnknown) {
+            opts_.hwReportAutoUnknown = true;
+            SaveUserConfig(opts_);
+        }
     }
 
     WNDCLASSEXW wc{};
@@ -403,6 +411,9 @@ bool AppController::Init(HINSTANCE hInstance, const AppOptions& opts, bool isFir
 
     SetTimer(hwnd_, TIMER_WATCHDOG, 300, nullptr);
     SetTimer(hwnd_, TIMER_DAILY_UPDATE_CHECK, 15000, nullptr);
+    if (opts_.hwReportAutoUnknown && diag::IsHwReportAllowed() && !diag::DefaultHwCollectorUrl().empty()) {
+        SetTimer(hwnd_, TIMER_HWREPORT_AUTO, 90000, nullptr);
+    }
     if (!pendingCrashLogPath_.empty()) {
         SetTimer(hwnd_, TIMER_CRASH_TOAST, 1200, nullptr);
     }
@@ -441,6 +452,8 @@ void ArmExitWatchdog() {
 
 void AppController::HideEverything() {
     toast_.Destroy();
+    activeToastIsFocus_ = false;
+    notifications_.ClearActiveNotification();
     popup_.Hide();
     for (auto& slot : capsules_) {
         if (slot.window) slot.window->Hide();
@@ -463,6 +476,7 @@ void AppController::Shutdown() {
         hidNotify_ = nullptr;
     }
     if (diagThread_.joinable()) diagThread_.join();
+    StopHwReportWorker();
     StopAiSetupWatcher();
     StopUpdateWorker();
     settings_.Close();
@@ -484,6 +498,7 @@ void AppController::Shutdown() {
         KillTimer(hwnd_, TIMER_ZORDER_BOOST);
         KillTimer(hwnd_, TIMER_AUTOHIDE_FAST);
         KillTimer(hwnd_, TIMER_CRASH_TOAST);
+        KillTimer(hwnd_, TIMER_HWREPORT_AUTO);
     }
     autoHideFastTimerActive_ = false;
     countdownTimerActive_ = false;
@@ -691,6 +706,9 @@ LRESULT AppController::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             if (!activity_.IsPaused()) {
                 tracker_.RefreshTaskbarHandles();
                 UpdateLayoutNow();
+                if (notifications_.HasPending()) {
+                    DrainNotificationQueue();
+                }
             }
             return 0;
         }
@@ -766,6 +784,11 @@ LRESULT AppController::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         if (wParam == TIMER_CRASH_TOAST) {
             KillTimer(hwnd_, TIMER_CRASH_TOAST);
             MaybeShowCrashToast();
+            return 0;
+        }
+        if (wParam == TIMER_HWREPORT_AUTO) {
+            KillTimer(hwnd_, TIMER_HWREPORT_AUTO);
+            MaybeTriggerAutoHwReportAsync();
             return 0;
         }
         if (wParam == TIMER_NOTIFICATION_NEXT) {
@@ -853,6 +876,33 @@ LRESULT AppController::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
 
+    case WM_HWREPORT_CANDIDATES: {
+        std::vector<diag::HwReportCandidate> cands;
+        {
+            std::lock_guard<std::mutex> lock(hwReportMutex_);
+            cands = hwReportCandidates_;
+        }
+        settings_.SetHwReportCandidates(cands);
+        return 0;
+    }
+
+    case WM_HWREPORT_PROGRESS: {
+        settings_.SetHwReportSendProgress(static_cast<int>(wParam), static_cast<int>(lParam));
+        return 0;
+    }
+
+    case WM_HWREPORT_SENT: {
+        std::unique_ptr<diag::HwReportBatchResult> res;
+        {
+            std::lock_guard<std::mutex> lock(hwReportMutex_);
+            res = std::move(hwReportBatchResult_);
+        }
+        if (res) {
+            settings_.SetHwReportBatchResult(*res);
+        }
+        return 0;
+    }
+
     case WM_TRAY_CALLBACK:
         if (lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU) {
             ShowContextMenu();
@@ -926,9 +976,12 @@ void AppController::ConfigureModules(const UserConfig* previous) {
         const bool maskChanged =
             previous->popup.sensors != opts_.popup.sensors ||
             previous->capsule.cpu != opts_.capsule.cpu ||
+            previous->capsule.cpuTemp != opts_.capsule.cpuTemp ||
             previous->capsule.ram != opts_.capsule.ram ||
             previous->capsule.vram != opts_.capsule.vram ||
             previous->capsule.gpuTemp != opts_.capsule.gpuTemp ||
+            previous->cpuTempExternalEnabled != opts_.cpuTempExternalEnabled ||
+            previous->cpuTempAcpiEnabled != opts_.cpuTempAcpiEnabled ||
             previous->sensorPollPreset != opts_.sensorPollPreset;
         if (maskChanged) {
             {
@@ -944,6 +997,7 @@ void AppController::ConfigureModules(const UserConfig* previous) {
         previous->wirelessExperimentalEnabled != opts_.wirelessExperimentalEnabled ||
         previous->batteryPauseInFullscreen != opts_.batteryPauseInFullscreen ||
         previous->appleBleEnabled != opts_.appleBleEnabled ||
+        previous->twsRfcommEnabled != opts_.twsRfcommEnabled ||
         previous->batteryPollPreset != opts_.batteryPollPreset) {
         battery_.Shutdown();
         batterySnap_ = {};
@@ -954,6 +1008,7 @@ void AppController::ConfigureModules(const UserConfig* previous) {
             cfg.enableWirelessExperimental = opts_.wirelessExperimentalEnabled;
             cfg.pauseActiveInFullscreen = opts_.batteryPauseInFullscreen;
             cfg.enableAppleBle = opts_.appleBleEnabled;
+            cfg.enableTwsRfcomm = opts_.twsRfcommEnabled;
             const std::wstring dataDir = GetAppDataDir();
             if (!dataDir.empty()) cfg.profilesPath = dataDir + L"\\device_profiles.json";
             cfg.pollIntervalSec = BatteryPollIntervalSec(opts_.batteryPollPreset);
@@ -1014,7 +1069,7 @@ bool AppController::AudioWanted(const UserConfig& c) {
 }
 
 bool AppController::SensorsWanted(const UserConfig& c) {
-    return c.popup.sensors || c.capsule.cpu || c.capsule.ram || c.capsule.vram || c.capsule.gpuTemp;
+    return c.popup.sensors || c.capsule.cpu || c.capsule.cpuTemp || c.capsule.ram || c.capsule.vram || c.capsule.gpuTemp;
 }
 
 void AppController::HandleHotkey(HotkeyAction action) {
@@ -1137,6 +1192,7 @@ bool AppController::ApplySettings(const UserConfig& config) {
     notifications_.PruneDisabled(opts_.notifications);
     if (!opts_.notifications.enabled && toast_.IsVisible() && !activeToastIsFocus_) {
         toast_.Destroy();
+        notifications_.ClearActiveNotification();
         ReleaseFocusSoundBuffer();
     }
     if (previous.notifications != opts_.notifications) {
@@ -1187,6 +1243,27 @@ void AppController::OpenSettings(bool focusUpdates) {
             settings_.SetHotkeyStatuses(statuses);
         }
     };
+    SettingsHwReportHooks hwReportHooks;
+    if (diag::IsHwReportAllowed()) {
+        hwReportHooks.onRequestCandidates = [this]() { RequestHwReportCandidatesAsync(); };
+        hwReportHooks.onSendReports = [this](const std::vector<diag::HwReportPayload>& payloads) {
+            SendHwReportsAsync(payloads);
+        };
+    }
+    SettingsWindowHooks windowHooks;
+    if (popup_.IsVisible() && popup_.Hwnd()) {
+        RECT pr{};
+        if (GetWindowRect(popup_.Hwnd(), &pr) && pr.right > pr.left && pr.bottom > pr.top) {
+            windowHooks.popupRectPx = RectI{pr.left, pr.top, pr.right, pr.bottom};
+        }
+    }
+    windowHooks.onCreated = [this](HWND sw) { popup_.SetSettingsHwnd(sw); };
+    windowHooks.onZOrderSync = [this]() { popup_.SyncZOrderForSettings(); };
+    windowHooks.onClosed = [this]() { popup_.SetSettingsHwnd(nullptr); };
+    windowHooks.onBoundsChanged = [this](const SettingsWindowBounds& bounds) {
+        opts_.settingsWindowBounds = bounds;
+        SaveUserConfig(opts_);
+    };
     const bool shown = settings_.Show(hInstance_, owner, opts_, batterySnap_,
                    [this](const UserConfig& config) { return ApplySettings(config); }, true,
                    [this](int percent) { popup_.PreviewTint(percent); }, previewCap,
@@ -1199,7 +1276,9 @@ void AppController::OpenSettings(bool focusUpdates) {
                    brightnessSupported_,
                    std::move(updateHooks),
                    std::move(aiHooks),
-                   std::move(hotkeyHooks));
+                   std::move(hotkeyHooks),
+                   std::move(hwReportHooks),
+                   std::move(windowHooks));
     if (shown && focusUpdates) {
         settings_.FocusUpdatesSection();
     }
@@ -1473,6 +1552,9 @@ void AppController::StartDiagnosticsExport() {
     state.wirelessExperimentalEnabled = opts_.wirelessExperimentalEnabled;
     state.pauseInFullscreen = opts_.batteryPauseInFullscreen;
     state.appleBleEnabled = opts_.appleBleEnabled;
+    state.twsRfcommEnabled = opts_.twsRfcommEnabled;
+    state.cpuTempExternalEnabled = opts_.cpuTempExternalEnabled;
+    state.cpuTempAcpiEnabled = opts_.cpuTempAcpiEnabled;
     state.batteryPollSec = BatteryPollIntervalSec(opts_.batteryPollPreset);
     const HWND owner = hwnd_;
     diagThread_ = std::thread([this, state, owner]() {
@@ -1483,6 +1565,89 @@ void AppController::StartDiagnosticsExport() {
         }
         if (owner) PostMessageW(owner, WM_DIAG_FINISHED, 0, 0);
         diagBusy_.store(false);
+    });
+}
+
+void AppController::StopHwReportWorker() {
+    hwReportStop_.store(true);
+    if (hwReportThread_.joinable()) hwReportThread_.join();
+    hwReportBusy_.store(false);
+}
+
+void AppController::RequestHwReportCandidatesAsync() {
+    if (!diag::IsHwReportAllowed()) return;
+    if (hwReportBusy_.exchange(true)) return;
+    if (hwReportThread_.joinable()) hwReportThread_.join();
+    hwReportStop_.store(false);
+    const std::vector<BatteryDeviceView> known = batterySnap_.devices;
+    const std::wstring dataDir = GetAppDataDir();
+    const HWND owner = hwnd_;
+    hwReportThread_ = std::thread([this, known, dataDir, owner]() {
+        auto cands = diag::CollectLiveHwReportCandidates(known, dataDir, hwReportStop_);
+        {
+            std::lock_guard<std::mutex> lock(hwReportMutex_);
+            hwReportCandidates_ = std::move(cands);
+        }
+        if (owner && !hwReportStop_.load()) PostMessageW(owner, WM_HWREPORT_CANDIDATES, 0, 0);
+        hwReportBusy_.store(false);
+    });
+}
+
+void AppController::SendHwReportsAsync(const std::vector<diag::HwReportPayload>& payloads) {
+    if (!diag::IsHwReportAllowed() || payloads.empty()) return;
+    if (hwReportBusy_.exchange(true)) return;
+    if (hwReportThread_.joinable()) hwReportThread_.join();
+    hwReportStop_.store(false);
+    const std::wstring dataDir = GetAppDataDir();
+    const std::wstring url = diag::DefaultHwCollectorUrl();
+    const HWND owner = hwnd_;
+    hwReportThread_ = std::thread([this, payloads, url, dataDir, owner]() {
+        auto res = std::make_unique<diag::HwReportBatchResult>(
+            diag::SendHwReportBatch(
+                payloads, url, dataDir, hwReportStop_,
+                [owner, this](int current, int total) {
+                    if (owner && !hwReportStop_.load()) {
+                        PostMessageW(owner, WM_HWREPORT_PROGRESS,
+                                     static_cast<WPARAM>(current), static_cast<LPARAM>(total));
+                    }
+                }));
+        if (res->sentCount > 0) {
+            diag::LogEvent(L"hwreport", L"sent manual reports: " + std::to_wstring(res->sentCount) +
+                                            L"/" + std::to_wstring(res->totalRequested));
+        }
+        {
+            std::lock_guard<std::mutex> lock(hwReportMutex_);
+            hwReportBatchResult_ = std::move(res);
+        }
+        if (owner && !hwReportStop_.load()) PostMessageW(owner, WM_HWREPORT_SENT, 0, 0);
+        hwReportBusy_.store(false);
+    });
+}
+
+void AppController::MaybeTriggerAutoHwReportAsync() {
+    if (autoHwReportTried_) return;
+    if (!opts_.hwReportAutoUnknown || !diag::IsHwReportAllowed() || activity_.IsPaused()) return;
+    const std::wstring url = diag::DefaultHwCollectorUrl();
+    if (url.empty()) return;
+    if (hwReportBusy_.exchange(true)) return;
+    autoHwReportTried_ = true;
+    if (hwReportThread_.joinable()) hwReportThread_.join();
+    hwReportStop_.store(false);
+    const std::vector<BatteryDeviceView> known = batterySnap_.devices;
+    const std::wstring dataDir = GetAppDataDir();
+    hwReportThread_ = std::thread([this, known, url, dataDir]() {
+        const auto cands = diag::CollectLiveHwReportCandidates(known, dataDir, hwReportStop_);
+        for (const auto& cand : cands) {
+            if (hwReportStop_.load()) break;
+            if (!cand.isKnownSupported && !cand.alreadySent) {
+                const auto res = diag::SendHwReport(cand.payload, url, dataDir, true, hwReportStop_);
+                if (res.status == diag::HwReportSendStatus::Sent) {
+                    diag::LogEvent(L"hwreport", L"sent auto report " + Utf8ToWide(cand.payload.device.vid + ":" + cand.payload.device.pid));
+                }
+                break; // Strictly at most 1 unknown device per session.
+            }
+        }
+        hwReportBusy_.store(false);
     });
 }
 
@@ -1616,6 +1781,8 @@ BatteryActivityContext AppController::QueryBatteryActivityContext() {
 void AppController::PushStateToUi() {
     CapsuleMetrics cm;
     cm.cpuPercent = sensorsSnap_.cpuPercent;
+    cm.cpuTempC = sensorsSnap_.cpuTempC;
+    cm.cpuTempIsAcpi = sensorsSnap_.cpuTempIsAcpi;
     cm.ramPercent = sensorsSnap_.ramPercent;
     cm.gpuTempC = sensorsSnap_.gpuTempC;
     cm.vramPercent = sensorsSnap_.vramPercent;
@@ -1768,12 +1935,20 @@ BatterySnapshot AppController::BuildVisibleBatteries() const {
 bool AppController::ShowToast(ToastContent content, bool playNotificationSound) {
     if (!hInstance_) return false;
 
+    for (auto& slot : capsules_) {
+        if (slot.window) slot.window->HideTooltip();
+    }
+
     activeToastIsFocus_ = (!playNotificationSound && content.windowTitle == L"Tamado Focus");
+    if (activeToastIsFocus_) {
+        notifications_.ClearActiveNotification();
+    }
 
     // Advance the notification queue cleanly after any user click or auto-dismiss.
     auto wrapAfterDismiss = [this](std::function<void()> inner) -> std::function<void()> {
         return [this, inner = std::move(inner)]() {
             activeToastIsFocus_ = false;
+            notifications_.ClearActiveNotification();
             if (inner) inner();
             if (!notifications_.HasPending()) {
                 ReleaseFocusSoundBuffer();
@@ -1788,21 +1963,36 @@ bool AppController::ShowToast(ToastContent content, bool playNotificationSound) 
     }
 
     CapsuleSlot* primary = PrimaryCapsuleSlot();
-    RectI anchor{};
-    RectI monRect{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
-    int dpi = 96;
+    ToastAnchorInput anchorIn{};
     if (primary) {
         if (primary->window && primary->window->IsVisible()) {
-            anchor = primary->window->CurrentRect();
+            anchorIn.liveCapsuleRect = primary->window->CurrentRect();
         }
-        if (primary->lastGeom.dpi > 0) dpi = primary->lastGeom.dpi;
-        if (!primary->lastGeom.monitorRect.IsEmpty()) {
-            monRect = primary->lastGeom.monitorRect;
-            if (!primary->lastGeom.taskbarRect.IsEmpty() && primary->lastGeom.taskbarRect.top > monRect.top) {
-                monRect.bottom = std::min(monRect.bottom, primary->lastGeom.taskbarRect.top);
-            }
-        }
+        anchorIn.lastVisibleCapsuleRect = primary->lastVisibleLayout.rectPx;
+        anchorIn.liveMonitorRect = primary->lastGeom.monitorRect;
+        anchorIn.liveTaskbarRect = primary->lastGeom.taskbarRect;
+        anchorIn.liveDpi = primary->lastGeom.dpi;
+        anchorIn.lastVisibleMonitorRect = primary->lastVisibleGeom.monitorRect;
+        anchorIn.lastVisibleTaskbarRect = primary->lastVisibleGeom.taskbarRect;
+        anchorIn.lastVisibleDpi = primary->lastVisibleGeom.dpi;
     }
+    anchorIn.cachedAnchorRect = lastValidToastAnchor_;
+    anchorIn.cachedMonitorRect = lastValidToastMonitor_;
+    anchorIn.cachedDpi = lastValidToastDpi_;
+
+    MONITORINFO mi{sizeof(mi)};
+    HMONITOR fallbackMon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    if (fallbackMon && GetMonitorInfoW(fallbackMon, &mi)) {
+        anchorIn.fallbackWorkArea = RectI{mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom};
+    } else {
+        anchorIn.fallbackWorkArea = RectI{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    }
+    if (hwnd_) {
+        const UINT d = GetDpiForWindow(hwnd_);
+        if (d > 0) anchorIn.fallbackDpi = static_cast<int>(d);
+    }
+
+    const ToastAnchorResolved resolved = ResolveToastAnchor(anchorIn);
 
     const bool hc = IsHighContrastEnabled();
     const bool dark = ResolveDarkMode(opts_.appearance.theme);
@@ -1817,10 +2007,13 @@ bool AppController::ShowToast(ToastContent content, bool playNotificationSound) 
         hc,
         accent,
         std::move(content),
-        anchor,
-        monRect,
-        dpi);
-    if (shown && playNotificationSound) {
+        resolved.anchorRect,
+        resolved.monitorRect,
+        resolved.dpi);
+    if (!shown) {
+        activeToastIsFocus_ = false;
+        notifications_.ClearActiveNotification();
+    } else if (playNotificationSound) {
         PlayNotificationSound(opts_.notifications.soundMode);
     }
     return shown;
@@ -1832,7 +2025,7 @@ void AppController::ScheduleNotificationDrain() {
 }
 
 void AppController::DrainNotificationQueue() {
-    if (!notifications_.HasPending()) return;
+    if (!notifications_.HasPending() || DisplaySettling()) return;
 
     NotificationDeliveryContext ctx;
     ctx.activityPaused = activity_.IsPaused();
@@ -2029,10 +2222,13 @@ void AppController::OnCountdownTick() {
 void AppController::UpdateSensorWorkerMask() {
     uint32_t bits = 0;
     if (opts_.capsule.cpu) bits |= kSensorBitCpu;
+    if (opts_.capsule.cpuTemp) bits |= kSensorBitCpuTemp;
     if (opts_.capsule.ram) bits |= kSensorBitRam;
     if (opts_.capsule.vram) bits |= kSensorBitVram;
     if (opts_.capsule.gpuTemp) bits |= kSensorBitGpuTemp;
     if (opts_.popup.sensors) bits |= kSensorBitPopup;
+    if (opts_.cpuTempExternalEnabled) bits |= kSensorBitCpuTempExt;
+    if (opts_.cpuTempAcpiEnabled) bits |= kSensorBitCpuTempAcpi;
     sensorMaskBits_.store(bits);
 }
 
@@ -2059,6 +2255,9 @@ void AppController::StartSensorWorker() {
             const bool popupSensors = popupOpen && ((bits & kSensorBitPopup) != 0);
             SensorSampleMask mask{};
             mask.cpu = popupSensors || ((bits & kSensorBitCpu) != 0);
+            mask.cpuTemp = popupSensors || ((bits & kSensorBitCpuTemp) != 0);
+            mask.cpuTempExternal = (bits & kSensorBitCpuTempExt) != 0;
+            mask.cpuTempAcpi = (bits & kSensorBitCpuTempAcpi) != 0;
             mask.ram = popupSensors || ((bits & kSensorBitRam) != 0);
             mask.vram = popupSensors || ((bits & kSensorBitVram) != 0);
             mask.gpuTemp = popupSensors || ((bits & kSensorBitGpuTemp) != 0);
@@ -2416,6 +2615,7 @@ void AppController::EnterSystemPause() {
     HidePopupNow();
     activeToastIsFocus_ = false;
     toast_.Destroy();
+    notifications_.ClearActiveNotification();
     ReleaseFocusSoundBuffer();
     for (auto& slot : capsules_) {
         if (slot.window) slot.window->SetSystemPaused(true);
@@ -2613,6 +2813,14 @@ void AppController::UpdateLayoutNow() {
             slot.lastVisibleGeom = newGeom;
             slot.lastVisibleLayout = layout;
             slot.autoHideNeedsUiaRefresh = false;
+            if (slot.isPrimary && !layout.rectPx.IsEmpty()) {
+                lastValidToastAnchor_ = layout.rectPx;
+                lastValidToastMonitor_ = newGeom.monitorRect;
+                if (!newGeom.taskbarRect.IsEmpty() && newGeom.taskbarRect.top > lastValidToastMonitor_.top) {
+                    lastValidToastMonitor_.bottom = std::min(lastValidToastMonitor_.bottom, newGeom.taskbarRect.top);
+                }
+                if (newGeom.dpi > 0) lastValidToastDpi_ = newGeom.dpi;
+            }
         }
         if (slot.window) {
             slot.window->ApplyLayout(layout, slot.lastGeom.dpi);

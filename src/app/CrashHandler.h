@@ -33,6 +33,7 @@ enum CrashModuleBits : uint32_t {
     kCrashModD2dRenderer   = 1u << 11,
     kCrashModMultiMonitor  = 1u << 12,
     kCrashModUpdates       = 1u << 13,
+    kCrashModTwsRfcomm     = 1u << 14,
 };
 
 struct CrashStackFrame {

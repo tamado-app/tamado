@@ -45,6 +45,24 @@ constexpr int kIconResId = 101;
 constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t kSetupClass[] = L"Tamado_SetupWindow_D2D";
 
+#ifndef TAMADO_ENABLE_HW_REPORT
+#define TAMADO_ENABLE_HW_REPORT 1
+#endif
+
+bool IsSetupHwReportAllowed() {
+#if !TAMADO_ENABLE_HW_REPORT
+    return false;
+#else
+    auto checkRoot = [](HKEY root) -> bool {
+        DWORD val = 0;
+        DWORD size = sizeof(val);
+        return RegGetValueW(root, tamado::kPolicyRegKey, L"DisableHardwareReports",
+                            RRF_RT_REG_DWORD, nullptr, &val, &size) == ERROR_SUCCESS && val != 0;
+    };
+    return !checkRoot(HKEY_LOCAL_MACHINE) && !checkRoot(HKEY_CURRENT_USER);
+#endif
+}
+
 struct SetupStrings {
     std::unordered_map<std::string, std::wstring> dict;
     std::wstring localeTag = L"en-US";
@@ -320,6 +338,7 @@ bool PerformInstall(
     tamado::AutoStartChange autoStart,
     bool registerUninstall,
     bool launchAfter,
+    bool hwReportOptIn,
     const tamado::TamadoProcess& updating,
     bool leaveOtherCopies,
     std::wstring& outError,
@@ -407,6 +426,16 @@ bool PerformInstall(
         WriteRegDword(HKEY_CURRENT_USER, tamado::kUninstallRegKey, L"EstimatedSize", sizeKb);
         WriteRegDword(HKEY_CURRENT_USER, tamado::kUninstallRegKey, L"NoModify", 1);
         WriteRegDword(HKEY_CURRENT_USER, tamado::kUninstallRegKey, L"NoRepair", 1);
+    }
+
+    if (hwReportOptIn && IsSetupHwReportAllowed()) {
+        const std::wstring dataDir = DefaultInstallDir();
+        if (EnsureDirectoryRecursive(dataDir)) {
+            const std::wstring marker = dataDir + L"\\install_hw_optin.flag";
+            HANDLE mf = CreateFileW(marker.c_str(), GENERIC_WRITE, 0, nullptr,
+                                    CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (mf != INVALID_HANDLE_VALUE) CloseHandle(mf);
+        }
     }
 
     if (launchAfter) {
@@ -497,6 +526,8 @@ public:
         updatingExisting_ = FileExists(opts_.installDir + L"\\Tamado.exe");
         createShortcut_ = !opts_.noShortcuts;
         enableAutostart_ = updatingExisting_ ? AutoStartEntryExists() : !opts_.noShortcuts;
+        showHwReportOption_ = IsSetupHwReportAllowed();
+        enableHwReport_ = false; // Strictly unchecked by default (decision 2B)
     }
 
     ~SetupWindow() {
@@ -519,8 +550,8 @@ public:
         dpi_ = GetDpiForSystem();
         if (dpi_ == 0) dpi_ = 96;
 
-        const int cw = Px(kClientWidthDip);
-        const int ch = Px(kClientHeightDip);
+        const int cw = Px(static_cast<float>(kClientWidthDip));
+        const int ch = Px(static_cast<float>(showHwReportOption_ ? kClientHeightWithHwDip : kClientHeightDip));
         RECT rc{0, 0, cw, ch};
         constexpr DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         AdjustWindowRectExForDpi(&rc, style, FALSE, 0, dpi_);
@@ -561,6 +592,7 @@ public:
 private:
     static constexpr int kClientWidthDip = 520;
     static constexpr int kClientHeightDip = 408;
+    static constexpr int kClientHeightWithHwDip = 474;
 
     enum class Stage {
         Configure,
@@ -574,6 +606,7 @@ private:
         Browse,
         CheckShortcut,
         CheckAutostart,
+        CheckHwReport,
         PrimaryBtn,
         SecondaryBtn
     };
@@ -868,7 +901,7 @@ private:
 
         const float boxSz = Pf(18.0f);
         const float bx = rowR.left + Pf(8.0f);
-        const float by = (rowR.top + rowR.bottom - boxSz) * 0.5f;
+        const float by = subtitle.empty() ? ((rowR.top + rowR.bottom - boxSz) * 0.5f) : (rowR.top + Pf(6.0f));
         const D2D1_RECT_F boxR = D2D1::RectF(bx, by, bx + boxSz, by + boxSz);
 
         if (checked) {
@@ -901,12 +934,13 @@ private:
                        DWRITE_FONT_WEIGHT_NORMAL,
                        enabled ? Rgba(20, 25, 38, 1.0f) : Rgba(148, 163, 184, 1.0f));
         } else {
-            const float mid = (rowR.top + rowR.bottom) * 0.5f;
-            DrawTextEx(title, D2D1::RectF(tx, rowR.top + Pf(3.0f), tr, mid + Pf(2.0f)), 13.0f,
+            const float titleBot = rowR.top + Pf(24.0f);
+            DrawTextEx(title, D2D1::RectF(tx, rowR.top + Pf(4.0f), tr, titleBot), 13.0f,
                        DWRITE_FONT_WEIGHT_MEDIUM,
                        enabled ? Rgba(20, 25, 38, 1.0f) : Rgba(148, 163, 184, 1.0f));
-            DrawTextEx(subtitle, D2D1::RectF(tx, mid + Pf(1.0f), tr, rowR.bottom - Pf(3.0f)), 11.2f,
-                       DWRITE_FONT_WEIGHT_NORMAL, Rgba(100, 112, 132, 1.0f));
+            DrawTextEx(subtitle, D2D1::RectF(tx, titleBot + Pf(1.0f), tr, rowR.bottom - Pf(4.0f)), 11.0f,
+                       DWRITE_FONT_WEIGHT_NORMAL, Rgba(100, 112, 132, 1.0f),
+                       DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true, false);
         }
     }
 
@@ -1053,7 +1087,8 @@ private:
                    11.2f, DWRITE_FONT_WEIGHT_NORMAL, Rgba(100, 112, 132, 1.0f));
 
         // Card 2: Install options
-        const D2D1_RECT_F card2 = D2D1::RectF(padX, Pf(206.0f), w - padX, Pf(322.0f));
+        const float card2Bottom = showHwReportOption_ ? Pf(388.0f) : Pf(322.0f);
+        const D2D1_RECT_F card2 = D2D1::RectF(padX, Pf(206.0f), w - padX, card2Bottom);
         DrawCard(card2);
         DrawTextEx(STr("card.options"), D2D1::RectF(c1L, card2.top + Pf(12.0f), c1R, card2.top + Pf(28.0f)),
                    10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, Rgba(100, 116, 139, 1.0f));
@@ -1066,6 +1101,12 @@ private:
         DrawCheckboxRow(D2D1::RectF(c1L - Pf(8.0f), rowY1 + rowH, c1R + Pf(8.0f), rowY1 + rowH * 2.0f),
                         HitId::CheckAutostart, enableAutostart_,
                         STr("opt.autostart"), L"", !opts_.noShortcuts);
+        if (showHwReportOption_) {
+            const float hwTop = rowY1 + rowH * 2.0f + Pf(4.0f);
+            DrawCheckboxRow(D2D1::RectF(c1L - Pf(8.0f), hwTop, c1R + Pf(8.0f), hwTop + Pf(58.0f)),
+                            HitId::CheckHwReport, enableHwReport_,
+                            STr("opt.hw_report"), STr("opt.hw_report_sub"), true);
+        }
 
         // Footer
         const float btnH = Pf(36.0f);
@@ -1443,15 +1484,16 @@ private:
         const auto autoStartChange =
             tamado::DecideAutoStart(false, enableAutostart_, AutoStartEntryExists(), !opts_.noShortcuts);
         const bool registerUninstall = !opts_.noShortcuts;
+        const bool hwReportOptIn = showHwReportOption_ && enableHwReport_;
         const DWORD waitPid = opts_.waitPid;
         const HWND notify = hwnd_;
 
-        worker_ = std::thread([this, inst, dir, shortcut, autoStartChange, registerUninstall, waitPid, notify]() {
+        worker_ = std::thread([this, inst, dir, shortcut, autoStartChange, registerUninstall, hwReportOptIn, waitPid, notify]() {
             CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
             std::wstring err;
             const bool ok = PerformInstall(
                 inst, dir, shortcut, autoStartChange, registerUninstall,
-                false, tamado::TamadoProcess::FromPid(waitPid), false, err,
+                false, hwReportOptIn, tamado::TamadoProcess::FromPid(waitPid), false, err,
                 [this, notify](float prog, const wchar_t* step) {
                     {
                         std::lock_guard<std::mutex> lk(workerMutex_);
@@ -1550,6 +1592,10 @@ private:
             break;
         case HitId::CheckAutostart:
             enableAutostart_ = !enableAutostart_;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            break;
+        case HitId::CheckHwReport:
+            enableHwReport_ = !enableHwReport_;
             InvalidateRect(hwnd_, nullptr, FALSE);
             break;
         case HitId::PrimaryBtn:
@@ -1718,6 +1764,8 @@ private:
     bool updatingExisting_ = false;
     bool createShortcut_ = true;
     bool enableAutostart_ = true;
+    bool showHwReportOption_ = true;
+    bool enableHwReport_ = false;
 
     std::vector<HitTarget> targets_;
     HitId hovered_ = HitId::None;
@@ -1813,6 +1861,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             tamado::DecideAutoStart(true, false, AutoStartEntryExists(), !opts.noShortcuts),
             !opts.noShortcuts,
             opts.relaunch,
+            false, // Strictly OFF in --silent / winget installs
             updating,
             opts.explicitDir,
             err);

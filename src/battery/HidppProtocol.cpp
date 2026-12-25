@@ -40,16 +40,26 @@ std::array<uint8_t, 7> BuildHidpp10ReadRegister(
     return pkt;
 }
 
+namespace {
+
+bool DeviceIndexMatches(uint8_t actual, uint8_t expected, bool allowZeroOnDirectBle) {
+    if (actual == expected) return true;
+    return allowZeroOnDirectBle && expected == 0xFF && actual == 0x00;
+}
+
+} // namespace
+
 bool IsMatchingHidpp20Response(
     const uint8_t* buf,
     size_t len,
     uint8_t deviceIndex,
     uint8_t featureIndex,
     uint8_t functionId,
-    uint8_t swId) {
+    uint8_t swId,
+    bool allowZeroOnDirectBle) {
     if (!buf || len < 7) return false;
     if (buf[0] != kReportLong && buf[0] != kReportShort) return false;
-    if (buf[1] != deviceIndex) return false;
+    if (!DeviceIndexMatches(buf[1], deviceIndex, allowZeroOnDirectBle)) return false;
     if (buf[2] != featureIndex) return false;
     const uint8_t fn = static_cast<uint8_t>((buf[3] >> 4) & 0x0F);
     const uint8_t sw = static_cast<uint8_t>(buf[3] & 0x0F);
@@ -69,11 +79,12 @@ bool IsHidppErrorForDevice(
     const uint8_t* buf,
     size_t len,
     uint8_t deviceIndex,
-    uint8_t& outErrorCode) {
+    uint8_t& outErrorCode,
+    bool allowZeroOnDirectBle) {
     if (!buf || len < 7) return false;
-    if (buf[1] != deviceIndex) return false;
-    // HID++ 2.0 error: report=0x11, feat=0xFF, error=buf[5]
-    if (buf[0] == kReportLong && buf[2] == 0xFF) {
+    if (!DeviceIndexMatches(buf[1], deviceIndex, allowZeroOnDirectBle)) return false;
+    // HID++ 2.0 error: report=0x11 (or short 0x10 on some BLE/legacy firmwares), feat=0xFF, error=buf[5]
+    if ((buf[0] == kReportLong || buf[0] == kReportShort) && buf[2] == 0xFF) {
         outErrorCode = buf[5];
         return true;
     }
@@ -83,6 +94,32 @@ bool IsHidppErrorForDevice(
         return true;
     }
     return false;
+}
+
+bool IsHidpp20ErrorForRequest(
+    const uint8_t* buf,
+    size_t len,
+    uint8_t deviceIndex,
+    uint8_t featureIndex,
+    uint8_t functionId,
+    uint8_t swId,
+    uint8_t& outErrorCode,
+    bool allowZeroOnDirectBle) {
+    if (!buf || len < 7) return false;
+    if ((buf[0] != kReportLong && buf[0] != kReportShort) || buf[2] != 0xFF) return false;
+    if (!DeviceIndexMatches(buf[1], deviceIndex, allowZeroOnDirectBle)) return false;
+    if (buf[3] != featureIndex) return false;
+    const uint8_t expectedFnSw = static_cast<uint8_t>(((functionId & 0x0F) << 4) | (swId & 0x0F));
+    if (buf[4] != expectedFnSw) return false;
+    outErrorCode = buf[5];
+    return true;
+}
+
+bool ParseFeatureSetId0001(const uint8_t* resp, size_t len, uint16_t& outFeatureId) {
+    outFeatureId = 0;
+    if (!resp || len < 6) return false;
+    outFeatureId = static_cast<uint16_t>((static_cast<uint16_t>(resp[4]) << 8) | resp[5]);
+    return true;
 }
 
 bool ParseUnifiedBattery1004(const uint8_t* resp, size_t len, HidppBatteryInfo& out) {
@@ -115,9 +152,10 @@ bool ParseUnifiedBattery1004(const uint8_t* resp, size_t len, HidppBatteryInfo& 
         return false;
     }
 
-    // 0 = discharging; 1 = recharging, 2 = almost full, 3 = full, 4 = slow recharge
+    // 0x1004 Unified Battery (Linux hidpp20_unifiedbattery_map_status):
+    // 0 = discharging, 1 = charging, 2 = charging slow, 3 = complete/full, 4 = charging error (not charging).
     out.percent = pct;
-    out.isCharging = (chargingStatus >= 1 && chargingStatus <= 4);
+    out.isCharging = (chargingStatus >= 1 && chargingStatus <= 3);
     out.accuracy = acc;
     out.valid = true;
     return true;
@@ -137,7 +175,10 @@ bool ParseUnifiedBattery1004(const uint8_t* resp, size_t len, HidppBatteryInfo& 
     out = {};
     if (!resp || len < 7) return false;
     const uint8_t soc = resp[4];
-    const uint8_t levelFlags = static_cast<uint8_t>(resp[5] & 0x0F);
+    uint8_t levelFlags = static_cast<uint8_t>(resp[5] & 0x0F);
+    if (caps.supportedLevels != 0) {
+        levelFlags = static_cast<uint8_t>(levelFlags & caps.supportedLevels);
+    }
     const uint8_t chargingStatus = resp[6];
     if (chargingStatus >= 5) return false;
 
@@ -157,7 +198,7 @@ bool ParseUnifiedBattery1004(const uint8_t* resp, size_t len, HidppBatteryInfo& 
     }
     if (pct < 0) return false;
     out.percent = pct;
-    out.isCharging = (chargingStatus >= 1 && chargingStatus <= 4);
+    out.isCharging = (chargingStatus >= 1 && chargingStatus <= 3);
     out.accuracy = acc;
     out.valid = true;
     return true;
@@ -185,6 +226,10 @@ bool ParseBatteryLevelStatus1000(const uint8_t* resp, size_t len, HidppBatteryIn
     const uint8_t level = resp[4];
     const uint8_t status = resp[6];
     if (level > 100 || status >= 5) {
+        return false;
+    }
+    // HID++ 2.0 0x1000 quirk (Linux hid-logitech-hidpp.c): level == 0 while charging means unknown, not 0%.
+    if (status >= 1 && status <= 4 && level == 0) {
         return false;
     }
 
@@ -256,8 +301,13 @@ bool ParseBatteryVoltage1001(const uint8_t* resp, size_t len, HidppBatteryInfo& 
         return false;
     }
 
+    // Linux hidpp20_battery_map_status_voltage: bit 7 = external power;
+    // lower 3 bits when bit 7 set: 0 = charging, 1 = full, 2 = not charging.
+    const uint8_t flags = resp[6];
+    const bool extPower = (flags & 0x80) != 0;
+    const uint8_t chargeBits = static_cast<uint8_t>(flags & 0x07);
     out.percent = pct;
-    out.isCharging = (resp[6] & 0x80) != 0;
+    out.isCharging = extPower && (chargeBits == 0 || chargeBits == 1);
     out.accuracy = BatteryAccuracy::Coarse;
     out.valid = true;
     return true;
@@ -300,6 +350,76 @@ bool ParseHidpp10BatteryMileage0D(const uint8_t* resp, size_t len, HidppBatteryI
     out.accuracy = BatteryAccuracy::Exact;
     out.valid = true;
     return true;
+}
+
+PassiveBatteryFrame ParsePassiveHidpp20Frame(
+    const uint8_t* buf,
+    size_t len,
+    uint8_t expectedDeviceIndex,
+    bool allowZeroOnDirectBle,
+    HidppBatteryFeature batteryFeature,
+    uint8_t batteryFeatureIdx,
+    const UnifiedBatteryCaps& unifiedCaps,
+    uint8_t wirelessStatusFeatIdx) {
+    PassiveBatteryFrame out;
+    if (!buf || len < 7) return out;
+    if (buf[0] != kReportLong && buf[0] != kReportShort) return out;
+    if (!DeviceIndexMatches(buf[1], expectedDeviceIndex, allowZeroOnDirectBle)) return out;
+
+    const uint8_t featIdx = buf[2];
+    if (featIdx == 0xFF || featIdx == 0x8F) return out;  // error report
+
+    // HID++ 1.0 link-up notification (0x41) or 0x1D4B WirelessDeviceStatus reconnect broadcast (fn=0, sw=0, status=1).
+    if (featIdx == 0x41) {
+        out.isWakeEvent = true;
+        return out;
+    }
+    const uint8_t fn = static_cast<uint8_t>((buf[3] >> 4) & 0x0F);
+    const uint8_t sw = static_cast<uint8_t>(buf[3] & 0x0F);
+    if (wirelessStatusFeatIdx != 0 && featIdx == wirelessStatusFeatIdx && fn == 0 && sw == 0 && buf[4] == 0x01) {
+        out.isWakeEvent = true;
+        return out;
+    }
+
+    if (batteryFeature == HidppBatteryFeature::None || batteryFeatureIdx == 0 || featIdx != batteryFeatureIdx) {
+        return out;
+    }
+
+    bool ok = false;
+    switch (batteryFeature) {
+    case HidppBatteryFeature::Unified1004:
+        // Event broadcast: fn=0, sw=0. Status response (incl. snooped Logi Options+): fn=1, sw!=0.
+        // Strictly reject fn=0 with sw!=0 (get_capabilities response such as 0F 03, Solaar #3230).
+        if ((sw == 0 && fn == 0) || (sw != 0 && fn == 1)) {
+            ok = ParseUnifiedBattery1004(buf, len, out.battery, unifiedCaps);
+        }
+        break;
+    case HidppBatteryFeature::LevelStatus1000:
+        // Both broadcast event (fn=0, sw=0) and GetBatteryLevelStatus response (fn=0, sw!=0) use fn=0.
+        if (fn == 0) {
+            ok = ParseBatteryLevelStatus1000(buf, len, out.battery);
+        }
+        break;
+    case HidppBatteryFeature::Voltage1001:
+        if (fn == 0) {
+            ok = ParseBatteryVoltage1001(buf, len, out.battery);
+        }
+        break;
+    case HidppBatteryFeature::Adc1F20:
+        if (fn == 0) {
+            ok = ParseAdcMeasurement1F20(buf, len, out.battery);
+        }
+        break;
+    case HidppBatteryFeature::None:
+    default:
+        break;
+    }
+
+    if (ok && out.battery.valid) {
+        out.valid = true;
+        out.isBroadcast = (sw == 0);
+    }
+    return out;
 }
 
 } // namespace tamado::hidpp

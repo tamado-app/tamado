@@ -39,6 +39,7 @@
 #include "battery/wireless/HidAccess.h"
 #include "diag/DiagSanitize.h"
 #include "diag/EventLog.h"
+#include "sensors/SensorFormat.h"
 
 namespace tamado::diag {
 
@@ -642,6 +643,8 @@ DiagExportResult ExportDiagnostics(const DiagAppState& stateIn) {
         cfg.enableLogitechHidpp = state.logitechHidppEnabled;
         cfg.enableWirelessHid = state.wirelessHidEnabled;
         cfg.enableWirelessExperimental = state.wirelessExperimentalEnabled;
+        cfg.enableAppleBle = state.appleBleEnabled;
+        cfg.enableTwsRfcomm = state.twsRfcommEnabled;
         cfg.profilesPath = profilesPath;
         state.batteries = BatteryManager::ProbeOnce(cfg, &state.wireless);
         state.hasBatteries = true;
@@ -695,7 +698,8 @@ DiagExportResult ExportDiagnostics(const DiagAppState& stateIn) {
     for (auto& a : audio) bt.ApplyTo(a);
     for (auto& d : state.batteries.devices) {
         const bool viaBluetooth = d.source == BatterySource::BluetoothLe || d.source == BatterySource::BluetoothClassic ||
-                                  d.source == BatterySource::AppleBle ||
+                                  d.source == BatterySource::AppleBle || d.source == BatterySource::LogitechBle ||
+                                  d.source == BatterySource::TwsRfcomm ||
                                   (!d.containerId.empty() && btContainers.count(d.containerId) != 0);
         if (viaBluetooth && !d.name.empty()) d.name = bt.Label(d.name, d.category == DeviceCategory::Other ? L"устройство" : CategoryName(d.category));
     }
@@ -727,6 +731,9 @@ DiagExportResult ExportDiagnostics(const DiagAppState& stateIn) {
     j.Bool("wireless_experimental", state.wirelessExperimentalEnabled);
     j.Bool("pause_in_fullscreen", state.pauseInFullscreen);
     j.Bool("apple_ble", state.appleBleEnabled);
+    j.Bool("tws_rfcomm", state.twsRfcommEnabled);
+    j.Bool("cpu_temp_external", state.cpuTempExternalEnabled);
+    j.Bool("cpu_temp_acpi", state.cpuTempAcpiEnabled);
     j.Int("battery_poll_sec", state.batteryPollSec);
     j.Str("autostart", autoStart == AutoStartTarget::Off ? L"off" : autoStart == AutoStartTarget::ThisExe ? L"this_exe" : L"other_exe");
     j.Bool("device_profiles_json", profilesFile);
@@ -772,6 +779,8 @@ DiagExportResult ExportDiagnostics(const DiagAppState& stateIn) {
     }
     j.End(']');
     j.Begin("sensors", '{');
+    j.Bool("cpu_temperature_available", state.sensors.cpuTempC > 0);
+    j.Str("cpu_temperature_source", FormatCpuTempSourceKey(state.sensors.cpuTempSource));
     j.Str("gpu_name", clean(state.sensors.gpuName));
     j.Int("gpu_percent", state.sensors.gpuPercent);
     j.Bool("gpu_temperature_available", state.sensors.gpuTempC > 0);
@@ -904,7 +913,10 @@ DiagExportResult ExportDiagnostics(const DiagAppState& stateIn) {
               (g.software ? L", программная" : L"") + L"\n";
     }
     md += L"- Датчики Tamado: GPU " + (state.sensors.gpuPercent >= 0 ? std::to_wstring(state.sensors.gpuPercent) + L"%" : std::wstring(L"—")) +
-          L", температура GPU " + (state.sensors.gpuTempC > 0 ? std::wstring(L"доступна") : std::wstring(L"недоступна")) + L"\n\n";
+          L", температура GPU " + (state.sensors.gpuTempC > 0 ? std::wstring(L"доступна") : std::wstring(L"недоступна")) +
+          L", температура CPU " + (state.sensors.cpuTempC > 0
+              ? (std::wstring(L"доступна (") + FormatCpuTempSourceKey(state.sensors.cpuTempSource) + L")")
+              : std::wstring(L"недоступна")) + L"\n\n";
 
     md += L"## Устройства с зарядом (что видит Tamado)\n\n";
     if (state.batteries.devices.empty()) {

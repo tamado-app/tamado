@@ -50,4 +50,12 @@ HttpResponse HttpGetJson(
     const std::atomic<bool>& stop,
     int timeoutMs = 10000);
 
+// JSON POST helper (never follows redirects, enforces blocked-domain list, cancellable via stop).
+HttpResponse HttpPostJson(
+    const std::wstring& url,
+    const std::vector<std::pair<std::wstring, std::wstring>>& headers,
+    const std::string& jsonBodyUtf8,
+    const std::atomic<bool>& stop,
+    int timeoutMs = 10000);
+
 } // namespace tamado

@@ -23,6 +23,8 @@
   "btn.browse": "Browse…",
   "opt.shortcut": "Create Start menu shortcut",
   "opt.autostart": "Launch Tamado with Windows",
+  "opt.hw_report": "Help add support for new devices",
+  "opt.hw_report_sub": "Please consider enabling: sends only hardware IDs once for unknown devices, zero personal data",
   "footer.found_existing": "Existing installation detected",
   "footer.ready": "Ready to install",
   "btn.update": "Update",

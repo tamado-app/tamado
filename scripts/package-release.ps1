@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = '1.2.0',
+    [string]$Version = '1.3.0',
     [switch]$SkipBuild
 )
 $ErrorActionPreference = 'Stop'
@@ -50,8 +50,14 @@ Set-Content -LiteralPath (Join-Path $portableRoot 'tamado.portable') -Value 'Tam
 if (Test-Path (Join-Path $repoRoot 'LICENSE')) {
     Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination (Join-Path $portableRoot 'LICENSE.txt') -Force
 }
+if (Test-Path (Join-Path $repoRoot 'LICENSE-EXCEPTION.txt')) {
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE-EXCEPTION.txt') -Destination (Join-Path $portableRoot 'LICENSE-EXCEPTION.txt') -Force
+}
 if (Test-Path (Join-Path $repoRoot 'THIRD_PARTY_LICENSES.txt')) {
     Copy-Item -LiteralPath (Join-Path $repoRoot 'THIRD_PARTY_LICENSES.txt') -Destination (Join-Path $portableRoot 'THIRD_PARTY_LICENSES.txt') -Force
+}
+if (Test-Path (Join-Path $repoRoot 'PRIVACY.md')) {
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'PRIVACY.md') -Destination (Join-Path $portableRoot 'PRIVACY.md') -Force
 }
 @"
 Tamado v$Version (Portable)

@@ -1,12 +1,43 @@
 #include "app/NotificationManager.h"
 
 #include <algorithm>
+#include <cwctype>
 #include <utility>
 
 #include "ai/MiniJson.h"
 #include "app/UpdateLogic.h"
+#include "battery/BatteryRegistry.h"
 
 namespace tamado {
+
+namespace {
+
+std::wstring LowerTrimAscii(const std::wstring& s) {
+    size_t b = 0;
+    size_t e = s.size();
+    while (b < e && std::iswspace(s[b])) ++b;
+    while (e > b && std::iswspace(s[e - 1])) --e;
+    std::wstring out = s.substr(b, e - b);
+    for (wchar_t& ch : out) {
+        if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+    }
+    return out;
+}
+
+bool IsGenericAliasName(const std::wstring& clean) {
+    if (clean.size() < 4) return true;
+    static constexpr const wchar_t* kGeneric[] = {
+        L"mouse", L"keyboard", L"headset", L"headphones", L"controller", L"gamepad",
+        L"bluetooth device", L"bluetooth low energy", L"hid-compliant", L"usb receiver",
+        L"hid keyboard device", L"hid-compliant mouse", L"wireless mouse", L"wireless keyboard"
+    };
+    for (const wchar_t* g : kGeneric) {
+        if (clean == g) return true;
+    }
+    return false;
+}
+
+} // namespace
 
 int64_t NotificationManager::BucketResetTime(int64_t resetAtUnixSec) {
     if (resetAtUnixSec <= 0) return 0;
@@ -38,6 +69,70 @@ bool NotificationManager::IsKindEnabled(NotificationKind kind, const Notificatio
     return false;
 }
 
+std::wstring NotificationManager::NormalizeBatteryIdentity(const BatteryDeviceView& d) {
+    const std::wstring cid = NormalizeContainerId(d.containerId);
+    if (!cid.empty()) {
+        return cid;
+    }
+    return LowerTrimAscii(d.id);
+}
+
+std::wstring NotificationManager::NormalizeBatteryAlias(const BatteryDeviceView& d) {
+    const std::wstring& raw = !d.name.empty() ? d.name : d.shortName;
+    std::wstring s = LowerTrimAscii(raw);
+    if (s.starts_with(L"le_") || s.starts_with(L"le-")) {
+        s.erase(0, 3);
+    } else if (s.starts_with(L"ble_") || s.starts_with(L"ble-")) {
+        s.erase(0, 4);
+    }
+    std::wstring collapsed;
+    collapsed.reserve(s.size());
+    bool prevSpace = false;
+    for (wchar_t ch : s) {
+        if (std::iswspace(ch)) {
+            if (!collapsed.empty() && !prevSpace) collapsed.push_back(L' ');
+            prevSpace = true;
+        } else {
+            collapsed.push_back(ch);
+            prevSpace = false;
+        }
+    }
+    while (!collapsed.empty() && collapsed.back() == L' ') collapsed.pop_back();
+    if (IsGenericAliasName(collapsed)) return {};
+    return collapsed;
+}
+
+void NotificationManager::MigrateBatteryIdentity(
+    const std::wstring& oldKey,
+    const std::wstring& newKey,
+    const std::wstring& newTargetId) {
+    if (oldKey.empty() || newKey.empty() || oldKey == newKey) return;
+    auto oldIt = batteryState_.find(oldKey);
+    if (oldIt != batteryState_.end()) {
+        batteryState_[newKey] = std::move(oldIt->second);
+        batteryState_.erase(oldIt);
+    }
+    for (auto& [alias, mappedKey] : batteryAliasToKey_) {
+        if (mappedKey == oldKey) {
+            mappedKey = newKey;
+        }
+    }
+    static constexpr const char* kPrefixes[] = {"bat_low", "bat_crit", "bat_full"};
+    for (const char* pfx : kPrefixes) {
+        const std::string oldDedupe = MakeDeviceKey(pfx, oldKey);
+        const std::string newDedupe = MakeDeviceKey(pfx, newKey);
+        if (activeDedupeKey_ == oldDedupe) {
+            activeDedupeKey_ = newDedupe;
+        }
+        for (auto& queued : queue_) {
+            if (queued.dedupeKey == oldDedupe) {
+                queued.dedupeKey = newDedupe;
+                queued.targetId = newTargetId;
+            }
+        }
+    }
+}
+
 std::string NotificationManager::MakeDeviceKey(const char* prefix, const std::wstring& deviceId) {
     return std::string(prefix) + ":" + WideToUtf8(deviceId);
 }
@@ -62,6 +157,9 @@ void NotificationManager::EraseByKind(NotificationKind kind) {
 
 void NotificationManager::Enqueue(NotificationItem item) {
     if (!item.dedupeKey.empty()) {
+        if (item.dedupeKey == activeDedupeKey_) {
+            return;
+        }
         for (auto& existing : queue_) {
             if (existing.dedupeKey == item.dedupeKey) {
                 existing = std::move(item);
@@ -106,18 +204,34 @@ void NotificationManager::ObserveBatteries(
         if (d.percent < 0 || d.percent > 100) continue;
 
         const int p = d.percent;
-        auto& st = batteryState_[d.id];
+        const std::wstring canonKey = NormalizeBatteryIdentity(d);
+        if (canonKey.empty()) continue;
+        const std::wstring alias = NormalizeBatteryAlias(d);
+        if (batteryState_.find(canonKey) == batteryState_.end() && !alias.empty()) {
+            const auto aliasIt = batteryAliasToKey_.find(alias);
+            if (aliasIt != batteryAliasToKey_.end() && aliasIt->second != canonKey &&
+                batteryState_.find(aliasIt->second) != batteryState_.end()) {
+                MigrateBatteryIdentity(aliasIt->second, canonKey, d.id);
+            }
+        }
+        if (!alias.empty()) {
+            batteryAliasToKey_[alias] = canonKey;
+        }
+        auto& st = batteryState_[canonKey];
         const std::wstring displayName = !d.shortName.empty() ? d.shortName : d.name;
 
         // Always update hysteresis resets so charging/unplugging stays accurate even while muted.
         if (p > lowThr + kBatteryHysteresisPercent) {
             st.lowNotified = false;
+            if (activeDedupeKey_ == MakeDeviceKey("bat_low", canonKey)) activeDedupeKey_.clear();
         }
         if (p > kCriticalBatteryPercent + kBatteryHysteresisPercent) {
             st.critNotified = false;
+            if (activeDedupeKey_ == MakeDeviceKey("bat_crit", canonKey)) activeDedupeKey_.clear();
         }
         if (p <= kFullResetMaxPercent) {
             st.fullNotified = false;
+            if (activeDedupeKey_ == MakeDeviceKey("bat_full", canonKey)) activeDedupeKey_.clear();
         }
 
         if (!st.initialized) {
@@ -160,13 +274,13 @@ void NotificationManager::ObserveBatteries(
             st.minFreshPercent = 100;
             if (shouldFireFull) {
                 st.fullNotified = true;
-                EraseByKey(MakeDeviceKey("bat_low", d.id));
-                EraseByKey(MakeDeviceKey("bat_crit", d.id));
+                EraseByKey(MakeDeviceKey("bat_low", canonKey));
+                EraseByKey(MakeDeviceKey("bat_crit", canonKey));
                 if (settings.enabled && settings.fullBattery) {
                     NotificationItem item;
                     item.kind = NotificationKind::BatteryFull;
                     item.priority = NotificationPriority::Normal;
-                    item.dedupeKey = MakeDeviceKey("bat_full", d.id);
+                    item.dedupeKey = MakeDeviceKey("bat_full", canonKey);
                     item.targetId = d.id;
                     item.subjectName = displayName;
                     item.percent = 100;
@@ -179,17 +293,17 @@ void NotificationManager::ObserveBatteries(
 
         // 2. Low / Critical battery check (skip charging devices and cancel pending low alerts if plugged in)
         if (d.isCharging) {
-            EraseByKey(MakeDeviceKey("bat_low", d.id));
-            EraseByKey(MakeDeviceKey("bat_crit", d.id));
+            EraseByKey(MakeDeviceKey("bat_low", canonKey));
+            EraseByKey(MakeDeviceKey("bat_crit", canonKey));
             continue;
         }
 
         if (p <= kCriticalBatteryPercent) {
-            const std::string critKey = MakeDeviceKey("bat_crit", d.id);
+            const std::string critKey = MakeDeviceKey("bat_crit", canonKey);
             if (!st.critNotified && settings.enabled && settings.lowBattery) {
                 st.critNotified = true;
                 st.lowNotified = true; // critical supersedes normal low
-                EraseByKey(MakeDeviceKey("bat_low", d.id));
+                EraseByKey(MakeDeviceKey("bat_low", canonKey));
                 NotificationItem item;
                 item.kind = NotificationKind::BatteryCritical;
                 item.priority = NotificationPriority::High;
@@ -204,6 +318,7 @@ void NotificationManager::ObserveBatteries(
                 // If already queued (e.g. deferred during fullscreen), keep its value fresh.
                 for (auto& queued : queue_) {
                     if (queued.dedupeKey == critKey) {
+                        queued.targetId = d.id;
                         queued.subjectName = displayName;
                         queued.detailText = d.forecastText;
                         queued.percent = p;
@@ -212,7 +327,7 @@ void NotificationManager::ObserveBatteries(
                 }
             }
         } else if (p <= lowThr) {
-            const std::string lowKey = MakeDeviceKey("bat_low", d.id);
+            const std::string lowKey = MakeDeviceKey("bat_low", canonKey);
             if (!st.lowNotified && settings.enabled && settings.lowBattery) {
                 st.lowNotified = true;
                 NotificationItem item;
@@ -228,6 +343,7 @@ void NotificationManager::ObserveBatteries(
             } else {
                 for (auto& queued : queue_) {
                     if (queued.dedupeKey == lowKey) {
+                        queued.targetId = d.id;
                         queued.subjectName = displayName;
                         queued.detailText = d.forecastText;
                         queued.percent = p;
@@ -381,10 +497,34 @@ void NotificationManager::PruneDisabled(const NotificationSettings& settings) {
 
 void NotificationManager::ForgetDevice(const std::wstring& deviceId) {
     if (deviceId.empty()) return;
-    batteryState_.erase(deviceId);
-    EraseByKey(MakeDeviceKey("bat_low", deviceId));
-    EraseByKey(MakeDeviceKey("bat_crit", deviceId));
-    EraseByKey(MakeDeviceKey("bat_full", deviceId));
+    const std::wstring lowerId = LowerTrimAscii(deviceId);
+    const std::wstring normCid = NormalizeContainerId(deviceId);
+    auto matchesKey = [&](const std::wstring& k) {
+        return k == deviceId || k == lowerId || (!normCid.empty() && k == normCid);
+    };
+    for (auto it = batteryState_.begin(); it != batteryState_.end();) {
+        if (matchesKey(it->first)) {
+            const std::wstring key = it->first;
+            it = batteryState_.erase(it);
+            for (auto ait = batteryAliasToKey_.begin(); ait != batteryAliasToKey_.end();) {
+                if (ait->second == key) ait = batteryAliasToKey_.erase(ait);
+                else ++ait;
+            }
+            EraseByKey(MakeDeviceKey("bat_low", key));
+            EraseByKey(MakeDeviceKey("bat_crit", key));
+            EraseByKey(MakeDeviceKey("bat_full", key));
+        } else {
+            ++it;
+        }
+    }
+    EraseByKey(MakeDeviceKey("bat_low", lowerId));
+    EraseByKey(MakeDeviceKey("bat_crit", lowerId));
+    EraseByKey(MakeDeviceKey("bat_full", lowerId));
+    if (!normCid.empty()) {
+        EraseByKey(MakeDeviceKey("bat_low", normCid));
+        EraseByKey(MakeDeviceKey("bat_crit", normCid));
+        EraseByKey(MakeDeviceKey("bat_full", normCid));
+    }
 }
 
 bool NotificationManager::TryPopNext(
@@ -425,6 +565,7 @@ bool NotificationManager::TryPopNext(
         }
 
         out = std::move(*it);
+        activeDedupeKey_ = out.dedupeKey;
         queue_.erase(it);
         return true;
     }

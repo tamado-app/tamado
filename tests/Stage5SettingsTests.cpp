@@ -444,10 +444,17 @@ void TestPass5ExportPortableMigrationAndUpdates() {
     orig.autoStart = true;
     orig.checkUpdatesDaily = false;
     orig.lastUpdateCheckUnix = 1765000000;
+    orig.settingsWindowBounds = SettingsWindowBounds{true, 240, 130, 920, 670};
     orig.aiProviders.push_back({"claude-code", L"Blocked", "default", "cli", true});
+    UserConfig directReload;
+    Expect(ParseConfigJson(SerializeConfigJson(orig), directReload) &&
+           directReload.settingsWindowBounds == orig.settingsWindowBounds,
+           "SettingsWindowBounds round-trips cleanly in config.json");
     const std::string exported = ExportConfigJson(orig);
     Expect(exported.find("\"tamadoBackupVersion\": 1") != std::string::npos, "Export includes backup header");
     Expect(exported.find("\"claude-code\"") == std::string::npos, "Export never includes blocked provider");
+    Expect(exported.find("\"hasPosition\": false") != std::string::npos,
+           "Export omits machine-specific SettingsWindowBounds");
     Expect(exported.find("\"lastCheckUnix\": 0") != std::string::npos, "Export clears machine update timestamp");
 
     UserConfig imported;

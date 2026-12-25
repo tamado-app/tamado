@@ -67,6 +67,19 @@ void BatteryManager::Initialize(const BatteryModuleConfig& cfg, UpdateCallback o
         }
         cv_.notify_all();
     });
+    // Logitech BLE HID++ passive notifications (charging cable plug/unplug, battery broadcasts)
+    // update the UI immediately without polling.
+    logitechAdapter_.SetLiveUpdateCallback([this](const BatteryReading& live) {
+        if (stopRequested_.load()) return;
+        const int64_t liveNow = static_cast<int64_t>(std::time(nullptr));
+        {
+            std::lock_guard<std::mutex> lk(snapshotMutex_);
+            registry_.UpsertReading(live, liveNow);
+            snapshot_ = registry_.BuildSnapshot(
+                liveNow, cfg_.staleAfterSec, cfg_.lowThresholdPercent, snapshot_.isRefreshing);
+        }
+        if (onUpdated_) onUpdated_();
+    });
     enumDirty_.store(true);
     stopRequested_.store(false);
     refreshRequested_ = false;
@@ -214,6 +227,9 @@ void BatteryManager::WorkerLoop() {
     while (!stopRequested_.load()) {
         if (systemPaused_.load()) {
             appleAdapter_.Stop();  // no Bluetooth LE scanning while the PC sleeps or is locked
+            twsAdapter_.Reset();   // no RFCOMM sockets across sleep / Modern Standby
+            logitechAdapter_.PauseBleListeners();  // release HID-over-GATT handles cleanly across sleep
+            bleAdapter_.ClearSubscriptions();      // drop stale WinRT GATT subscriptions across Modern Standby
             std::unique_lock<std::mutex> lk(cvMutex_);
             cv_.wait(lk, [this]() { return stopRequested_.load() || !systemPaused_.load(); });
             if (stopRequested_.load()) break;
@@ -273,13 +289,15 @@ void BatteryManager::WorkerLoop() {
     }
 
     wirelessAdapter_.CloseAll();
+    logitechAdapter_.Shutdown();
     gamepadAdapter_.Shutdown();
     bleAdapter_.ClearSubscriptions();
+    twsAdapter_.Reset();
     appleAdapter_.Stop();
     winrt::uninit_apartment();
 }
 
-void BatteryManager::RunRefreshCycle(bool force) {
+void BatteryManager::RunRefreshCycle(bool force, bool oneShot) {
     {
         std::lock_guard<std::mutex> lk(snapshotMutex_);
         snapshot_.isRefreshing = true;
@@ -303,10 +321,18 @@ void BatteryManager::RunRefreshCycle(bool force) {
     });
 
     const bool activeAllowed = ActivePollsAllowed();
+    // Non-Apple TWS headphones: short Win32 RFCOMM sessions (connect -> read -> closesocket) on 90-120 s cadence.
+    const auto tws = twsAdapter_.Query(
+        classic,
+        cfg_.enableTwsRfcomm && !stopRequested_.load(),
+        oneShot || activeAllowed,
+        force || oneShot,
+        stopRequested_);
     std::vector<BatteryReading> logi;
     std::vector<BatteryReading> wireless;
     std::vector<BatteryReading> pads;
     bool logiPolled = false;
+    bool logiUsbPolled = false;
     bool wirelessPolled = false;
 
     if ((cfg_.enableLogitechHidpp || cfg_.enableWirelessHid) && !stopRequested_.load()) {
@@ -328,14 +354,20 @@ void BatteryManager::RunRefreshCycle(bool force) {
         wireless::PollContext ctx;
         const auto assignments = wireless::AssignCollections(collections_, profiles_, ctx);
 
-        if (cfg_.enableLogitechHidpp && activeAllowed && !stopRequested_.load()) {
+        if (cfg_.enableLogitechHidpp && !stopRequested_.load()) {
             std::vector<const wireless::HidCollectionInfo*> hidpp;
             for (const auto& a : assignments) {
                 if (a.profile && a.profile->family == wireless::ProtocolFamily::LogitechHidpp) {
                     hidpp.push_back(&collections_[a.index]);
                 }
             }
-            logi = logitechAdapter_.Query(stopRequested_, hidpp);
+            if (oneShot) {
+                logi = logitechAdapter_.QueryOneShot(stopRequested_, hidpp);
+                logiUsbPolled = true;
+            } else {
+                logi = logitechAdapter_.Query(stopRequested_, hidpp, activeAllowed, force);
+                logiUsbPolled = activeAllowed;
+            }
             logiPolled = true;
         }
         if (cfg_.enableWirelessHid && !stopRequested_.load()) {
@@ -358,8 +390,17 @@ void BatteryManager::RunRefreshCycle(bool force) {
         registry_.ReplaceSourceReadings(BatterySource::BluetoothClassic, classic, nowSec);
         registry_.ReplaceSourceReadings(BatterySource::BluetoothLe, ble, nowSec);
         registry_.ReplaceSourceReadings(BatterySource::AppleBle, apple, nowSec);
+        registry_.ReplaceSourceReadings(BatterySource::TwsRfcomm, tws, nowSec);
         if (logiPolled) {
-            registry_.ReplaceSourceReadings(BatterySource::LogitechHidpp, logi, nowSec);
+            std::vector<BatteryReading> logiUsb, logiBle;
+            for (auto& r : logi) {
+                if (r.source == BatterySource::LogitechBle) logiBle.push_back(std::move(r));
+                else logiUsb.push_back(std::move(r));
+            }
+            if (logiUsbPolled) {
+                registry_.ReplaceSourceReadings(BatterySource::LogitechHidpp, logiUsb, nowSec);
+            }
+            registry_.ReplaceSourceReadings(BatterySource::LogitechBle, logiBle, nowSec);
         }
         if (wirelessPolled || cfg_.enableWirelessHid) {
             std::vector<BatteryReading> receivers, gamepads, standard;
@@ -391,12 +432,14 @@ BatterySnapshot BatteryManager::ProbeOnce(const BatteryModuleConfig& cfg,
             mgr.cfg_ = cfg;
             mgr.cfg_.enabled = true;
             mgr.profiles_ = LoadProfiles(cfg.profilesPath);
-            mgr.RunRefreshCycle(true);
+            mgr.RunRefreshCycle(true, true);
             snap = mgr.GetSnapshot();
             if (wirelessStatus) *wirelessStatus = mgr.GetWirelessStatus();
             mgr.wirelessAdapter_.CloseAll();
+            mgr.logitechAdapter_.Shutdown();
             mgr.gamepadAdapter_.Shutdown();
             mgr.bleAdapter_.ClearSubscriptions();
+            mgr.twsAdapter_.Reset();
             mgr.appleAdapter_.Stop();
         }
         winrt::uninit_apartment();

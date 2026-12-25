@@ -955,6 +955,50 @@ void PopupWindow::ScrollTo(int offset, bool smooth) {
     Render();
 }
 
+bool PopupWindow::IsSettingsActive() const {
+    return settingsHwnd_ && IsWindow(settingsHwnd_) &&
+           IsWindowVisible(settingsHwnd_) && !IsIconic(settingsHwnd_);
+}
+
+bool PopupWindow::ShouldStayBelowSettings() const {
+    if (!IsSettingsActive()) return false;
+    const HWND fg = GetForegroundWindow();
+    if (!fg || fg == settingsHwnd_ || fg == hwnd_ || fg == popover_.Hwnd() ||
+        IsCapsuleHwnd(fg) || GetAncestor(fg, GA_ROOT) == settingsHwnd_) {
+        return true;
+    }
+    // If another app's foreground window is currently above Settings, allow opening the panel
+    // above that app instead of burying the panel behind it.
+    HWND cur = settingsHwnd_;
+    for (int i = 0; i < 64 && cur; ++i) {
+        cur = GetWindow(cur, GW_HWNDPREV);
+        if (cur == fg) return false;
+    }
+    return true;
+}
+
+void PopupWindow::SetSettingsHwnd(HWND settingsHwnd) {
+    settingsHwnd_ = settingsHwnd;
+    popover_.SetRelatedWindows(capsuleHwnds_, settingsHwnd_);
+    SyncZOrderForSettings();
+}
+
+void PopupWindow::SyncZOrderForSettings() {
+    if (!hwnd_) return;
+    const bool isTopmost = (GetWindowLongPtrW(hwnd_, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    if (IsSettingsActive()) {
+        if (isTopmost) {
+            SetWindowPos(hwnd_, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        if (visible_ && ShouldStayBelowSettings()) {
+            SetWindowPos(hwnd_, settingsHwnd_, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    } else if (!isTopmost) {
+        SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    popover_.SyncZOrderForSettings();
+}
+
 void PopupWindow::PositionWindow(UINT flags) {
     const int gap = DipToPx(8, dpi_);
     const int rise = DipToPx(14, dpi_);
@@ -962,7 +1006,14 @@ void PopupWindow::PositionWindow(UINT flags) {
     const auto now = GetTickCount64();
     const int offset = entrance_.duration
         ? static_cast<int>(std::lround((1.0f - entrance_.Value(now)) * rise)) : 0;
-    SetWindowPos(hwnd_, HWND_TOPMOST, r.left, r.top + offset, r.Width(), r.Height(), flags);
+    HWND insertAfter = HWND_TOPMOST;
+    if (IsSettingsActive()) {
+        if ((GetWindowLongPtrW(hwnd_, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) {
+            SetWindowPos(hwnd_, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        insertAfter = ((flags & SWP_NOACTIVATE) != 0 || ShouldStayBelowSettings()) ? settingsHwnd_ : HWND_TOP;
+    }
+    SetWindowPos(hwnd_, insertAfter, r.left, r.top + offset, r.Width(), r.Height(), flags);
     // Let Windows 11 DWM (DWMWCP_ROUND) handle anti-aliased rounded corners and drop shadow cleanly.
     if (outlineWidth_) {
         SetWindowRgn(hwnd_, nullptr, TRUE);
@@ -2360,10 +2411,23 @@ int PopupWindow::LayoutContent(bool draw) {
                 }
             }
         }
-        // CPU / RAM warn by load; GPU only by overheating (a game keeps it at 90-99% legitimately).
+        std::wstring cpuVal = percent(sensors_.cpuPercent);
+        std::wstring cpuHint;
+        if (sensors_.cpuTempC > 0) {
+            if (slimRow) {
+                cpuVal = (sensors_.cpuPercent >= 0)
+                    ? (percent(sensors_.cpuPercent) + L"·" + std::to_wstring(sensors_.cpuTempC) + L"°")
+                    : FormatTempC(sensors_.cpuTempC);
+            } else {
+                cpuHint = FormatTempC(sensors_.cpuTempC);
+            }
+        }
+        const bool cpuOverheated = !sensors_.cpuTempIsAcpi &&
+                                   EvaluateCpuThermalLevel(sensors_.cpuTempC) != MetricLevel::Normal;
+        // CPU / RAM warn by load (or CPU overheating); GPU only by overheating (a game keeps it at 90-99% legitimately).
         const bool gpuOverheated = EvaluateGpuThermalLevel(sensors_.gpuTempC) != MetricLevel::Normal;
-        drawMetricCell(0, icons::IconId::Cpu, L"CPU", percent(sensors_.cpuPercent), L"", sensors_.cpuPercent, L"cpu",
-                       sensors_.cpuPercent >= 90);
+        drawMetricCell(0, icons::IconId::Cpu, L"CPU", cpuVal, cpuHint, sensors_.cpuPercent, L"cpu",
+                       sensors_.cpuPercent >= 90 || cpuOverheated);
         drawMetricCell(1, icons::IconId::Ram, L"RAM", percent(sensors_.ramPercent), ramHint, sensors_.ramPercent, L"ram",
                        sensors_.ramPercent >= 90);
         drawMetricCell(2, icons::IconId::Gpu, L"GPU", gpuVal, gpuHint, sensors_.gpuPercent, L"gpu", gpuOverheated);
@@ -3018,6 +3082,17 @@ std::wstring PopupWindow::TooltipForTarget(const HitTarget& target) const {
     case HitKind::SystemMetric:
         if (target.payload == L"cpu") {
             const std::wstring val = sensors_.cpuPercent >= 0 ? (std::to_wstring(sensors_.cpuPercent) + L"%") : L"—";
+            if (sensors_.cpuTempC > 0) {
+                std::wstring tempPart;
+                if (sensors_.cpuTempIsAcpi) {
+                    tempPart = Tr("sensor.cpu_temp.acpi_platform") + L" " + FormatTempC(sensors_.cpuTempC);
+                } else {
+                    tempPart = FormatTempC(sensors_.cpuTempC);
+                    const std::wstring src = FormatCpuTempSource(sensors_.cpuTempSource);
+                    if (!src.empty()) tempPart += L" (" + src + L")";
+                }
+                return TrFmt("popup.tip.cpu_temp", {{"value", val}, {"temp", tempPart}});
+            }
             return TrFmt("popup.tip.cpu", {{"value", val}});
         }
         if (target.payload == L"ram") {
@@ -3503,6 +3578,18 @@ LRESULT PopupWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         if (actions_.onSetVolume) actions_.onSetVolume(audio_.masterVolume);
         Render(); return 0;
     }
+    case WM_WINDOWPOSCHANGING: {
+        if (visible_ && IsSettingsActive()) {
+            auto* wp = reinterpret_cast<WINDOWPOS*>(lParam);
+            if (wp && !(wp->flags & SWP_NOZORDER) &&
+                (GetWindowLongPtrW(hwnd_, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0 &&
+                ShouldStayBelowSettings()) {
+                wp->hwndInsertAfter = settingsHwnd_;
+            }
+        }
+        break;
+    }
+
     case WM_ACTIVATE:
         if (!inContextMenu_ && LOWORD(wParam) == WA_INACTIVE) {
             HWND newActive = reinterpret_cast<HWND>(lParam);

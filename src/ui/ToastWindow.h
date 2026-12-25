@@ -78,6 +78,7 @@ private:
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam);
+    void ComputeLayoutAndRect(int& outX, int& outY);
     void RefreshBackdrop(const RECT& screenRect);
     void Render();
     void RenderGdi(HDC hdc);
@@ -93,12 +94,15 @@ private:
     bool hovered_ = false;
     bool dismissOnLeave_ = false;
     bool trackingMouse_ = false;
+    bool correctingSize_ = false;
     int hoveredIndex_ = -1;
     int pressedIndex_ = -1;
     int dpi_ = 96;
     int width_ = 308;
     int height_ = 106;
     bool multiLineSubtitle_ = false;
+    RectI anchorRect_{};
+    RectI monitorRect_{};
 
     ThemeStyle themeStyle_ = ThemeStyle::LiquidGlassLite;
     AppearanceSettings appearance_{};

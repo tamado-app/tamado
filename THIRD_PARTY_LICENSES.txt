@@ -1,7 +1,10 @@
 Third-Party Licenses & Notices — Tamado
 =========================================
 
-Tamado is licensed under the GNU General Public License v3.0 (see LICENSE).
+Tamado is licensed under the GNU General Public License v3.0 (see LICENSE),
+with an additional permission under GPL-3.0 Section 7 for optional read-only
+IPC / shared-memory telemetry reading from user-launched hardware monitors
+(see LICENSE-EXCEPTION.txt).
 It bundles the following open-source fonts, vector icon subsets and minimal
 GPU driver SDK header subsets under GPL-3.0-compatible licenses:
 

@@ -111,12 +111,15 @@ public:
     void SetRelatedWindows(const std::vector<HWND>& capsuleHwnds, HWND settingsHwnd) {
         capsuleHwnds_ = capsuleHwnds;
         settingsHwnd_ = settingsHwnd;
+        SyncZOrderForSettings();
     }
     void SetRelatedWindows(HWND capsuleHwnd, HWND settingsHwnd) {
         capsuleHwnds_.clear();
         if (capsuleHwnd) capsuleHwnds_.push_back(capsuleHwnd);
         settingsHwnd_ = settingsHwnd;
+        SyncZOrderForSettings();
     }
+    void SyncZOrderForSettings();
 
     void Configure(
         ThemeStyle style,
@@ -215,6 +218,7 @@ private:
     float AnimateValue(const std::wstring& key, float target, uint64_t durationMs = 130, float springBounce = 0.0f);
     void UpdateAnimationTimer();
     void PositionWindow(UINT flags);
+    bool IsSettingsActive() const;
     void RefreshBackdrop(const RECT& screenRect);
     bool MotionEnabled() const { return appearance_.animate && systemMotion_; }
 

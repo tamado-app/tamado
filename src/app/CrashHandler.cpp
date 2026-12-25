@@ -453,6 +453,7 @@ std::wstring FormatCrashModuleFlags(uint32_t flags) {
         {kCrashModWirelessHid,   L"wireless_hid"},
         {kCrashModWirelessExp,   L"wireless_exp"},
         {kCrashModAppleBle,      L"apple_ble"},
+        {kCrashModTwsRfcomm,     L"tws_rfcomm"},
         {kCrashModAudio,         L"audio"},
         {kCrashModMedia,         L"media"},
         {kCrashModCamera,        L"camera"},
@@ -475,7 +476,7 @@ std::wstring FormatCrashModuleFlags(uint32_t flags) {
 
 uint32_t BuildCrashModuleFlags(const AppOptions& cfg) {
     uint32_t flags = kCrashModNone;
-    if (cfg.popup.sensors || cfg.capsule.cpu || cfg.capsule.ram || cfg.capsule.vram || cfg.capsule.gpuTemp) {
+    if (cfg.popup.sensors || cfg.capsule.cpu || cfg.capsule.cpuTemp || cfg.capsule.ram || cfg.capsule.vram || cfg.capsule.gpuTemp) {
         flags |= kCrashModSensors;
     }
     if (cfg.batteriesEnabled) {
@@ -484,6 +485,7 @@ uint32_t BuildCrashModuleFlags(const AppOptions& cfg) {
         if (cfg.wirelessHidEnabled) flags |= kCrashModWirelessHid;
         if (cfg.wirelessExperimentalEnabled) flags |= kCrashModWirelessExp;
         if (cfg.appleBleEnabled) flags |= kCrashModAppleBle;
+        if (cfg.twsRfcommEnabled) flags |= kCrashModTwsRfcomm;
     }
     if (cfg.popup.audio) flags |= kCrashModAudio;
     if (cfg.popup.media) flags |= kCrashModMedia;

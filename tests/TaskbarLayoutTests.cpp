@@ -342,6 +342,169 @@ void TestFullscreenZOrderDetection() {
     }
 }
 
+void TestToastPlacementAndAnchorFallback() {
+    const RectI mon{0, 0, 1920, 1032};
+    const int toastW = 308;
+    const int toastH = 106;
+    const int gap = 10;
+    const int margin = 12;
+
+    // 1. Right-placed capsule: toast aligns right edges directly above capsule.
+    const RectI rightCap{1350, 1036, 1610, 1076};
+    const RectI rRight = ComputeToastRect(rightCap, mon, toastW, toastH, gap, margin);
+    Expect(rRight.right == rightCap.right && rRight.Width() == toastW && rRight.Height() == toastH,
+           "Toast aligns right edge with right-side capsule without shrinking");
+    Expect(rRight.bottom <= rightCap.top - gap && rRight.bottom <= mon.bottom - margin,
+           "Toast sits cleanly above right-side capsule inside monitor bounds");
+
+    // 2. Left-placed capsule: aligns left edge instead of clipping off screen left.
+    const RectI leftCap{12, 1036, 220, 1076};
+    const RectI rLeft = ComputeToastRect(leftCap, mon, toastW, toastH, gap, margin);
+    Expect(rLeft.left == leftCap.left && rLeft.Width() == toastW && rLeft.Height() == toastH,
+           "Toast aligns left edge with left-side capsule without shrinking");
+
+    // 3. Momentarily hidden capsule: ResolveToastAnchor preserves lastVisibleCapsuleRect & 144 DPI
+    //    instead of falling back to far-right corner at 96 DPI.
+    ToastAnchorInput in{};
+    in.liveCapsuleRect = {};
+    in.lastVisibleCapsuleRect = rightCap;
+    in.liveMonitorRect = RectI{0, 0, 1920, 1080};
+    in.liveTaskbarRect = RectI{0, 1032, 1920, 1080};
+    in.liveDpi = 0;
+    in.lastVisibleDpi = 144;
+    in.fallbackWorkArea = RectI{0, 0, 1920, 1032};
+    in.fallbackDpi = 96;
+    const ToastAnchorResolved res = ResolveToastAnchor(in);
+    Expect(res.anchorRect.left == rightCap.left && res.anchorRect.right == rightCap.right,
+           "Hidden capsule falls back to lastVisibleCapsuleRect instead of far-right corner");
+    Expect(res.dpi == 144, "Hidden capsule preserves lastVisibleDpi (144) instead of shrinking to 96");
+    Expect(res.monitorRect.bottom == 1032, "Monitor rect subtracts bottom taskbar cleanly");
+
+    // 4. Both live and lastVisible empty: falls back to cached anchor + cached DPI.
+    ToastAnchorInput in2{};
+    in2.cachedAnchorRect = rightCap;
+    in2.cachedMonitorRect = mon;
+    in2.cachedDpi = 120;
+    in2.fallbackWorkArea = mon;
+    in2.fallbackDpi = 96;
+    const ToastAnchorResolved res2 = ResolveToastAnchor(in2);
+    Expect(res2.anchorRect.right == rightCap.right && res2.dpi == 120,
+           "Cached anchor & DPI survive temporary layout reset");
+}
+
+void TestSettingsWindowSmartPlacementAndSavedBounds() {
+    const RectI desktopWa{0, 0, 1920, 1032};
+
+    // 1. Right-side popup on 1920x1080 -> Settings opens cleanly to the LEFT with zero overlap.
+    {
+        SettingsPlacementInput pin{};
+        pin.workArea = desktopWa;
+        pin.defaultW = 840;
+        pin.defaultH = 620;
+        pin.minW = 700;
+        pin.minH = 520;
+        pin.gapPx = 12;
+        pin.marginPx = 12;
+        pin.hasPopup = true;
+        pin.popupRect = RectI{1496, 380, 1896, 1020};
+        const auto res = ComputeSettingsWindowRect(pin);
+        Expect(!res.usedSavedBounds, "Default placement does not mark usedSavedBounds");
+        Expect(res.rect.Width() == 840 && res.rect.Height() == 620, "Full default size fits on 1080p");
+        Expect(res.rect.right == pin.popupRect.left - pin.gapPx,
+               "Settings opens directly to the left of right-side popup with exact gap");
+        Expect(res.rect.left >= desktopWa.left + pin.marginPx, "Settings stays inside left margin");
+    }
+
+    // 2. Left-side popup on 1920x1080 -> Settings opens cleanly to the RIGHT with zero overlap.
+    {
+        SettingsPlacementInput pin{};
+        pin.workArea = desktopWa;
+        pin.defaultW = 840;
+        pin.defaultH = 620;
+        pin.minW = 700;
+        pin.minH = 520;
+        pin.gapPx = 12;
+        pin.marginPx = 12;
+        pin.hasPopup = true;
+        pin.popupRect = RectI{16, 380, 416, 1020};
+        const auto res = ComputeSettingsWindowRect(pin);
+        Expect(res.rect.left == pin.popupRect.right + pin.gapPx,
+               "Settings opens directly to the right of left-side popup with exact gap");
+        Expect(res.rect.right <= desktopWa.right - pin.marginPx, "Settings stays inside right margin");
+    }
+
+    // 3. Compact laptop screen (1366x720 work area, 400px popup on right) -> narrows cleanly to avoid overlap.
+    {
+        SettingsPlacementInput pin{};
+        pin.workArea = RectI{0, 0, 1366, 720};
+        pin.defaultW = 840;
+        pin.defaultH = 620;
+        pin.minW = 700;
+        pin.minH = 520;
+        pin.gapPx = 12;
+        pin.marginPx = 12;
+        pin.hasPopup = true;
+        pin.popupRect = RectI{950, 120, 1350, 708};
+        // spaceLeft = 950 - 12 - 12 = 926 >= 840, let's test tighter 1240px width where spaceLeft = 800
+        pin.workArea = RectI{0, 0, 1240, 720};
+        pin.popupRect = RectI{824, 120, 1224, 708}; // spaceLeft = 824 - 12 - 12 = 800 (between minW 700 and 840)
+        const auto res = ComputeSettingsWindowRect(pin);
+        Expect(res.rect.Width() == 800, "Laptop screen narrows Settings to 800px (>= minW) to avoid overlap");
+        Expect(res.rect.right == pin.popupRect.left - pin.gapPx, "Zero overlap with popup on laptop screen");
+    }
+
+    // 4. No popup open -> centered in workArea.
+    {
+        SettingsPlacementInput pin{};
+        pin.workArea = desktopWa;
+        pin.defaultW = 840;
+        pin.defaultH = 620;
+        pin.hasPopup = false;
+        const auto res = ComputeSettingsWindowRect(pin);
+        Expect(res.rect.left == (1920 - 840) / 2 && res.rect.top == (1032 - 620) / 2,
+               "Settings centers cleanly when popup is closed");
+    }
+
+    // 5. Saved manual bounds on a connected monitor are restored verbatim.
+    {
+        SettingsPlacementInput pin{};
+        pin.workArea = desktopWa;
+        pin.defaultW = 840;
+        pin.defaultH = 620;
+        pin.minW = 700;
+        pin.minH = 520;
+        pin.hasPopup = true;
+        pin.popupRect = RectI{1496, 380, 1896, 1020};
+        pin.savedBounds = SettingsWindowBounds{true, 220, 140, 910, 680};
+        pin.allWorkAreas = {desktopWa, RectI{1920, 0, 3840, 1040}};
+        const auto res = ComputeSettingsWindowRect(pin);
+        Expect(res.usedSavedBounds, "Valid saved bounds are restored");
+        Expect(res.rect.left == 220 && res.rect.top == 140 &&
+               res.rect.Width() == 910 && res.rect.Height() == 680,
+               "Saved position and size restored accurately");
+    }
+
+    // 6. Saved bounds on a disconnected second monitor fall back to smart side-by-side placement.
+    {
+        SettingsPlacementInput pin{};
+        pin.workArea = desktopWa;
+        pin.defaultW = 840;
+        pin.defaultH = 620;
+        pin.minW = 700;
+        pin.minH = 520;
+        pin.gapPx = 12;
+        pin.marginPx = 12;
+        pin.hasPopup = true;
+        pin.popupRect = RectI{1496, 380, 1896, 1020};
+        pin.savedBounds = SettingsWindowBounds{true, 2300, 150, 900, 650};
+        pin.allWorkAreas = {desktopWa};
+        const auto res = ComputeSettingsWindowRect(pin);
+        Expect(!res.usedSavedBounds, "Disconnected-monitor saved bounds are rejected");
+        Expect(res.rect.right == pin.popupRect.left - pin.gapPx,
+               "Rejected off-screen bounds fall back to smart side-by-side placement");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -354,6 +517,8 @@ int main() {
     TestMultiMonitorLayoutAndPopup();
     TestAutoHideAndShellFlyoutHelpers();
     TestFullscreenZOrderDetection();
+    TestToastPlacementAndAnchorFallback();
+    TestSettingsWindowSmartPlacementAndSavedBounds();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test(s) failed.\n";

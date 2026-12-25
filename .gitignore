@@ -16,6 +16,10 @@ config.local.json
 Thumbs.db
 .DS_Store
 
+# Node.js / Cloudflare Wrangler (collector/)
+node_modules/
+.wrangler/
+
 # Сборка C++ / CMake / MSVC / Visual Studio
 build/
 out/

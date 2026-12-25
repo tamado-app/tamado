@@ -96,6 +96,7 @@ std::string SerializeConfigJson(const UserConfig& cfg) {
         << "  \"capsule\": {\n"
         << "    \"singleRow\": " << cfg.capsule.singleRow << ",\n"
         << "    \"cpu\": " << cfg.capsule.cpu << ",\n"
+        << "    \"cpuTemp\": " << cfg.capsule.cpuTemp << ",\n"
         << "    \"ram\": " << cfg.capsule.ram << ",\n"
         << "    \"vram\": " << cfg.capsule.vram << ",\n"
         << "    \"gpuTemp\": " << cfg.capsule.gpuTemp << ",\n"
@@ -149,6 +150,10 @@ std::string SerializeConfigJson(const UserConfig& cfg) {
         << "  },\n"
         << "  \"autoStart\": " << cfg.autoStart << ",\n"
         << "  \"sensorPollPreset\": " << static_cast<int>(cfg.sensorPollPreset) << ",\n"
+        << "  \"cpuTemp\": {\n"
+        << "    \"external\": " << (cfg.cpuTempExternalEnabled ? "true" : "false") << ",\n"
+        << "    \"acpi\": " << (cfg.cpuTempAcpiEnabled ? "true" : "false") << "\n"
+        << "  },\n"
         << "  \"hiddenBatteryIds\": [";
     for (size_t i = 0; i < cfg.hiddenBatteryIds.size(); ++i) {
         if (i) oss << ", ";
@@ -188,6 +193,7 @@ std::string SerializeConfigJson(const UserConfig& cfg) {
         << "    \"wirelessExperimental\": " << (cfg.wirelessExperimentalEnabled ? "true" : "false") << ",\n"
         << "    \"pauseInFullscreen\": " << (cfg.batteryPauseInFullscreen ? "true" : "false") << ",\n"
         << "    \"appleBle\": " << (cfg.appleBleEnabled ? "true" : "false") << ",\n"
+        << "    \"twsRfcomm\": " << (cfg.twsRfcommEnabled ? "true" : "false") << ",\n"
         << "    \"lowThreshold\": " << cfg.batteryLowThreshold << ",\n"
         << "    \"pollPreset\": " << static_cast<int>(cfg.batteryPollPreset) << ",\n"
         << "    \"forecastEnabled\": " << (cfg.batteryForecastEnabled ? "true" : "false") << "\n"
@@ -223,6 +229,9 @@ std::string SerializeConfigJson(const UserConfig& cfg) {
         << "    \"checkDaily\": " << (cfg.checkUpdatesDaily ? "true" : "false") << ",\n"
         << "    \"lastCheckUnix\": " << cfg.lastUpdateCheckUnix << "\n"
         << "  },\n"
+        << "  \"hwReport\": {\n"
+        << "    \"autoUnknown\": " << (cfg.hwReportAutoUnknown ? "true" : "false") << "\n"
+        << "  },\n"
         << "  \"notifications\": {\n"
         << "    \"enabled\": " << (cfg.notifications.enabled ? "true" : "false") << ",\n"
         << "    \"muteInFullscreen\": " << (cfg.notifications.muteInFullscreen ? "true" : "false") << ",\n"
@@ -238,6 +247,13 @@ std::string SerializeConfigJson(const UserConfig& cfg) {
         << "    \"toggleMic\": \"" << EscapeJsonString(cfg.hotkeys.toggleMic) << "\",\n"
         << "    \"cycleAudioOutput\": \"" << EscapeJsonString(cfg.hotkeys.cycleAudioOutput) << "\",\n"
         << "    \"toggleFocus\": \"" << EscapeJsonString(cfg.hotkeys.toggleFocus) << "\"\n"
+        << "  },\n"
+        << "  \"settingsWindow\": {\n"
+        << "    \"hasPosition\": " << (cfg.settingsWindowBounds.hasPosition ? "true" : "false") << ",\n"
+        << "    \"x\": " << cfg.settingsWindowBounds.x << ",\n"
+        << "    \"y\": " << cfg.settingsWindowBounds.y << ",\n"
+        << "    \"width\": " << cfg.settingsWindowBounds.width << ",\n"
+        << "    \"height\": " << cfg.settingsWindowBounds.height << "\n"
         << "  },\n"
         << "  \"timers\": {\n"
         << "    \"keepAwakeShowInCapsule\": " << (cfg.keepAwakeShowInCapsule ? "true" : "false") << ",\n"
@@ -364,6 +380,7 @@ bool ParseConfigJson(const std::string& jsonUtf8, UserConfig& outCfg) {
     const auto& capsule = Field(rootJson, "capsule");
     ReadBool(capsule, "singleRow", parsed.capsule.singleRow);
     ReadBool(capsule, "cpu", parsed.capsule.cpu);
+    ReadBool(capsule, "cpuTemp", parsed.capsule.cpuTemp);
     ReadBool(capsule, "ram", parsed.capsule.ram);
     ReadBool(capsule, "vram", parsed.capsule.vram);
     ReadBool(capsule, "gpuTemp", parsed.capsule.gpuTemp);
@@ -444,6 +461,9 @@ bool ParseConfigJson(const std::string& jsonUtf8, UserConfig& outCfg) {
     }
     ReadBool(rootJson, "autoStart", parsed.autoStart);
     parsed.sensorPollPreset = ReadEnum(rootJson, "sensorPollPreset", parsed.sensorPollPreset, SensorPollPreset::Fast);
+    const auto& cpuTempObj = Field(rootJson, "cpuTemp");
+    ReadBool(cpuTempObj, "external", parsed.cpuTempExternalEnabled);
+    ReadBool(cpuTempObj, "acpi", parsed.cpuTempAcpiEnabled);
 
     const auto& hidden = Field(rootJson, "hiddenBatteryIds");
     if (hidden.IsArray()) {
@@ -584,6 +604,7 @@ bool ParseConfigJson(const std::string& jsonUtf8, UserConfig& outCfg) {
     ReadBool(battery, "wirelessExperimental", parsed.wirelessExperimentalEnabled);
     ReadBool(battery, "pauseInFullscreen", parsed.batteryPauseInFullscreen);
     ReadBool(battery, "appleBle", parsed.appleBleEnabled);
+    ReadBool(battery, "twsRfcomm", parsed.twsRfcommEnabled);
     ReadRange(battery, "lowThreshold", 5, 50, parsed.batteryLowThreshold);
     parsed.batteryPollPreset = ReadEnum(battery, "pollPreset", parsed.batteryPollPreset, BatteryPollPreset::Fast);
     ReadBool(battery, "forecastEnabled", parsed.batteryForecastEnabled);
@@ -603,6 +624,9 @@ bool ParseConfigJson(const std::string& jsonUtf8, UserConfig& outCfg) {
             parsed.lastUpdateCheckUnix = static_cast<int64_t>(std::llround(num));
         }
     }
+
+    const auto& hwRep = Field(rootJson, "hwReport");
+    ReadBool(hwRep, "autoUnknown", parsed.hwReportAutoUnknown);
 
     const auto& notif = Field(rootJson, "notifications");
     ReadBool(notif, "enabled", parsed.notifications.enabled);
@@ -631,6 +655,22 @@ bool ParseConfigJson(const std::string& jsonUtf8, UserConfig& outCfg) {
     readHotkey("toggleMic", parsed.hotkeys.toggleMic);
     readHotkey("cycleAudioOutput", parsed.hotkeys.cycleAudioOutput);
     readHotkey("toggleFocus", parsed.hotkeys.toggleFocus);
+
+    const auto& sw = Field(rootJson, "settingsWindow");
+    if (sw.IsObject()) {
+        bool hasPos = false;
+        ReadBool(sw, "hasPosition", hasPos);
+        int sx = 0, sy = 0, swW = 0, swH = 0;
+        ReadRange(sw, "x", -32768, 32768, sx);
+        ReadRange(sw, "y", -32768, 32768, sy);
+        ReadRange(sw, "width", 0, 16384, swW);
+        ReadRange(sw, "height", 0, 16384, swH);
+        if (hasPos && swW >= 300 && swH >= 200) {
+            parsed.settingsWindowBounds = {true, sx, sy, swW, swH};
+        } else {
+            parsed.settingsWindowBounds = {};
+        }
+    }
 
     const auto& timers = Field(rootJson, "timers");
     ReadBool(timers, "keepAwakeShowInCapsule", parsed.keepAwakeShowInCapsule);
@@ -669,6 +709,7 @@ std::string ExportConfigJson(const UserConfig& cfg) {
     sanitized.autoStart = false;
     sanitized.lastUpdateCheckUnix = 0;
     sanitized.notifications.dismissedUpdateVersion.clear();
+    sanitized.settingsWindowBounds = {};
     std::string body = SerializeConfigJson(sanitized);
     const size_t openBrace = body.find('{');
     if (openBrace == std::string::npos) return body;
@@ -702,6 +743,7 @@ bool ImportConfigJson(const std::string& jsonUtf8, UserConfig& outCfg, bool pres
     const bool prevAutoStart = outCfg.autoStart;
     const int64_t prevUpdateCheck = outCfg.lastUpdateCheckUnix;
     const std::string prevDismissedUpdate = outCfg.notifications.dismissedUpdateVersion;
+    const SettingsWindowBounds prevSettingsBounds = outCfg.settingsWindowBounds;
     UserConfig imported;
     if (!ParseConfigJson(jsonUtf8, imported)) {
         return false;
@@ -711,6 +753,7 @@ bool ImportConfigJson(const std::string& jsonUtf8, UserConfig& outCfg, bool pres
     }
     imported.lastUpdateCheckUnix = prevUpdateCheck;
     imported.notifications.dismissedUpdateVersion = prevDismissedUpdate;
+    imported.settingsWindowBounds = prevSettingsBounds;
     outCfg = std::move(imported);
     return true;
 }

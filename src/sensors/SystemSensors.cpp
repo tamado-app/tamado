@@ -214,6 +214,7 @@ void SystemSensorsMonitor::Shutdown() {
     hybridBusyPrevMs_ = 0;
     d3dkmtTempMisses_ = 0;
     vendorTemp_.ForgetFailures();  // a working vendor library stays loaded (see GpuVendorTemp)
+    cpuTemp_.Shutdown();
     gpuInventory_ = {};
     hasPrevCpu_ = false;
     hasPrevNet_ = false;
@@ -768,6 +769,10 @@ int SystemSensorsMonitor::ProbeVendorGpuTemp(std::wstring& source) {
     return IsPlausibleGpuTempC(t) ? t : -1;
 }
 
+CpuTempProbeDiagnostics SystemSensorsMonitor::ProbeCpuTemp(bool enableExternal, bool enableAcpi) {
+    return cpuTemp_.ProbeOnce(enableExternal, enableAcpi, last_.cpuPercent);
+}
+
 void SystemSensorsMonitor::SampleTopProcesses(SystemSensorsSnapshot& out) {
     out.topCpu.clear();
     out.topRam.clear();
@@ -835,8 +840,21 @@ SystemSensorsSnapshot SystemSensorsMonitor::Sample(const SensorSampleMask& mask,
         snap.cpuPercent = SampleCpu();
     } else {
         if (cpuPdhInitialized_) CloseCpuPdh();
-        hasPrevCpu_ = false;
+        if (!mask.cpuTemp) hasPrevCpu_ = false;
         snap.cpuPercent = -1;
+    }
+
+    if (mask.cpuTemp && (mask.cpuTempExternal || mask.cpuTempAcpi)) {
+        const int cpuForAcpi = snap.cpuPercent >= 0 ? snap.cpuPercent : (mask.cpuTempAcpi ? SampleCpuFallback() : -1);
+        const CpuTempReading cpuT = cpuTemp_.Sample(mask.cpuTempExternal, mask.cpuTempAcpi, cpuForAcpi);
+        snap.cpuTempC = cpuT.tempC;
+        snap.cpuTempSource = cpuT.source;
+        snap.cpuTempIsAcpi = cpuT.isAcpiPlatform;
+    } else {
+        cpuTemp_.ReleaseHandles();
+        snap.cpuTempC = -1;
+        snap.cpuTempSource = CpuTempSource::None;
+        snap.cpuTempIsAcpi = false;
     }
 
     if (mask.ram) {
@@ -901,6 +919,9 @@ SystemSensorsSnapshot SystemSensorsMonitor::SampleFast() {
 SystemSensorsSnapshot SystemSensorsMonitor::SampleFull(bool includeTopProcesses) {
     SensorSampleMask mask{};
     mask.cpu = true;
+    mask.cpuTemp = true;
+    mask.cpuTempExternal = true;
+    mask.cpuTempAcpi = true;
     mask.ram = true;
     mask.vram = true;
     mask.gpu = true;

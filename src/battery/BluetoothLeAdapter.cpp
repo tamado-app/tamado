@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <condition_variable>
 #include <ctime>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -100,6 +101,60 @@ bool TryReadBleChargingStatus(
     return false;
 }
 
+std::wstring ReadZmkServiceLabel(
+    const GattCharacteristic& ch,
+    size_t index,
+    size_t total,
+    const std::atomic<bool>& stopFlag) {
+    static constexpr winrt::guid kUserDescriptionUuid{
+        0x00002901, 0x0000, 0x1000, {0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB}};
+    static constexpr winrt::guid kPresentationFormatUuid{
+        0x00002904, 0x0000, 0x1000, {0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB}};
+
+    std::wstring userDesc;
+    uint16_t formatDesc = 0;
+    try {
+        auto descOpt = AwaitWithTimeout(
+            ch.GetDescriptorsForUuidAsync(kUserDescriptionUuid, BluetoothCacheMode::Cached), 500, stopFlag);
+        if (descOpt.has_value() && *descOpt && descOpt->Status() == GattCommunicationStatus::Success &&
+            descOpt->Descriptors().Size() > 0) {
+            auto rdOpt = AwaitWithTimeout(
+                descOpt->Descriptors().GetAt(0).ReadValueAsync(BluetoothCacheMode::Cached), 800, stopFlag);
+            if (rdOpt.has_value() && *rdOpt && rdOpt->Status() == GattCommunicationStatus::Success) {
+                std::vector<uint8_t> bytes;
+                if (ReadBufferBytes(rdOpt->Value(), bytes)) {
+                    const std::string utf8(bytes.begin(), bytes.end());
+                    const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+                    if (needed > 0) {
+                        userDesc.resize(static_cast<size_t>(needed));
+                        MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), userDesc.data(), needed);
+                    }
+                }
+            }
+        }
+    } catch (...) {
+    }
+    if (userDesc.empty()) {
+        try {
+            auto fmtOpt = AwaitWithTimeout(
+                ch.GetDescriptorsForUuidAsync(kPresentationFormatUuid, BluetoothCacheMode::Cached), 500, stopFlag);
+            if (fmtOpt.has_value() && *fmtOpt && fmtOpt->Status() == GattCommunicationStatus::Success &&
+                fmtOpt->Descriptors().Size() > 0) {
+                auto rdOpt = AwaitWithTimeout(
+                    fmtOpt->Descriptors().GetAt(0).ReadValueAsync(BluetoothCacheMode::Cached), 800, stopFlag);
+                if (rdOpt.has_value() && *rdOpt && rdOpt->Status() == GattCommunicationStatus::Success) {
+                    std::vector<uint8_t> bytes;
+                    if (ReadBufferBytes(rdOpt->Value(), bytes) && bytes.size() >= 7) {
+                        formatDesc = static_cast<uint16_t>(bytes[5]) | (static_cast<uint16_t>(bytes[6]) << 8);
+                    }
+                }
+            }
+        } catch (...) {
+        }
+    }
+    return FormatZmkPartLabel(userDesc, formatDesc, index, total);
+}
+
 std::wstring PropertyToContainerId(const winrt::Windows::Foundation::IInspectable& prop) {
     if (!prop) return {};
     try {
@@ -140,6 +195,7 @@ bool PropertyToBool(const winrt::Windows::Foundation::IInspectable& prop) {
 struct BluetoothLeAdapter::Impl {
     struct Subscription {
         std::wstring devId;
+        uint16_t serviceHandle = 0;
         BluetoothLEDevice device{nullptr};
         GattDeviceService service{nullptr};
         GattCharacteristic characteristic{nullptr};
@@ -148,51 +204,99 @@ struct BluetoothLeAdapter::Impl {
 
     std::mutex subMutex;
     std::vector<Subscription> subs;
+    // Persistent per-device ZMK multi-battery map keyed by GATT service AttributeHandle.
+    // Shared between periodic Query() and live ValueChanged callbacks so halves stay in sync.
+    std::map<std::wstring, std::map<uint16_t, BatteryPart>> zmkPartsByDev;
 
-    bool HasSubscription(const std::wstring& devId) {
+    bool HasSubscription(const std::wstring& devId, uint16_t serviceHandle) {
         std::lock_guard<std::mutex> lk(subMutex);
         for (const auto& s : subs) {
-            if (s.devId == devId) return true;
+            if (s.devId == devId && s.serviceHandle == serviceHandle) return true;
         }
         return false;
     }
 
-    void PruneDisconnected(const std::unordered_set<std::wstring>& connectedIds) {
+    std::vector<BatteryPart> UpdateZmkPart(const std::wstring& devId, uint16_t handle, const BatteryPart& part) {
         std::lock_guard<std::mutex> lk(subMutex);
-        for (auto it = subs.begin(); it != subs.end();) {
-            if (connectedIds.find(it->devId) == connectedIds.end()) {
-                try {
-                    if (it->characteristic && it->token.value != 0) {
-                        it->characteristic.ValueChanged(it->token);
-                    }
-                    if (it->service) it->service.Close();
-                    if (it->device) it->device.Close();
-                } catch (...) {
-                }
-                it = subs.erase(it);
-            } else {
-                ++it;
-            }
+        auto& byHandle = zmkPartsByDev[devId];
+        byHandle[handle] = part;
+        std::vector<BatteryPart> out;
+        out.reserve(byHandle.size());
+        for (const auto& [h, p] : byHandle) {
+            out.push_back(p);
         }
+        return out;
     }
 
-    void ClearAll() {
-        std::lock_guard<std::mutex> lk(subMutex);
-        for (auto& s : subs) {
+    static void CloseSubscriptionsBatch(std::vector<Subscription>& batch) {
+        if (batch.empty()) return;
+        for (auto& s : batch) {
             try {
                 if (s.characteristic && s.token.value != 0) {
                     s.characteristic.ValueChanged(s.token);
+                    s.token.value = 0;
                 }
-                if (s.service) s.service.Close();
-                if (s.device) s.device.Close();
             } catch (...) {
             }
         }
-        subs.clear();
+        // Let in-flight WinRT callbacks drain across Modern Standby transitions before closing services.
+        Sleep(100);
+        for (auto& s : batch) {
+            try {
+                if (s.service) s.service.Close();
+            } catch (...) {
+            }
+        }
+        std::unordered_set<void*> closedDevs;
+        for (auto& s : batch) {
+            try {
+                if (s.device) {
+                    void* abi = winrt::get_abi(s.device);
+                    if (closedDevs.insert(abi).second) {
+                        s.device.Close();
+                    }
+                }
+            } catch (...) {
+            }
+        }
+        batch.clear();
+    }
+
+    void PruneDisconnected(const std::unordered_set<std::wstring>& connectedIds) {
+        std::vector<Subscription> toClose;
+        {
+            std::lock_guard<std::mutex> lk(subMutex);
+            for (auto it = subs.begin(); it != subs.end();) {
+                if (connectedIds.find(it->devId) == connectedIds.end()) {
+                    toClose.push_back(std::move(*it));
+                    it = subs.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            for (auto it = zmkPartsByDev.begin(); it != zmkPartsByDev.end();) {
+                if (connectedIds.find(it->first) == connectedIds.end()) {
+                    it = zmkPartsByDev.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        CloseSubscriptionsBatch(toClose);
+    }
+
+    void ClearAll() {
+        std::vector<Subscription> toClose;
+        {
+            std::lock_guard<std::mutex> lk(subMutex);
+            toClose.swap(subs);
+            zmkPartsByDev.clear();
+        }
+        CloseSubscriptionsBatch(toClose);
     }
 };
 
-BluetoothLeAdapter::BluetoothLeAdapter() : impl_(std::make_unique<Impl>()) {}
+BluetoothLeAdapter::BluetoothLeAdapter() : impl_(std::make_shared<Impl>()) {}
 
 BluetoothLeAdapter::~BluetoothLeAdapter() {
     ClearSubscriptions();
@@ -277,7 +381,6 @@ std::vector<BatteryReading> BluetoothLeAdapter::Query(
             } catch (...) {
             }
             bool keepDevOpen = false;
-            GattDeviceService keptSvc{nullptr};
 
             try {
                 auto svcOpt = AwaitWithTimeout(
@@ -291,69 +394,101 @@ std::vector<BatteryReading> BluetoothLeAdapter::Query(
 
                 if (svcOpt.has_value() && *svcOpt && svcOpt->Status() == GattCommunicationStatus::Success &&
                     svcOpt->Services().Size() > 0) {
-                    GattDeviceService svc = svcOpt->Services().GetAt(0);
-                    auto charsOpt = AwaitWithTimeout(
-                        svc.GetCharacteristicsForUuidAsync(GattCharacteristicUuids::BatteryLevel(), BluetoothCacheMode::Uncached),
-                        2500, stopFlag);
-                    if (charsOpt.has_value() && *charsOpt && charsOpt->Status() == GattCommunicationStatus::Success &&
-                        charsOpt->Characteristics().Size() > 0) {
-                        GattCharacteristic ch = charsOpt->Characteristics().GetAt(0);
-                        auto readOpt = AwaitWithTimeout(
-                            ch.ReadValueAsync(BluetoothCacheMode::Uncached), 2500, stopFlag);
-                        if (readOpt.has_value() && *readOpt && readOpt->Status() == GattCommunicationStatus::Success) {
-                            const int pct = ExtractBatteryPercent(readOpt->Value());
+                    const uint32_t svcCount = svcOpt->Services().Size();
+                    const bool isMulti = (svcCount > 1);
+                    std::vector<BatteryPart> zmkParts;
+
+                    for (uint32_t si = 0; si < svcCount; ++si) {
+                        if (stopFlag.load()) break;
+                        GattDeviceService svc = svcOpt->Services().GetAt(si);
+                        const uint16_t svcHandle = svc.AttributeHandle();
+                        bool keepSvcOpen = false;
+
+                        auto charsOpt = AwaitWithTimeout(
+                            svc.GetCharacteristicsForUuidAsync(GattCharacteristicUuids::BatteryLevel(), BluetoothCacheMode::Uncached),
+                            2500, stopFlag);
+                        if (charsOpt.has_value() && *charsOpt && charsOpt->Status() == GattCommunicationStatus::Success &&
+                            charsOpt->Characteristics().Size() > 0) {
+                            GattCharacteristic ch = charsOpt->Characteristics().GetAt(0);
+                            int pct = -1;
+                            auto readOpt = AwaitWithTimeout(
+                                ch.ReadValueAsync(BluetoothCacheMode::Uncached), 2500, stopFlag);
+                            if (readOpt.has_value() && *readOpt && readOpt->Status() == GattCommunicationStatus::Success) {
+                                pct = ExtractBatteryPercent(readOpt->Value());
+                            }
+
+                            // Optional standard GATT charging status (0x2BED Battery Level Status > 0x2A1A Battery Power State)
+                            bool bleCharging = false;
+                            TryReadBleChargingStatus(svc, stopFlag, bleCharging);
+
+                            std::wstring partLabel;
+                            if (isMulti) {
+                                partLabel = ReadZmkServiceLabel(ch, si, svcCount, stopFlag);
+                            }
+
                             if (pct >= 0) {
-                                reading.percent = pct;
-                                reading.accuracy = BatteryAccuracy::Exact;
-                                reading.updatedAtUnixSec = nowSec;
-                                reading.hasBatteryReport = true;
+                                if (isMulti) {
+                                    zmkParts = impl_->UpdateZmkPart(devId, svcHandle, BatteryPart{partLabel, pct, bleCharging});
+                                } else {
+                                    zmkParts = {BatteryPart{L"", pct, bleCharging}};
+                                }
+                            }
+
+                            // Подписываемся на ValueChanged, если поддерживается Notify и ещё не подписаны
+                            const auto cProps = ch.CharacteristicProperties();
+                            const bool canNotify = (static_cast<uint32_t>(cProps) &
+                                                    static_cast<uint32_t>(GattCharacteristicProperties::Notify)) != 0;
+                            if (canNotify && onLiveUpdate && !impl_->HasSubscription(devId, svcHandle)) {
+                                BatteryReading templateReading = reading;
+                                std::weak_ptr<Impl> weakImpl = impl_;
+                                auto token = ch.ValueChanged([templateReading, onLiveUpdate, weakImpl, devId, svcHandle, isMulti, partLabel, bleCharging](
+                                    const GattCharacteristic&, const GattValueChangedEventArgs& args) mutable {
+                                    const int livePct = ExtractBatteryPercent(args.CharacteristicValue());
+                                    if (livePct < 0) return;
+                                    auto locked = weakImpl.lock();
+                                    if (!locked) return;
+                                    templateReading.updatedAtUnixSec = static_cast<int64_t>(std::time(nullptr));
+                                    templateReading.isConnected = true;
+                                    if (isMulti) {
+                                        const auto allParts = locked->UpdateZmkPart(
+                                            devId, svcHandle, BatteryPart{partLabel, livePct, bleCharging});
+                                        ApplyZmkParts(templateReading, allParts);
+                                    } else {
+                                        templateReading.percent = livePct;
+                                        templateReading.accuracy = BatteryAccuracy::Exact;
+                                        templateReading.hasBatteryReport = true;
+                                    }
+                                    onLiveUpdate(templateReading);
+                                });
+
+                                auto cccdOpt = AwaitWithTimeout(
+                                    ch.WriteClientCharacteristicConfigurationDescriptorAsync(
+                                        GattClientCharacteristicConfigurationDescriptorValue::Notify),
+                                    1500, stopFlag);
+                                if (cccdOpt.has_value() && *cccdOpt == GattCommunicationStatus::Success) {
+                                    std::lock_guard<std::mutex> lk(impl_->subMutex);
+                                    impl_->subs.push_back(Impl::Subscription{devId, svcHandle, bleDev, svc, ch, token});
+                                    keepSvcOpen = true;
+                                    keepDevOpen = true;
+                                } else {
+                                    try {
+                                        ch.ValueChanged(token);
+                                    } catch (...) {
+                                    }
+                                }
                             }
                         }
-
-                        // Optional standard GATT charging status (0x2BED Battery Level Status / 0x2A1A Battery Power State)
-                        bool bleCharging = false;
-                        if (TryReadBleChargingStatus(svc, stopFlag, bleCharging)) {
-                            reading.isCharging = bleCharging;
-                        }
-
-                        // Подписываемся на ValueChanged, если поддерживается Notify и ещё не подписаны
-                        const auto cProps = ch.CharacteristicProperties();
-                        const bool canNotify = (static_cast<uint32_t>(cProps) &
-                                                static_cast<uint32_t>(GattCharacteristicProperties::Notify)) != 0;
-                        if (canNotify && onLiveUpdate && !impl_->HasSubscription(devId)) {
-                            BatteryReading templateReading = reading;
-                            auto token = ch.ValueChanged([templateReading, onLiveUpdate](
-                                const GattCharacteristic&, const GattValueChangedEventArgs& args) mutable {
-                                const int pct = ExtractBatteryPercent(args.CharacteristicValue());
-                                if (pct >= 0) {
-                                    templateReading.percent = pct;
-                                    templateReading.accuracy = BatteryAccuracy::Exact;
-                                    templateReading.updatedAtUnixSec = static_cast<int64_t>(std::time(nullptr));
-                                    templateReading.hasBatteryReport = true;
-                                    templateReading.isConnected = true;
-                                    onLiveUpdate(templateReading);
-                                }
-                            });
-
-                            auto cccdOpt = AwaitWithTimeout(
-                                ch.WriteClientCharacteristicConfigurationDescriptorAsync(
-                                    GattClientCharacteristicConfigurationDescriptorValue::Notify),
-                                1500, stopFlag);
-                            if (cccdOpt.has_value() && *cccdOpt == GattCommunicationStatus::Success) {
-                                std::lock_guard<std::mutex> lk(impl_->subMutex);
-                                impl_->subs.push_back(Impl::Subscription{devId, bleDev, svc, ch, token});
-                                keepDevOpen = true;
-                                keptSvc = svc;
-                            } else {
-                                try {
-                                    ch.ValueChanged(token);
-                                } catch (...) {
-                                }
+                        if (!keepSvcOpen && svc) {
+                            try {
+                                svc.Close();
+                            } catch (...) {
                             }
                         }
                     }
-                    if (!keepDevOpen && svc) {
-                        svc.Close();
+
+                    if (!zmkParts.empty()) {
+                        reading.updatedAtUnixSec = nowSec;
+                        ApplyZmkParts(reading, zmkParts);
                     }
                 }
             } catch (...) {

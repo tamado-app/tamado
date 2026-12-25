@@ -452,6 +452,53 @@ void TestProfiles() {
                !pc.IsClaimed(0x1234, 0x0002),
            "Claim: owner lookup");
 
+    // Logitech BLE HID-over-GATT (0xFF43:0x0202 + fallback 0xFF43 with Report ID 0x11) vs wired USB 0xFF43 & legacy bridges.
+    auto makeLogiBle = [](uint16_t pid, uint16_t usage, uint16_t inLen, uint16_t outLen, bool bt, bool has11) {
+        auto c = Col(0x046D, pid, 0xFF43, usage, inLen, outLen);
+        c.bluetooth = bt;
+        c.bluetoothLe = bt;
+        if (has11) {
+            c.inputReportIds = {0x11};
+            c.outputReportIds = {0x11};
+        } else {
+            c.inputReportIds = {0x10};
+            c.outputReportIds = {0x10};
+        }
+        return c;
+    };
+    std::vector<HidCollectionInfo> logiBleCols = {
+        makeLogiBle(0xB034, 0x0202, 20, 20, true, true),   // 0 MX Master 3S BLE (20/20)
+        makeLogiBle(0xB037, 0x0202, 64, 64, true, true),   // 1 MX Anywhere 3S BLE (multi-report with 0x11)
+        makeLogiBle(0xB369, 0x0204, 20, 20, true, true),   // 2 fallback 0xFF43 BLE with Report ID 0x11
+        makeLogiBle(0xC33C, 0x0602, 20, 20, false, true),  // 3 wired USB G513 0xFF43 -> must NOT match
+        makeLogiBle(0xC70E, 0x0202, 20, 20, true, true),   // 4 legacy USB BT bridge C70A..C71F -> must NOT match
+        makeLogiBle(0xB034, 0x0202, 20, 20, true, false),  // 5 missing Report ID 0x11 -> must NOT match
+    };
+    PollContext ctxBle;
+    const auto aBle = AssignCollections(logiBleCols, profiles, ctxBle);
+    auto famBle = [&](size_t i) {
+        const auto* p = AssignedProfile(aBle, i);
+        return p ? p->family : ProtocolFamily::None;
+    };
+    Expect(famBle(0) == ProtocolFamily::LogitechHidpp && AssignedProfile(aBle, 0)->id == "logitech_hidpp_ble",
+           "Profiles: MX Master 3S BLE 0xFF43:0x0202 matches logitech_hidpp_ble");
+    Expect(famBle(1) == ProtocolFamily::LogitechHidpp && AssignedProfile(aBle, 1)->id == "logitech_hidpp_ble",
+           "Profiles: multi-report BLE 0xFF43:0x0202 with Report ID 0x11 matches");
+    Expect(famBle(2) == ProtocolFamily::LogitechHidpp && AssignedProfile(aBle, 2)->id == "logitech_hidpp_ble_fallback",
+           "Profiles: fallback BLE 0xFF43 with Report ID 0x11 matches");
+    Expect(famBle(3) == ProtocolFamily::None, "Profiles: wired USB 0xFF43 Logitech is excluded from BLE HID++");
+    Expect(famBle(4) == ProtocolFamily::None, "Profiles: legacy 046D:C70E USB BT bridge is excluded");
+    Expect(famBle(5) == ProtocolFamily::None, "Profiles: BLE 0xFF43 without Report ID 0x11 is excluded");
+
+    int pMi = -1, pCol = -1;
+    bool pBt = false, pBle = false;
+    ParseHidPathParts(L"\\\\?\\hid#{00001812-0000-1000-8000-00805f9b34fb}_dev_vid&02046d_pid&b034&col03#...",
+                      pMi, pCol, pBt, &pBle);
+    Expect(pBt && pBle && pCol == 3, "ParseHidPathParts identifies HID-over-GATT 0x1812 as BLE");
+    ParseHidPathParts(L"\\\\?\\hid#{00001124-0000-1000-8000-00805f9b34fb}_vid&0002054c_pid&0ce6#...",
+                      pMi, pCol, pBt, &pBle);
+    Expect(pBt && !pBle, "ParseHidPathParts keeps Classic BT 0x1124 distinct from BLE");
+
     // device_profiles.json
     const std::string json = R"({"schema_version":1,
       "profiles":[
@@ -651,6 +698,121 @@ void TestDiagnostics() {
            "BLE GATT: custom vendor 128-bit UUID formats as lowercase canonical string");
 }
 
+void TestV13Step2SafetyAndHeuristic() {
+    // 1. 5-step USB HID filter: UPS VIDs, system battery class/ACPI, Power Device 0x84/0x85
+    const auto builtIn = BuiltinDeviceProfiles();
+    PollContext ctx;
+    auto makeBattCol = [](uint16_t vid, uint16_t pid, uint16_t up, bool sysBatt = false) {
+        HidCollectionInfo c = Col(vid, pid, up, 0x0001, 8, 0);
+        HidBatteryUsage bu;
+        bu.kind = HidReportKind::Input;
+        bu.usagePage = 0x06;
+        bu.usage = 0x20;
+        c.batteryUsages.push_back(bu);
+        c.isSystemBattery = sysBatt;
+        return c;
+    };
+    Expect(IsStandardHidCandidate(makeBattCol(0x1234, 0x5678, 0x0001), ctx, builtIn),
+           "StdHid: regular peripheral battery is accepted");
+    Expect(!IsStandardHidCandidate(makeBattCol(0x051D, 0x0002, 0x0001), ctx, builtIn),
+           "StdHid: APC UPS (051D) rejected");
+    Expect(!IsStandardHidCandidate(makeBattCol(0x0764, 0x0501, 0x0001), ctx, builtIn),
+           "StdHid: CyberPower UPS (0764) rejected");
+    Expect(!IsStandardHidCandidate(makeBattCol(0x0463, 0xFFFF, 0x0001), ctx, builtIn),
+           "StdHid: Eaton UPS (0463) rejected");
+    Expect(!IsStandardHidCandidate(makeBattCol(0x10AF, 0x0001, 0x0001), ctx, builtIn),
+           "StdHid: Liebert UPS (10AF) rejected");
+    Expect(!IsStandardHidCandidate(makeBattCol(0x1234, 0x5678, 0x0001, true), ctx, builtIn),
+           "StdHid: ACPI/CmBatt/HidBatt system battery rejected");
+    Expect(!IsStandardHidCandidate(makeBattCol(0x1234, 0x5678, 0x0084), ctx, builtIn),
+           "StdHid: Power Device 0x84 rejected");
+
+    // 2. Corsair 1B1C:0A97 must be Forbidden (never active writes / keepalive)
+    {
+        PollContext c2;
+        HidCollectionInfo corsair = Col(0x1B1C, 0x0A97, 0xFF42, 0x0001, 65, 65, 0, 4);
+        const auto assigned = AssignCollections({corsair}, builtIn, c2);
+        Expect(assigned.size() == 1 && assigned[0].profile->family == ProtocolFamily::Forbidden,
+               "Corsair 1B1C:0A97 is device-level Forbidden");
+    }
+
+    // 3. Beken 1D57:FA60 MI_02 0x000A fallback is strictly passive
+    {
+        PollContext c3;
+        HidCollectionInfo beken = Col(0x1D57, 0xFA60, 0x0001, 0x000A, 16, 0, 0, 2);
+        const auto assigned = AssignCollections({beken}, builtIn, c3);
+        Expect(assigned.size() == 1 && assigned[0].profile->family == ProtocolFamily::BekenPassive,
+               "Beken 1D57:FA60 MI_02 0x000A matches passive Beken family");
+    }
+
+    // 4. 6-step charging heuristic in BatterySanitizer
+    BatterySanitizer san;
+    auto obs = [](int pct, bool charging, int mv = 0, ObservationKind kind = ObservationKind::Reading, bool falseFull = false) {
+        WirelessObservation o;
+        o.logicalKey = L"test:mouse";
+        o.name = L"Mouse";
+        o.category = DeviceCategory::Mouse;
+        o.kind = kind;
+        o.battery.percent = pct;
+        o.battery.charging = charging;
+        o.battery.millivolts = mv;
+        o.falseFullOnCable = falseFull;
+        return o;
+    };
+
+    // Initial reading
+    auto r = san.Process({obs(50, false, 3800)}, 1000);
+    Expect(r.size() == 1 && r[0].percent == 50 && !r[0].isCharging, "Heur: initial 50% discharging");
+
+    // Sleep -> wake rebound of +3% must be ignored on the very first reading after sleep
+    san.Process({obs(0, false, 0, ObservationKind::Asleep)}, 1060);
+    r = san.Process({obs(53, false, 3820)}, 1120);
+    Expect(r.size() == 1 && r[0].percent == 53 && !r[0].isCharging,
+           "Heur: OCV rebound on first packet after sleep does not trigger charging");
+
+    // Single +1% step without sleep is not yet confirmed charging
+    r = san.Process({obs(54, false, 3825)}, 1180);
+    Expect(r.size() == 1 && !r[0].isCharging, "Heur: single +1% step does not trigger charging");
+
+    // Second consecutive rising step confirms heuristic charging
+    r = san.Process({obs(55, false, 3830)}, 1240);
+    Expect(r.size() == 1 && r[0].isCharging, "Heur: two rising steps confirm charging");
+
+    // Plateau for 25 min below 95% clears heuristic charging
+    r = san.Process({obs(55, false, 3830)}, 1240 + BatterySanitizer::kHeuristicPlateauSec);
+    Expect(r.size() == 1 && !r[0].isCharging, "Heur: 25 min plateau below 95% clears charging");
+
+    // Sustained +40 mV jump confirms heuristic charging; drop resets immediately
+    r = san.Process({obs(55, false, 3880)}, 1240 + BatterySanitizer::kHeuristicPlateauSec + 60);
+    Expect(r.size() == 1 && r[0].isCharging, "Heur: +50 mV jump triggers charging");
+    r = san.Process({obs(54, false, 3870)}, 1240 + BatterySanitizer::kHeuristicPlateauSec + 120);
+    Expect(r.size() == 1 && !r[0].isCharging, "Heur: any % drop resets charging immediately");
+
+    // Delay trusting 100% jump on falseFullOnCable devices for 12 minutes
+    BatterySanitizer san2;
+    san2.Process({obs(97, false, 0, ObservationKind::Reading, true)}, 2000);
+    r = san2.Process({obs(100, false, 0, ObservationKind::Reading, true)}, 2100);
+    Expect(r.size() == 1 && r[0].percent == 97, "Heur: 100% without full flag is held back before 12 min");
+    r = san2.Process({obs(100, false, 0, ObservationKind::Reading, true)}, 2100 + BatterySanitizer::kFullConfirmDelaySec);
+    Expect(r.size() == 1 && r[0].percent == 100, "Heur: 100% accepted after 12 min hold");
+
+    // Distant +1% steps separated by >30 min must NOT accumulate into heuristic charging
+    BatterySanitizer san3;
+    san3.Process({obs(60, false)}, 10000);
+    r = san3.Process({obs(61, false)}, 10100);
+    Expect(r.size() == 1 && !r[0].isCharging, "Heur: first +1% not charging");
+    r = san3.Process({obs(62, false)}, 10100 + BatterySanitizer::kRiseStepWindowSec + 10);
+    Expect(r.size() == 1 && !r[0].isCharging, "Heur: second +1% after >30 min resets window and does not trigger charging");
+
+    // Anti-spike gate: single sudden >=25% drop requires a second confirming reading
+    BatterySanitizer san4;
+    san4.Process({obs(80, false)}, 20000);
+    r = san4.Process({obs(40, false)}, 20060);
+    Expect(r.size() == 1 && r[0].percent == 80, "Heur: single -40% spike is held back");
+    r = san4.Process({obs(40, false)}, 20120);
+    Expect(r.size() == 1 && r[0].percent == 40, "Heur: confirmed drop is accepted on second packet");
+}
+
 } // namespace
 
 int main() {
@@ -665,6 +827,7 @@ int main() {
     TestProfiles();
     TestSanitizer();
     TestDiagnostics();
+    TestV13Step2SafetyAndHeuristic();
     if (g_failures == 0) {
         std::cout << "V11Stage2Tests: all passed\n";
         return 0;

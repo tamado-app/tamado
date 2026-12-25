@@ -210,6 +210,8 @@ IconId IconForBatterySource(BatterySource source) {
     case BatterySource::BluetoothLe:
     case BatterySource::BluetoothClassic:
     case BatterySource::AppleBle:
+    case BatterySource::LogitechBle:
+    case BatterySource::TwsRfcomm:
         return IconId::Bluetooth;
     case BatterySource::LogitechHidpp:
     case BatterySource::Receiver24:
@@ -226,8 +228,9 @@ IconId IconForBatterySource(BatterySource source) {
 
 IconId IconForSystemMetric(const wchar_t* metricId) {
     if (!metricId) return IconId::Activity;
-    if (wcscmp(metricId, L"cpu") == 0)  return IconId::Cpu;
-    if (wcscmp(metricId, L"ram") == 0)  return IconId::Ram;
+    if (wcscmp(metricId, L"cpu") == 0)     return IconId::Cpu;
+    if (wcscmp(metricId, L"cputemp") == 0) return IconId::Thermometer;
+    if (wcscmp(metricId, L"ram") == 0)     return IconId::Ram;
     if (wcscmp(metricId, L"vram") == 0) return IconId::Gpu;
     if (wcscmp(metricId, L"gpu") == 0)  return IconId::Thermometer;
     if (wcscmp(metricId, L"disk") == 0) return IconId::HardDrive;

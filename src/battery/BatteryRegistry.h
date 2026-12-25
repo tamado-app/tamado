@@ -15,6 +15,8 @@ DeviceCategory InferDeviceCategoryFromBluetoothCod(uint32_t classOfDevice);
 DeviceCategory InferDeviceCategoryFromBleAppearance(uint16_t appearance);
 bool ParseBleBatteryPowerState2A1A(const uint8_t* data, size_t len, bool& outIsCharging);
 bool ParseBleBatteryLevelStatus2BED(const uint8_t* data, size_t len, bool& outIsCharging);
+std::wstring FormatZmkPartLabel(const std::wstring& userDesc, uint16_t formatDesc, size_t index, size_t total);
+void ApplyZmkParts(BatteryReading& reading, const std::vector<BatteryPart>& parts);
 std::wstring ShortenBatteryDeviceName(const std::wstring& rawName);
 std::wstring FormatBatteryAge(int64_t updatedAtUnixSec, int64_t nowUnixSec);
 std::wstring FormatBatterySource(BatterySource src);

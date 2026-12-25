@@ -48,6 +48,19 @@ std::wstring FormatMacUpper(const BLUETOOTH_ADDRESS& addr) {
     return buf;
 }
 
+uint64_t ParseMacToBthAddr(const std::wstring& macUpper) {
+    if (macUpper.size() != 12) return 0;
+    uint64_t val = 0;
+    for (wchar_t ch : macUpper) {
+        val <<= 4;
+        if (ch >= L'0' && ch <= L'9') val |= static_cast<uint64_t>(ch - L'0');
+        else if (ch >= L'A' && ch <= L'F') val |= static_cast<uint64_t>(10 + (ch - L'A'));
+        else if (ch >= L'a' && ch <= L'f') val |= static_cast<uint64_t>(10 + (ch - L'a'));
+        else return 0;
+    }
+    return val;
+}
+
 std::wstring NormalizeMacUpper(const std::wstring& raw) {
     std::wstring out;
     out.reserve(12);
@@ -206,12 +219,14 @@ std::vector<BatteryReading> BluetoothClassicAdapter::Query(const std::atomic<boo
     struct GroupedNode {
         std::wstring containerId;
         std::wstring mac;
+        std::wstring classicMac;
         std::wstring bestName;
         int bestNameScore = -1;
         uint32_t classOfDevice = 0;
         int batteryPercent = -1;
         bool hasBattery = false;
         bool connected = false;
+        bool hasClassicPnp = false;
         bool isBlePnp = false;
         bool hasAudioProfile = false;
     };
@@ -263,7 +278,12 @@ std::vector<BatteryReading> BluetoothClassicAdapter::Query(const std::atomic<boo
             auto& g = grouped[groupKey];
             if (g.containerId.empty() && !cid.empty()) g.containerId = cid;
             if (g.mac.empty() && !mac.empty()) g.mac = mac;
-            if (isBleEnum) g.isBlePnp = true;
+            if (isBleEnum) {
+                g.isBlePnp = true;
+            } else {
+                g.hasClassicPnp = true;
+                if (g.classicMac.empty() && !mac.empty()) g.classicMac = mac;
+            }
 
             bool nodeConnected = false;
             if (!mac.empty()) {
@@ -326,8 +346,8 @@ std::vector<BatteryReading> BluetoothClassicAdapter::Query(const std::atomic<boo
     const int64_t nowSec = static_cast<int64_t>(std::time(nullptr));
     for (const auto& [key, g] : grouped) {
         if (!g.connected) continue;
-        // Для BLE PnP-узлов добавляем только если Windows реально отдала DEVPKEY_Bluetooth_Battery
-        if (g.isBlePnp && !g.hasBattery) continue;
+        // Для чисто BLE PnP-узлов (без Classic BTHENUM) добавляем только если Windows отдала DEVPKEY_Bluetooth_Battery
+        if (!g.hasClassicPnp && g.isBlePnp && !g.hasBattery) continue;
 
         BatteryReading r;
         r.id = !g.containerId.empty() ? g.containerId : (L"btclassic:" + (!g.mac.empty() ? g.mac : key));
@@ -342,6 +362,10 @@ std::vector<BatteryReading> BluetoothClassicAdapter::Query(const std::atomic<boo
         }
         r.source = BatterySource::BluetoothClassic;
         r.isConnected = true;
+        const std::wstring& rfcommMac = !g.classicMac.empty() ? g.classicMac : (g.hasClassicPnp ? g.mac : std::wstring{});
+        if (!rfcommMac.empty()) {
+            r.bluetoothAddress = ParseMacToBthAddr(rfcommMac);
+        }
         if (g.hasBattery && g.batteryPercent >= 0) {
             r.percent = g.batteryPercent;
             r.accuracy = BatteryAccuracy::Coarse;

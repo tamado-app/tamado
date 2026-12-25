@@ -65,6 +65,7 @@ int CategoryRank(DeviceCategory cat) {
 int SourcePriority(BatterySource src) {
     switch (src) {
     case BatterySource::LogitechHidpp:
+    case BatterySource::LogitechBle:
     case BatterySource::Receiver24:
         return 3;
     case BatterySource::Gamepad:
@@ -74,6 +75,7 @@ int SourcePriority(BatterySource src) {
     case BatterySource::BluetoothLe:
         return 2;
     case BatterySource::AppleBle:
+    case BatterySource::TwsRfcomm:
         return 2;  // above the classic Bluetooth card of the same headphones
     case BatterySource::BluetoothClassic:
         return 1;
@@ -278,9 +280,73 @@ bool ParseBleBatteryLevelStatus2BED(const uint8_t* data, size_t len, bool& outIs
     return false;
 }
 
+std::wstring FormatZmkPartLabel(const std::wstring& userDesc, uint16_t formatDesc, size_t index, size_t total) {
+    const std::wstring low = ToLowerCopy(TrimCopy(userDesc));
+    if (ContainsAny(low, {L"left", L"лев"})) return Tr("battery.part.left");
+    if (ContainsAny(low, {L"right", L"прав"})) return Tr("battery.part.right");
+    if (ContainsAny(low, {L"central", L"main", L"primary", L"центр"})) return Tr("battery.part.left");
+    if (ContainsAny(low, {L"peripheral", L"secondary"})) return Tr("battery.part.right");
+    if (ContainsAny(low, {L"case", L"dock", L"кейс"})) return Tr("battery.part.case");
+    if (!low.empty()) {
+        std::wstring clean = TrimCopy(userDesc);
+        if (clean.size() > 8) clean.resize(8);
+        return clean;
+    }
+    // Bluetooth SIG GATT Presentation Format descriptor namespace descriptions (0x2904)
+    if (formatDesc == 0x010D) return Tr("battery.part.left");  // left
+    if (formatDesc == 0x010E) return Tr("battery.part.right"); // right
+    if (formatDesc == 0x0106) return Tr("battery.part.left");  // main
+    if (total == 2) return index == 0 ? Tr("battery.part.left") : Tr("battery.part.right");
+    return L"#" + std::to_wstring(index + 1);
+}
+
+void ApplyZmkParts(BatteryReading& reading, const std::vector<BatteryPart>& parts) {
+    if (parts.empty()) return;
+    if (parts.size() == 1 && parts[0].label.empty()) {
+        reading.percent = std::clamp(parts[0].percent, 0, 100);
+        reading.isCharging = parts[0].isCharging;
+        reading.accuracy = BatteryAccuracy::Exact;
+        reading.hasBatteryReport = (reading.percent >= 0);
+        reading.partList.clear();
+        reading.parts.clear();
+        return;
+    }
+    int minPct = 101;
+    bool anyCharging = false;
+    std::wstring summary;
+    std::vector<BatteryPart> validParts;
+    for (const auto& p : parts) {
+        if (p.percent < 0) continue;
+        const int clamped = std::clamp(p.percent, 0, 100);
+        if (clamped < minPct) minPct = clamped;
+        if (p.isCharging) anyCharging = true;
+        BatteryPart vp = p;
+        vp.percent = clamped;
+        if (!summary.empty()) summary += L" · ";
+        summary += vp.label + L" " + std::to_wstring(vp.percent) + L"%";
+        validParts.push_back(std::move(vp));
+    }
+    if (validParts.empty()) return;
+    reading.partList = std::move(validParts);
+    reading.parts = std::move(summary);
+    reading.percent = minPct;
+    reading.isCharging = anyCharging;
+    reading.accuracy = BatteryAccuracy::Exact;
+    reading.hasBatteryReport = true;
+}
+
 std::wstring ShortenBatteryDeviceName(const std::wstring& rawName) {
     std::wstring s = TrimCopy(rawName);
     if (s.empty()) return {};
+
+    // Срезаем частые префиксы BLE на Windows ("LE_Sony WH-1000XM5", "LE-Bose QC45", "LE Keychron")
+    {
+        const std::wstring low = ToLowerCopy(s);
+        if (low.rfind(L"le_", 0) == 0 || low.rfind(L"le-", 0) == 0 || low.rfind(L"le ", 0) == 0) {
+            const std::wstring rest = TrimCopy(s.substr(3));
+            if (rest.size() >= 2) s = rest;
+        }
+    }
 
     static constexpr const wchar_t* kSuffixes[] = {
         L" Hands-Free AG Audio",
@@ -345,6 +411,8 @@ std::wstring FormatBatterySource(BatterySource src) {
         return L"Bluetooth";
     case BatterySource::LogitechHidpp:
         return L"Logitech HID++";
+    case BatterySource::LogitechBle:
+        return L"Logitech BLE";
     case BatterySource::Receiver24:
         return Tr("battery.source.receiver24");
     case BatterySource::Gamepad:
@@ -353,6 +421,8 @@ std::wstring FormatBatterySource(BatterySource src) {
         return L"USB HID";
     case BatterySource::AppleBle:
         return L"BLE";
+    case BatterySource::TwsRfcomm:
+        return L"Bluetooth (TWS)";
     case BatterySource::Unknown:
     default:
         return Tr("battery.source.unknown");
@@ -364,6 +434,8 @@ std::wstring FormatBatteryTransport(BatterySource src) {
     case BatterySource::BluetoothLe:
     case BatterySource::BluetoothClassic:
     case BatterySource::AppleBle:
+    case BatterySource::LogitechBle:
+    case BatterySource::TwsRfcomm:
         return L"Bluetooth";
     case BatterySource::LogitechHidpp:
     case BatterySource::Receiver24:
@@ -631,8 +703,8 @@ BatterySnapshot BatteryRegistry::BuildSnapshot(
         for (const auto& [src, r] : entry.bySource) {
             if (r.name.empty()) continue;
             int score = IsGenericDeviceName(r.name) ? 1 : 10;
-            if (r.source == BatterySource::LogitechHidpp || r.source == BatterySource::Receiver24 ||
-                r.source == BatterySource::Gamepad) score += 2;
+            if (r.source == BatterySource::LogitechHidpp || r.source == BatterySource::LogitechBle ||
+                r.source == BatterySource::Receiver24 || r.source == BatterySource::Gamepad) score += 2;
             else if (r.source == BatterySource::BluetoothLe) score += 1;
             if (score > bestNameScore) {
                 bestNameScore = score;
@@ -691,6 +763,97 @@ BatterySnapshot BatteryRegistry::BuildSnapshot(
 
         view.isLow = (view.percent >= 0 && view.percent <= lowThresholdPercent && !view.isCharging);
         snap.devices.push_back(std::move(view));
+    }
+
+    // Склейка дублей:
+    //  1) BT Classic + BLE (и Logitech BLE) — два радиоинтерфейса одного устройства с разными ContainerId;
+    //  2) Беспроводной канал (2.4 ГГц / BLE) + USB-кабель (HidStandard) — одно устройство на проводе
+    //     (сохраняем точный беспроводной % и подхватываем факт зарядки с USB-кабеля, эффект NuPhy).
+    if (snap.devices.size() > 1) {
+        auto isBtFamily = [](BatterySource s) {
+            return s == BatterySource::BluetoothClassic || s == BatterySource::BluetoothLe ||
+                   s == BatterySource::LogitechBle || s == BatterySource::AppleBle ||
+                   s == BatterySource::TwsRfcomm;
+        };
+        auto isWirelessChannel = [](BatterySource s) {
+            return s == BatterySource::Receiver24 || s == BatterySource::LogitechHidpp ||
+                   s == BatterySource::BluetoothLe || s == BatterySource::LogitechBle;
+        };
+        auto viewScore = [](const BatteryDeviceView& v) -> int {
+            int sc = 0;
+            if (v.isConnected) sc += 1000;
+            if (v.freshness == BatteryFreshness::Fresh) sc += 500;
+            else if (v.freshness == BatteryFreshness::Stale) sc += 100;
+            sc += SourcePriority(v.source) * 20;
+            sc += AccuracyRank(v.accuracy) * 5;
+            if (!v.partList.empty()) sc += 15;
+            if (v.percent >= 0) sc += 10;
+            return sc;
+        };
+        std::vector<BatteryDeviceView> deduped;
+        deduped.reserve(snap.devices.size());
+        for (auto& d : snap.devices) {
+            const std::wstring keyName = ToLowerCopy(TrimCopy(d.shortName));
+            bool merged = false;
+            if (!keyName.empty()) {
+                for (auto& existing : deduped) {
+                    if (existing.category != d.category) continue;
+                    if (ToLowerCopy(TrimCopy(existing.shortName)) != keyName) continue;
+                    if (existing.source == d.source) continue;
+
+                    const bool btPair = isBtFamily(existing.source) && isBtFamily(d.source);
+                    const bool wirelessUsbPair =
+                        (isWirelessChannel(existing.source) && d.source == BatterySource::HidStandard) ||
+                        (isWirelessChannel(d.source) && existing.source == BatterySource::HidStandard);
+                    if (!btPair && !wirelessUsbPair) continue;
+
+                    if (wirelessUsbPair) {
+                        // Беспроводной канал хранит реальный %; подключённый USB-кабель даёт статус зарядки.
+                        BatteryDeviceView& wireless = isWirelessChannel(existing.source) ? existing : d;
+                        BatteryDeviceView& usb = (existing.source == BatterySource::HidStandard) ? existing : d;
+                        if (usb.isConnected) {
+                            wireless.isCharging = wireless.isCharging || usb.isCharging || usb.percent < 0;
+                            wireless.isLow = (wireless.percent >= 0 && wireless.percent <= lowThresholdPercent && !wireless.isCharging);
+                        }
+                        if (wireless.percent < 0 && usb.percent >= 0) {
+                            wireless.percent = usb.percent;
+                            wireless.freshness = usb.freshness;
+                            wireless.updatedAtUnixSec = usb.updatedAtUnixSec;
+                        }
+                        if (&wireless == &d) {
+                            existing = std::move(d);
+                        }
+                        merged = true;
+                        break;
+                    }
+
+                    if (viewScore(d) > viewScore(existing)) {
+                        if (d.parts.empty() && !existing.parts.empty()) {
+                            d.parts = existing.parts;
+                            d.partList = existing.partList;
+                        }
+                        if (d.note.empty() && !existing.note.empty()) {
+                            d.note = existing.note;
+                        }
+                        existing = std::move(d);
+                    } else {
+                        if (existing.parts.empty() && !d.parts.empty()) {
+                            existing.parts = d.parts;
+                            existing.partList = d.partList;
+                        }
+                        if (existing.note.empty() && !d.note.empty()) {
+                            existing.note = d.note;
+                        }
+                    }
+                    merged = true;
+                    break;
+                }
+            }
+            if (!merged) {
+                deduped.push_back(std::move(d));
+            }
+        }
+        snap.devices = std::move(deduped);
     }
 
     std::sort(snap.devices.begin(), snap.devices.end(), [](const BatteryDeviceView& a, const BatteryDeviceView& b) {

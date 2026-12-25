@@ -9,6 +9,7 @@
 #include <hidclass.h>
 
 #include <algorithm>
+#include <cwctype>
 #include <set>
 
 #include "battery/BatteryRegistry.h"
@@ -19,6 +20,78 @@ namespace {
 
 constexpr DEVPROPKEY kPropContainerId = {
     {0x8c7ed206, 0x3f8a, 0x4827, {0xb3, 0xab, 0xae, 0x9e, 0x1f, 0xae, 0xfc, 0x6c}}, 2};
+constexpr DEVPROPKEY kPropParent = {
+    {0x4340a6c5, 0x93fa, 0x4706, {0x97, 0x2c, 0x7b, 0x64, 0x80, 0x08, 0xa5, 0xa7}}, 8};
+constexpr DEVPROPKEY kPropService = {
+    {0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 6};
+constexpr DEVPROPKEY kPropClass = {
+    {0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 9};
+constexpr DEVPROPKEY kPropEnumerator = {
+    {0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 24};
+
+std::wstring ReadStringPropLower(HDEVINFO devInfo, PSP_DEVINFO_DATA devData, const DEVPROPKEY& key) {
+    DEVPROPTYPE type = 0;
+    wchar_t buf[256]{};
+    if (!SetupDiGetDevicePropertyW(devInfo, devData, &key, &type, reinterpret_cast<PBYTE>(buf),
+                                   sizeof(buf) - sizeof(wchar_t), nullptr, 0) ||
+        type != DEVPROP_TYPE_STRING) {
+        return {};
+    }
+    std::wstring low(buf);
+    for (wchar_t& ch : low) ch = static_cast<wchar_t>(std::towlower(ch));
+    return low;
+}
+
+bool IsSystemBatteryDevice(HDEVINFO devInfo, PSP_DEVINFO_DATA devData) {
+    const std::wstring cls = ReadStringPropLower(devInfo, devData, kPropClass);
+    if (cls == L"battery") return true;
+    const std::wstring svc = ReadStringPropLower(devInfo, devData, kPropService);
+    if (svc == L"cmbatt" || svc == L"hidbatt" || svc == L"compbatt") return true;
+    const std::wstring en = ReadStringPropLower(devInfo, devData, kPropEnumerator);
+    if (en == L"acpi" || en == L"i2c" || en == L"pci" || en == L"root") return true;
+    const std::wstring parent = ReadStringPropLower(devInfo, devData, kPropParent);
+    if (parent.rfind(L"acpi\\", 0) == 0 || parent.rfind(L"i2c\\", 0) == 0 ||
+        parent.rfind(L"pci\\", 0) == 0 || parent.rfind(L"root\\", 0) == 0 ||
+        parent.rfind(L"htree\\", 0) == 0) {
+        return true;
+    }
+    return false;
+}
+
+bool IsVirtualHidDevice(HDEVINFO devInfo, PSP_DEVINFO_DATA devData) {
+    const std::wstring svc = ReadStringPropLower(devInfo, devData, kPropService);
+    if (svc == L"vhf" || svc == L"vhfum" || svc == L"vjoy" || svc == L"vigembus" ||
+        svc == L"hidhide" || svc == L"parsecvda" || svc == L"rdpbus" || svc == L"tsusbhub") {
+        return true;
+    }
+    const std::wstring en = ReadStringPropLower(devInfo, devData, kPropEnumerator);
+    if (en == L"vhf" || en == L"swd" || en == L"umb" || en == L"display" ||
+        en == L"hdaudio" || en == L"rdpbus") {
+        return true;
+    }
+    const std::wstring parent = ReadStringPropLower(devInfo, devData, kPropParent);
+    if (parent.rfind(L"vhf\\", 0) == 0 || parent.rfind(L"swd\\", 0) == 0 ||
+        parent.rfind(L"umb\\", 0) == 0 || parent.rfind(L"display\\", 0) == 0 ||
+        parent.rfind(L"hdaudio\\", 0) == 0 || parent.rfind(L"rdpbus\\", 0) == 0 ||
+        parent.find(L"\\vhf") != std::wstring::npos ||
+        parent.find(L"converteddevice") != std::wstring::npos) {
+        return true;
+    }
+    return false;
+}
+
+bool IsParentBluetoothLe(HDEVINFO devInfo, PSP_DEVINFO_DATA devData) {
+    DEVPROPTYPE type = 0;
+    wchar_t buf[256]{};
+    if (!SetupDiGetDevicePropertyW(devInfo, devData, &kPropParent, &type, reinterpret_cast<PBYTE>(buf),
+                                   sizeof(buf) - sizeof(wchar_t), nullptr, 0) ||
+        type != DEVPROP_TYPE_STRING) {
+        return false;
+    }
+    std::wstring low(buf);
+    for (wchar_t& ch : low) ch = static_cast<wchar_t>(std::towlower(ch));
+    return low.find(L"bthledevice") != std::wstring::npos || low.rfind(L"bthle\\", 0) == 0;
+}
 
 std::wstring ReadContainerId(HDEVINFO devInfo, PSP_DEVINFO_DATA devData) {
     DEVPROPTYPE type = 0;
@@ -133,7 +206,13 @@ std::vector<HidCollectionInfo> EnumerateHidCollections(const HidEnumOptions& opt
         HidD_FreePreparsedData(pp);
 
         c.containerId = ReadContainerId(devInfo, &devData);
-        ParseHidPathParts(c.path, c.interfaceNumber, c.collectionNumber, c.bluetooth);
+        ParseHidPathParts(c.path, c.interfaceNumber, c.collectionNumber, c.bluetooth, &c.bluetoothLe);
+        if (!c.bluetoothLe && IsParentBluetoothLe(devInfo, &devData)) {
+            c.bluetoothLe = true;
+            c.bluetooth = true;
+        }
+        c.isSystemBattery = IsSystemBatteryDevice(devInfo, &devData);
+        c.isVirtual = IsVirtualHidDevice(devInfo, &devData);
         if (!options.wantProduct || options.wantProduct(c)) {
             if (options.productCache) {
                 if (const auto it = options.productCache->find(c.path); it != options.productCache->end()) c.productName = it->second;

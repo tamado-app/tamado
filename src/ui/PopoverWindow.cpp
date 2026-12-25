@@ -371,13 +371,40 @@ void PopoverWindow::Hide(bool notifyParent) {
     }
 }
 
+bool PopoverWindow::IsSettingsActive() const {
+    return settingsHwnd_ && IsWindow(settingsHwnd_) &&
+           IsWindowVisible(settingsHwnd_) && !IsIconic(settingsHwnd_);
+}
+
+void PopoverWindow::SyncZOrderForSettings() {
+    if (!hwnd_) return;
+    const bool isTopmost = (GetWindowLongPtrW(hwnd_, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    if (IsSettingsActive()) {
+        if (isTopmost) {
+            SetWindowPos(hwnd_, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        if (visible_) {
+            SetWindowPos(hwnd_, settingsHwnd_, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    } else if (!isTopmost) {
+        SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
 void PopoverWindow::PositionWindow(UINT flags) {
     if (!hwnd_) return;
     const int slide = DipToPx(6, dpi_);
     const uint64_t now = GetTickCount64();
     const int dy = entrance_.duration
         ? static_cast<int>(std::lround((1.0f - entrance_.Value(now)) * slide)) : 0;
-    SetWindowPos(hwnd_, HWND_TOPMOST, windowRect_.left, windowRect_.top + dy, width_, height_, flags);
+    HWND insertAfter = HWND_TOPMOST;
+    if (IsSettingsActive()) {
+        if ((GetWindowLongPtrW(hwnd_, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) {
+            SetWindowPos(hwnd_, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        insertAfter = settingsHwnd_;
+    }
+    SetWindowPos(hwnd_, insertAfter, windowRect_.left, windowRect_.top + dy, width_, height_, flags);
 }
 
 void PopoverWindow::Render() {
@@ -1365,10 +1392,22 @@ int PopoverWindow::LayoutContent(bool draw) {
             return cy;
         };
 
-        const std::wstring cpuRight = percent(s.cpuPercent);
+        std::wstring cpuRight = percent(s.cpuPercent);
+        if (s.cpuTempC > 0 && !s.cpuTempIsAcpi) {
+            cpuRight = (s.cpuPercent >= 0 ? (percent(s.cpuPercent) + L" · ") : L"") + FormatTempC(s.cpuTempC);
+        }
         const std::wstring ramRight = s.ramTotalGb > 0.0
             ? FormatRamSummary(s.ramUsedGb, s.ramTotalGb)
             : percent(s.ramPercent);
+        if (s.cpuTempC > 0 && s.cpuTempIsAcpi) {
+            const int acpiH = ph(20);
+            drawIcon(icons::IconId::Thermometer, rect(bx, y, px(15), acpiH), muted, 13.f);
+            text(Tr("sensor.cpu_temp.acpi_platform"), rect(bx + px(20), y, bw - px(80), acpiH),
+                 muted, 11.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+            text(FormatTempC(s.cpuTempC), rect(bx + bw - px(56), y, px(56), acpiH),
+                 fg, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, true, true);
+            y += acpiH + px(6);
+        }
         const int yAfterCpu = drawTopBlock(bx, bw, y, icons::IconId::Cpu, Tr("popover.system.top_cpu"), cpuRight, s.topCpu, true);
         y = yAfterCpu + px(8);
         if (draw && !highContrast_) {
@@ -1828,6 +1867,16 @@ LRESULT CALLBACK PopoverWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
 
 LRESULT PopoverWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
+    case WM_WINDOWPOSCHANGING: {
+        if (visible_ && IsSettingsActive()) {
+            auto* wp = reinterpret_cast<WINDOWPOS*>(lParam);
+            if (wp && !(wp->flags & SWP_NOZORDER) &&
+                (GetWindowLongPtrW(hwnd_, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) {
+                wp->hwndInsertAfter = settingsHwnd_;
+            }
+        }
+        break;
+    }
     case WM_NCCALCSIZE:
         if (wParam == TRUE) return 0;
         break;

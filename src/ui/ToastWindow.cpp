@@ -6,6 +6,7 @@
 #include <dwmapi.h>
 #include <windowsx.h>
 
+#include "app/SystemPaths.h"
 #include "app/WinTheme.h"
 #include "ui/DesignTokens.h"
 
@@ -13,6 +14,22 @@ namespace tamado {
 namespace {
 
 constexpr wchar_t kToastClass[] = L"Tamado_Toast_V1";
+
+int QueryMonitorEffectiveDpi(HMONITOR monitor) {
+    if (!monitor) return 0;
+    using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+    static HMODULE shcore = LoadSystemDll(L"shcore.dll");
+    static auto getDpi = shcore
+        ? reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(shcore, "GetDpiForMonitor"))
+        : nullptr;
+    if (getDpi) {
+        UINT dx = 0, dy = 0;
+        if (SUCCEEDED(getDpi(monitor, 0 /* MDT_EFFECTIVE_DPI */, &dx, &dy)) && dx > 0) {
+            return static_cast<int>(dx);
+        }
+    }
+    return 0;
+}
 
 D2D1_COLOR_F D2DColor(int r, int g, int b, float a = 1.0f) {
     return D2D1::ColorF(r / 255.0f, g / 255.0f, b / 255.0f, a);
@@ -63,7 +80,35 @@ bool ToastWindow::Show(
     highContrast_ = highContrast;
     accent_ = accent;
     content_ = std::move(content);
-    dpi_ = dpi > 0 ? dpi : 96;
+    anchorRect_ = anchorRect;
+    monitorRect_ = monitorRect;
+
+    HMONITOR targetMon = nullptr;
+    if (!anchorRect_.IsEmpty()) {
+        const POINT pt{(anchorRect_.left + anchorRect_.right) / 2, (anchorRect_.top + anchorRect_.bottom) / 2};
+        targetMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    } else if (!monitorRect_.IsEmpty()) {
+        const POINT pt{(monitorRect_.left + monitorRect_.right) / 2, (monitorRect_.top + monitorRect_.bottom) / 2};
+        targetMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    } else {
+        targetMon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    }
+
+    if (monitorRect_.IsEmpty()) {
+        MONITORINFO mi{sizeof(mi)};
+        if (targetMon && GetMonitorInfoW(targetMon, &mi)) {
+            monitorRect_ = RectI{mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom};
+        } else {
+            monitorRect_ = RectI{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+        }
+    }
+
+    if (dpi > 0) {
+        dpi_ = dpi;
+    } else {
+        const int monDpi = QueryMonitorEffectiveDpi(targetMon);
+        dpi_ = monDpi > 0 ? monDpi : 96;
+    }
 
     WNDCLASSEXW existing{};
     if (!GetClassInfoExW(hInstance, kToastClass, &existing)) {
@@ -79,56 +124,9 @@ bool ToastWindow::Show(
         }
     }
 
-    const float hs = (appearance_.textScale == UiTextScale::Large) ? 1.07f
-                   : (appearance_.textScale == UiTextScale::Compact ? 0.96f : 1.0f);
-    const float ts = UiTextScaleFactor(appearance_.textScale);
-    width_ = DipToPx(308.0f * hs, dpi_);
-
-    // Measure whether the subtitle needs a second line (explicit newline or wider than text column).
-    multiLineSubtitle_ = false;
-    if (!content_.subtitle.empty()) {
-        if (content_.subtitle.find(L'\n') != std::wstring::npos) {
-            multiLineSubtitle_ = true;
-        } else {
-            canvas_.SetFontFamily(appearance_.fontFamily);
-            if (canvas_.EnsureTextMetricsReady()) {
-                const int pad = DipToPx(14.0f, dpi_);
-                const int iconD = DipToPx(22.0f, dpi_);
-                const int closeSz = DipToPx(22.0f, dpi_);
-                const int textW = std::max(DipToPx(60.0f, dpi_), width_ - pad * 2 - iconD - DipToPx(10.0f, dpi_) - closeSz - DipToPx(6.0f, dpi_));
-                const float subW = canvas_.MeasureText(
-                    content_.subtitle.c_str(),
-                    static_cast<float>(DipToPx(11.0f * ts, dpi_)),
-                    DWRITE_FONT_WEIGHT_NORMAL,
-                    false);
-                if (subW > static_cast<float>(textW) + 1.0f) {
-                    multiLineSubtitle_ = true;
-                }
-            }
-        }
-    }
-
-    const bool hasActions = !content_.actions.empty();
-    float baseHeightDip = hasActions ? 106.0f : 70.0f;
-    if (multiLineSubtitle_) baseHeightDip += 16.0f;
-    height_ = DipToPx(baseHeightDip * hs, dpi_);
-
-    const int gap = DipToPx(10.0f, dpi_);
-    const int margin = DipToPx(12.0f, dpi_);
-    int x = monitorRect.right - width_ - margin;
-    int y = monitorRect.bottom - height_ - margin;
-    if (!anchorRect.IsEmpty()) {
-        x = anchorRect.right - width_;
-        y = anchorRect.top - height_ - gap;
-        if (y < monitorRect.top + margin) {
-            y = anchorRect.bottom + gap;
-        }
-    }
-    x = std::clamp(x, monitorRect.left + margin, std::max(monitorRect.left + margin, monitorRect.right - width_ - margin));
-    y = std::clamp(y, monitorRect.top + margin, std::max(monitorRect.top + margin, monitorRect.bottom - height_ - margin));
-
-    const RECT screenRect{x, y, x + width_, y + height_};
-    RefreshBackdrop(screenRect);
+    int x = 0;
+    int y = 0;
+    ComputeLayoutAndRect(x, y);
 
     const wchar_t* winTitle = content_.windowTitle.empty() ? L"Tamado Notification" : content_.windowTitle.c_str();
     hwnd_ = CreateWindowExW(
@@ -147,6 +145,16 @@ bool ToastWindow::Show(
         canvas_.Release();
         return false;
     }
+
+    // Reconcile DPI with the real window DPI before capturing the backdrop or showing,
+    // so a stale 96-DPI fallback can never produce a shrunk or button-clipped toast.
+    if (const UINT actualDpi = GetDpiForWindow(hwnd_); actualDpi > 0 && static_cast<int>(actualDpi) != dpi_) {
+        dpi_ = static_cast<int>(actualDpi);
+        ComputeLayoutAndRect(x, y);
+    }
+
+    const RECT screenRect{x, y, x + width_, y + height_};
+    RefreshBackdrop(screenRect);
 
     canvas_.SetFontFamily(appearance_.fontFamily);
     useBackdrop_ = ApplyPopupWindowStyle(
@@ -167,6 +175,50 @@ bool ToastWindow::Show(
         SetTimer(hwnd_, kAutoDismissTimer, static_cast<UINT>(content_.autoDismissMs), nullptr);
     }
     return true;
+}
+
+void ToastWindow::ComputeLayoutAndRect(int& outX, int& outY) {
+    const float hs = (appearance_.textScale == UiTextScale::Large) ? 1.07f
+                   : (appearance_.textScale == UiTextScale::Compact ? 0.96f : 1.0f);
+    const float ts = UiTextScaleFactor(appearance_.textScale);
+    width_ = DipToPx(308.0f * hs, dpi_);
+
+    // Measure whether the subtitle needs a second line (explicit newline or wider than text column).
+    multiLineSubtitle_ = false;
+    if (!content_.subtitle.empty()) {
+        if (content_.subtitle.find(L'\n') != std::wstring::npos) {
+            multiLineSubtitle_ = true;
+        } else {
+            canvas_.SetFontFamily(appearance_.fontFamily);
+            if (canvas_.EnsureTextMetricsReady()) {
+                const int pad = DipToPx(14.0f, dpi_);
+                const int iconD = DipToPx(22.0f, dpi_);
+                const int closeSz = DipToPx(22.0f, dpi_);
+                const int textW = std::max(
+                    DipToPx(60.0f, dpi_),
+                    width_ - pad * 2 - iconD - DipToPx(10.0f, dpi_) - closeSz - DipToPx(6.0f, dpi_));
+                const float subW = canvas_.MeasureText(
+                    content_.subtitle.c_str(),
+                    static_cast<float>(DipToPx(11.0f * ts, dpi_)),
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    false);
+                if (subW > static_cast<float>(textW) + 1.0f) {
+                    multiLineSubtitle_ = true;
+                }
+            }
+        }
+    }
+
+    const bool hasActions = !content_.actions.empty();
+    float baseHeightDip = hasActions ? 106.0f : 70.0f;
+    if (multiLineSubtitle_) baseHeightDip += 16.0f;
+    height_ = DipToPx(baseHeightDip * hs, dpi_);
+
+    const int gap = DipToPx(10.0f, dpi_);
+    const int margin = DipToPx(12.0f, dpi_);
+    const RectI placed = ComputeToastRect(anchorRect_, monitorRect_, width_, height_, gap, margin);
+    outX = placed.left;
+    outY = placed.top;
 }
 
 void ToastWindow::Destroy() {
@@ -390,6 +442,15 @@ void ToastWindow::Render() {
 
 void ToastWindow::RenderGdi(HDC hdc) {
     if (!hdc || width_ <= 0 || height_ <= 0) return;
+    if (hwnd_ && visible_ && !correctingSize_) {
+        RECT cr{};
+        if (GetClientRect(hwnd_, &cr) && ((cr.right - cr.left) != width_ || (cr.bottom - cr.top) != height_)) {
+            correctingSize_ = true;
+            SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, width_, height_,
+                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            correctingSize_ = false;
+        }
+    }
     DrawContent();
     if (HDC mem = canvas_.MemoryDc()) {
         BitBlt(hdc, 0, 0, width_, height_, mem, 0, 0, SRCCOPY);
@@ -442,6 +503,41 @@ LRESULT CALLBACK ToastWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 
 LRESULT ToastWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
+    case WM_GETMINMAXINFO: {
+        auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
+        if (mmi && width_ > 0 && height_ > 0) {
+            mmi->ptMinTrackSize.x = width_;
+            mmi->ptMinTrackSize.y = height_;
+            mmi->ptMaxTrackSize.x = width_;
+            mmi->ptMaxTrackSize.y = height_;
+            return 0;
+        }
+        break;
+    }
+    case WM_DPICHANGED: {
+        const int newDpi = HIWORD(wParam);
+        if (newDpi > 0 && newDpi != dpi_) {
+            dpi_ = newDpi;
+            if (visible_) {
+                int x = 0;
+                int y = 0;
+                ComputeLayoutAndRect(x, y);
+                BOOL cloak = TRUE;
+                DwmSetWindowAttribute(hwnd_, DWMWA_CLOAK, &cloak, sizeof(cloak));
+                SetWindowPos(hwnd_, HWND_TOPMOST, x, y, width_, height_,
+                             SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                RefreshBackdrop(RECT{x, y, x + width_, y + height_});
+                useBackdrop_ = ApplyPopupWindowStyle(
+                    hwnd_, dark_, IsTransparencyEnabled(), highContrast_,
+                    appearance_.backdrop, themeStyle_, appearance_.tintPercent, backdropValid_);
+                Render();
+                DwmFlush();
+                cloak = FALSE;
+                DwmSetWindowAttribute(hwnd_, DWMWA_CLOAK, &cloak, sizeof(cloak));
+            }
+        }
+        return 0;
+    }
     case WM_NCCALCSIZE:
         if (wParam == TRUE) return 0;
         break;

@@ -387,11 +387,15 @@ if ($Only -eq 'All' -or $Only -eq 'Settings') {
         }
     }
     $extras = @(
-        @('settings-dark-hotkeys.png',     'Общее · Горячие клавиши (тёмная)'),
-        @('settings-light-hotkeys.png',    'Общее · Горячие клавиши (светлая)'),
-        @('settings-extra-search.png',     'Живой поиск («микрофон»)'),
-        @('settings-extra-customslot.png', 'Панель · Своя программа и 18 иконок'),
-        @('settings-extra-narrow110.png',  'Узкое окно 760×540 · Текст 110% + сброс')
+        @('settings-dark-hotkeys.png',         'Общее · Горячие клавиши (тёмная)'),
+        @('settings-light-hotkeys.png',        'Общее · Горячие клавиши (светлая)'),
+        @('settings-extra-devices-bottom.png', 'Устройства · Отчёт о совместимости'),
+        @('settings-extra-hwreport.png',       'Окно отчёта совместимости (тёмная)'),
+        @('settings-extra-hwreport-light.png', 'Окно отчёта совместимости (светлая)'),
+        @('settings-extra-hwreport-tech.png',  'Отчёт · Технические данные (JSON)'),
+        @('settings-extra-search.png',         'Живой поиск («микрофон»)'),
+        @('settings-extra-customslot.png',     'Панель · Своя программа и 18 иконок'),
+        @('settings-extra-narrow110.png',      'Узкое окно 760×540 · Текст 110% + сброс')
     )
     $extraLoaded = @()
     $extraMaxH = 0

@@ -75,14 +75,20 @@ constexpr ProfileSpec kBuiltin[] = {
      0, kAny, kAny, kAny, 513, kAny, kAny, kAny, 0, 0, 0, nullptr, nullptr},
     {"forbid_rapoo_ff0b", L"", DC::Other, PF::Forbidden, kForbiddenPriority, 0x24AE, {},
      0xFF0B, 0x0104, kAny, kAny, kAny, kAny, kAny, kAny, 0, 0, 0, nullptr, nullptr},
+    // Corsair Slipstream V2 / 1B1C:0A97: never send active writes or keepalive frames.
+    {"forbid_corsair_0a97", L"Гарнитура Corsair", DC::Headset, PF::Forbidden, kForbiddenPriority, 0x1B1C, {0x0A97},
+     0, kAny, kAny, kAny, kAny, kAny, kAny, kAny, 0, 0, kProfileDeviceLevel, nullptr,
+     L"Заряд по 2.4 ГГц пока не поддерживается"},
 
     // ---- 4. Logitech G435 rev.2 (before the generic HID++ profiles) ------------------------
     {"logitech_g435_rev2", L"Logitech G435", DC::Headset, PF::LogitechG435Holtek, 95, 0x046D, {0x0ADF},
      0xFF00, kAny, 65, 65, kAny, kAny, kAny, kAny, 300, 0, 0, nullptr, nullptr},
 
-    // ---- 1. Beken / Xenta (passive) -----------------------------------------------------------
+    // ---- 1. Beken / Xenta (passive — NEVER send Report ID 0x10 bootloader command!) -------
     {"beken_xenta", L"Мышь Attack Shark / Beken", DC::Mouse, PF::BekenPassive, 90, 0x1D57,
      {0xFA60, 0xFA61, 0xFA55, 0xFA65}, 0xFF00, 0x0001, kAny, kAny, kAny, 5, 64, kAny, 0, 0, 0, nullptr, nullptr},
+    {"beken_xenta_mi02", L"Мышь Attack Shark / Beken", DC::Mouse, PF::BekenPassive, 89, 0x1D57,
+     {0xFA60}, 0, 0x000A, kAny, kAny, kAny, 5, 64, 2, 0, 0, 0, nullptr, nullptr},
 
     // ---- 6. Rapoo (passive) -------------------------------------------------------------------
     {"rapoo_passive", L"Мышь Rapoo", DC::Mouse, PF::RapooPassive, 90, 0x24AE, {},
@@ -157,7 +163,7 @@ constexpr ProfileSpec kBuiltin[] = {
      0xFFC5, 0x0001, kAny, kAny, kAny, 5, kAny, 3, 0, 0, 0, nullptr, nullptr, 0},
     {"corsair_bragi_xt", L"Corsair Virtuoso", DC::Headset, PF::CorsairBragi, 85, 0x1B1C, {0x0A64, 0x0A3E},
      0xFF42, 0x0001, kAny, kAny, kAny, 8, kAny, 3, 0, 0, 0, nullptr, nullptr, 1},
-    {"corsair_bragi_v2", L"Гарнитура Corsair", DC::Headset, PF::CorsairBragi, 85, 0x1B1C, {0x2A08, 0x2A02, 0x0A97},
+    {"corsair_bragi_v2", L"Гарнитура Corsair", DC::Headset, PF::CorsairBragi, 85, 0x1B1C, {0x2A08, 0x2A02},
      0, kAny, kAny, 65, kAny, 8, kAny, 4, 0, 0, 0, nullptr, nullptr, 2},
     {"corsair_hs80_events", L"Corsair HS80 RGB Wireless", DC::Headset, PF::CorsairBragiPassive, 85, 0x1B1C, {0x0A6B},
      0, kAny, kAny, kAny, kAny, 7, 65, kAny, 0, 0, kProfileVendorPage, nullptr, nullptr, 0},
@@ -223,11 +229,17 @@ constexpr ProfileSpec kBuiltin[] = {
      {0x821D, 0x822D, 0x822A, 0x824D, 0x826D}, 0xFF00, 0xFF00, 8, kAny, kAny, kAny, kAny, 1, 0, 0, 0,
      nullptr, nullptr, 0},
 
-    // ---- 4. Logitech HID++ (exact report shapes: short 0x10 = 7 B, long 0x11 = 20 B) --------------
+    // ---- 4. Logitech HID++ (USB/receiver 0xFF00: 7/7 or 20/20 B; BLE HID-over-GATT 0xFF43:0x0202) ---
+    {"logitech_hidpp_ble", L"Logitech", DC::Other, PF::LogitechHidpp, 55, 0x046D, {},
+     0xFF43, 0x0202, kAny, kAny, kAny, 20, kAny, kAny, 0, 0,
+     kProfileBluetoothOnly | kProfileRequireReport11, nullptr, nullptr},
     {"logitech_hidpp_long", L"Logitech", DC::Other, PF::LogitechHidpp, 50, 0x046D, {},
      0xFF00, kAny, 20, 20, kAny, kAny, kAny, kAny, 0, 0, 0, nullptr, nullptr},
     {"logitech_hidpp_short", L"Logitech", DC::Other, PF::LogitechHidpp, 50, 0x046D, {},
      0xFF00, kAny, 7, 7, kAny, kAny, kAny, kAny, 0, 0, 0, nullptr, nullptr},
+    {"logitech_hidpp_ble_fallback", L"Logitech", DC::Other, PF::LogitechHidpp, 45, 0x046D, {},
+     0xFF43, kAny, kAny, kAny, kAny, 20, kAny, kAny, 0, 0,
+     kProfileBluetoothOnly | kProfileRequireReport11, nullptr, nullptr},
 };
 
 // VIDs the standard HID fallback never touches: ODM controllers whose service channel shares
@@ -545,6 +557,15 @@ bool ProfileMatches(const DeviceProfile& p, const HidCollectionInfo& c,
     if (p.minInLen >= 0 && c.inLen < p.minInLen) return false;
     if (p.maxInLen >= 0 && c.inLen > p.maxInLen) return false;
     if (p.interfaceNumber >= 0 && p.interfaceNumber != c.interfaceNumber) return false;
+    if (p.flags & kProfileBluetoothOnly) {
+        if (!c.bluetooth) return false;
+        // Legacy Logitech USB Bluetooth bridges (MX5000/MX5500, PID C70A..C71F) do not speak BLE 0xFF43 HID++.
+        if (c.vid == 0x046D && c.pid >= 0xC70Au && c.pid <= 0xC71Fu) return false;
+    }
+    if (p.flags & kProfileRequireReport11) {
+        if (c.inLen < 20 || c.outLen < 20) return false;
+        if (!c.HasReportId(HidReportKind::Input, 0x11) || !c.HasReportId(HidReportKind::Output, 0x11)) return false;
+    }
     if (!p.excludeProduct.empty() && ToLower(p.excludeProduct) == ToLower(c.productName)) return false;
     if (p.flags & kProfileNeedFF59Companion) {
         const bool hasCompanion = std::any_of(siblings.begin(), siblings.end(), [](const HidCollectionInfo* s) {
@@ -645,14 +666,26 @@ std::vector<CollectionAssignment> AssignCollections(
     return out;
 }
 
+// Known UPS / power-supply vendors (APC, CyberPower, Eaton/MGE, Liebert/Vertiv): never polled as peripherals.
+constexpr uint16_t kUpsVendorIds[] = {0x051D, 0x0764, 0x0463, 0x10AF};
+
 bool IsStandardHidCandidate(const HidCollectionInfo& c, const PollContext& ctx,
                             const std::vector<DeviceProfile>& profiles) {
     if (c.batteryUsages.empty()) return false;
+    // 1. Power Device (0x84) / Battery System (0x85) top-level collections (UPS / laptop battery)
+    if (IsPowerDeviceCollection(c.usagePage)) return false;
+    // 2. System battery class / ACPI / CmBatt / HidBatt / CompBatt
+    if (c.isSystemBattery) return false;
+    // 3. Known UPS vendors
+    if (std::find(std::begin(kUpsVendorIds), std::end(kUpsVendorIds), c.vid) != std::end(kUpsVendorIds)) {
+        return false;
+    }
+    // 4. Already claimed by a dedicated family or owned by ODM/ISP skip VIDs
     if (ctx.IsClaimed(c.vid, c.pid)) return false;
     if (std::find(std::begin(kStandardHidSkipVids), std::end(kStandardHidSkipVids), c.vid) != std::end(kStandardHidSkipVids)) {
         return false;
     }
-    if (IsPowerDeviceCollection(c.usagePage)) return false;
+    // 5. Forbidden collection rules
     if (IsForbiddenCollection(c, profiles)) return false;
     return true;
 }
@@ -696,7 +729,8 @@ std::wstring HidCollectionInfo::DeviceKey() const {
     return L"vidpid:" + FormatVidPid(vid, pid);
 }
 
-void ParseHidPathParts(const std::wstring& path, int& interfaceNumber, int& collectionNumber, bool& bluetooth) {
+void ParseHidPathParts(const std::wstring& path, int& interfaceNumber, int& collectionNumber, bool& bluetooth,
+                       bool* bluetoothLe) {
     interfaceNumber = -1;
     collectionNumber = -1;
     const std::wstring low = ToLower(path);
@@ -716,9 +750,12 @@ void ParseHidPathParts(const std::wstring& path, int& interfaceNumber, int& coll
     if (const size_t mi = low.find(L"&mi_"); mi != std::wstring::npos) interfaceNumber = readHex2(mi + 4);
     if (const size_t col = low.find(L"&col"); col != std::wstring::npos) collectionNumber = readHex2(col + 4);
     // Bluetooth Classic HID ("{00001124-...}") and HID over GATT ("{00001812-...}").
-    bluetooth = low.find(L"00001124-0000-1000-8000-00805f9b34fb") != std::wstring::npos ||
-                low.find(L"00001812-0000-1000-8000-00805f9b34fb") != std::wstring::npos ||
-                low.find(L"bthenum") != std::wstring::npos || low.find(L"bthledevice") != std::wstring::npos;
+    const bool isBle = low.find(L"00001812-0000-1000-8000-00805f9b34fb") != std::wstring::npos ||
+                       low.find(L"bthledevice") != std::wstring::npos;
+    if (bluetoothLe) *bluetoothLe = isBle;
+    bluetooth = isBle ||
+                low.find(L"00001124-0000-1000-8000-00805f9b34fb") != std::wstring::npos ||
+                low.find(L"bthenum") != std::wstring::npos;
 }
 
 std::wstring Hex4(uint16_t v) {

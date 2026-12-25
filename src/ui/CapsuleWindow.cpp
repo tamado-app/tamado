@@ -507,6 +507,12 @@ bool CapsuleWindow::DrawCapsule(int w, int h) {
     struct Metric { const wchar_t* id; std::wstring name; int value; std::wstring text; };
     std::vector<Metric> metrics;
     if (settings_.cpu) metrics.push_back({L"cpu", Tr("capsule.metric.cpu"), metrics_.cpuPercent, metrics_.cpuPercent < 0 ? L"—" : std::to_wstring(metrics_.cpuPercent)});
+    if (settings_.cpuTemp && metrics_.cpuTempC > 0) {
+        metrics.push_back({L"cputemp",
+                           metrics_.cpuTempIsAcpi ? Tr("sensor.cpu_temp.acpi_platform") : Tr("capsule.metric.cpu_temp"),
+                           metrics_.cpuTempC,
+                           std::to_wstring(metrics_.cpuTempC) + L"°"});
+    }
     if (settings_.ram) metrics.push_back({L"ram", Tr("capsule.metric.ram"), metrics_.ramPercent, std::to_wstring(metrics_.ramPercent)});
     if (settings_.vram) metrics.push_back({L"vram", Tr("capsule.metric.vram"), metrics_.vramPercent, metrics_.vramPercent < 0 ? L"—" : std::to_wstring(metrics_.vramPercent)});
     if (settings_.gpuTemp) metrics.push_back({L"gpu", Tr("capsule.metric.gpu_temp"), metrics_.gpuTempC, metrics_.gpuTempC > 0 ? std::to_wstring(metrics_.gpuTempC) + L"°" : L"—"});
@@ -515,7 +521,7 @@ bool CapsuleWindow::DrawCapsule(int w, int h) {
 
     auto metricIconAdvance = [&](const wchar_t* id) -> float {
         // Vertical thermometer bulb is optically narrower than square CPU/RAM icons; trim empty side padding.
-        return (wcscmp(id, L"gpu") == 0) ? std::round(iconW * 0.78f) : iconW;
+        return (wcscmp(id, L"gpu") == 0 || wcscmp(id, L"cputemp") == 0) ? std::round(iconW * 0.78f) : iconW;
     };
     std::vector<float> devCellW(static_cast<size_t>(devices), devCol);
     std::vector<float> sysCellW(metrics.size(), 0.f);
@@ -883,16 +889,21 @@ bool CapsuleWindow::DrawCapsule(int w, int h) {
         } else {
             const auto& m = metrics[index];
             const float effIconW = metricIconAdvance(m.id);
-            // The GPU cell shows temperature: it turns warm only when the card overheats (>= 83 °C).
+            // Temperature cells turn warm only when overheating (GPU >= 83 C, CPU >= 85 C).
             const bool isGpu = std::wstring(m.id) == L"gpu";
-            const bool hot = isGpu ? EvaluateGpuThermalLevel(m.value) != MetricLevel::Normal : m.value >= 90;
+            const bool isCpuTemp = std::wstring(m.id) == L"cputemp";
+            const bool isTemp = isGpu || isCpuTemp;
+            const bool hot = isGpu ? (EvaluateGpuThermalLevel(m.value) != MetricLevel::Normal)
+                           : isCpuTemp ? (!metrics_.cpuTempIsAcpi && EvaluateCpuThermalLevel(m.value) != MetricLevel::Normal)
+                           : (m.value >= 90);
             systemIcon(m.id, left, top, effIconW, hot ? warning : secondary);
             // CPU / RAM / VRAM change on almost every sensor poll: a crossfade would redraw the whole capsule
             // a dozen times each time, all day long. They switch at once (owner's decision 2026-12-21).
             drawFadeNumber(std::wstring(L"sys/") + m.id, m.text, m.value,
                 D2D1::RectF(left + effIconW + iconGap, top, left + cellW + px(2), top + rowH),
-                hot ? warning : primary, font, DWRITE_FONT_WEIGHT_MEDIUM, isGpu);
-            addArea(left, top, cellW, {PanelSection::System, m.id}, std::wstring(m.name) + L" · " + m.text + (std::wstring(m.id) == L"gpu" ? L"" : L"%"));
+                hot ? warning : primary, font, DWRITE_FONT_WEIGHT_MEDIUM, isTemp);
+            addArea(left, top, cellW, {PanelSection::System, isCpuTemp ? L"cpu" : m.id},
+                    std::wstring(m.name) + L" · " + m.text + (isTemp ? (m.value > 0 ? L"C" : L"") : L"%"));
         }
     };
     auto drawStatus = [&](float left, float top, int index) {

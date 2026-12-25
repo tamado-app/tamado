@@ -30,6 +30,9 @@ struct DiagAppState {
     bool wirelessExperimentalEnabled = false;
     bool pauseInFullscreen = true;
     bool appleBleEnabled = true;
+    bool twsRfcommEnabled = true;
+    bool cpuTempExternalEnabled = true;
+    bool cpuTempAcpiEnabled = true;
     int batteryPollSec = 180;
 };
 

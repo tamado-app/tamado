@@ -17,6 +17,7 @@
 #include "battery/BluetoothLeAdapter.h"
 #include "battery/GamepadAdapter.h"
 #include "battery/LogitechHidppAdapter.h"
+#include "battery/TwsRfcommAdapter.h"
 #include "battery/wireless/DeviceProfiles.h"
 #include "battery/wireless/HidCollection.h"
 #include "battery/wireless/WirelessHidAdapter.h"
@@ -60,7 +61,7 @@ public:
 
 private:
     void WorkerLoop();
-    void RunRefreshCycle(bool force);
+    void RunRefreshCycle(bool force, bool oneShot = false);
     bool ActivePollsAllowed() const;
 
     BatteryModuleConfig cfg_{};
@@ -94,6 +95,7 @@ private:
     BluetoothClassicAdapter classicAdapter_;
     BluetoothLeAdapter bleAdapter_;
     AppleBleAdapter appleAdapter_;
+    TwsRfcommAdapter twsAdapter_;
     LogitechHidppAdapter logitechAdapter_;
     wireless::WirelessHidAdapter wirelessAdapter_;
     GamepadAdapter gamepadAdapter_;

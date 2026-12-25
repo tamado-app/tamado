@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <pdh.h>
 
+#include "sensors/CpuTempMonitor.h"
 #include "sensors/GpuVendorTemp.h"
 #include "sensors/SensorMath.h"
 
@@ -20,6 +21,9 @@ struct TopProcessInfo {
 
 struct SystemSensorsSnapshot {
     int cpuPercent = -1;
+    int cpuTempC = -1;
+    CpuTempSource cpuTempSource = CpuTempSource::None;
+    bool cpuTempIsAcpi = false;
     int ramPercent = 0;
     double ramUsedGb = 0.0;
     double ramTotalGb = 0.0;
@@ -42,6 +46,9 @@ struct SystemSensorsSnapshot {
 
 struct SensorSampleMask {
     bool cpu = true;
+    bool cpuTemp = false;
+    bool cpuTempExternal = true;
+    bool cpuTempAcpi = true;
     bool ram = true;
     bool vram = false;
     bool gpu = false;
@@ -51,7 +58,7 @@ struct SensorSampleMask {
     bool topProcesses = false;
 
     bool Any() const {
-        return cpu || ram || vram || gpu || gpuTemp || disk || network || topProcesses;
+        return cpu || cpuTemp || ram || vram || gpu || gpuTemp || disk || network || topProcesses;
     }
 };
 
@@ -72,6 +79,8 @@ public:
     // Diagnostics (--probe-sensors): the vendor-library fallback read directly, even when D3DKMT
     // already reports a temperature. `source` names the library ("ADLX" / "Level Zero").
     int ProbeVendorGpuTemp(std::wstring& source);
+    // Diagnostics (--probe-sensors): one-shot probe of all optional CPU temperature sources and raw ACPI zones.
+    CpuTempProbeDiagnostics ProbeCpuTemp(bool enableExternal = true, bool enableAcpi = true);
 
 private:
     struct GpuInventory {
@@ -156,6 +165,7 @@ private:
     uint64_t hybridBusyPrevMs_ = 0;
     int d3dkmtTempMisses_ = 0;  // avoid loading NVML / ADLX / Level Zero (+10-18 MB) on a single 0 C warm-up read
     GpuVendorTemp vendorTemp_;
+    CpuTempMonitor cpuTemp_;
 
     std::vector<std::byte> procBuffer_;
     std::vector<ProcessSample> procSamples_;

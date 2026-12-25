@@ -53,6 +53,12 @@ class BatterySanitizer {
 public:
     static constexpr int64_t kGracePeriodSec = 1800;
     static constexpr int64_t kFalseFullWindowSec = 2 * 3600;
+    static constexpr int64_t kHeuristicPlateauSec = 25 * 60;  // 25 min plateau < 95 % clears inferred charging
+    static constexpr int64_t kRiseStepWindowSec = 30 * 60;    // consecutive rising steps must occur within 30 min
+    static constexpr int64_t kFullConfirmDelaySec = 12 * 60;  // 12 min hold before trusting 100 % without full flag
+    static constexpr int kOcvReboundThresholdPct = 3;           // need >= +3 % jump or 2 rising steps
+    static constexpr int kVoltageRiseThresholdMv = 40;          // sustained +40 mV rise hints charging
+    static constexpr int kMaxSingleDropPct = 25;                // anti-spike gate: single >=25 % drop needs 2nd packet
 
     std::vector<BatteryReading> Process(const std::vector<WirelessObservation>& observations, int64_t nowUnixSec);
     void Reset() { states_.clear(); }
@@ -67,6 +73,15 @@ private:
         bool linkUp = false;
         int64_t linkUpAt = 0;
         bool cablePinned = false;
+        // 6-step charging heuristic state (for devices without an explicit charging bit)
+        bool wokeFromSleep = false;
+        bool heuristicCharging = false;
+        int riseSteps = 0;
+        int anchorPercent = -1;
+        int lastMillivolts = 0;
+        int64_t lastRiseAt = 0;
+        int64_t fullCandidateSince = 0;
+        int pendingSpikePercent = -1;
     };
     std::map<std::wstring, State> states_;
 };

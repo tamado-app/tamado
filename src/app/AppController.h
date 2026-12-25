@@ -27,6 +27,7 @@
 #include "battery/BatteryForecast.h"
 #include "battery/BatteryManager.h"
 #include "diag/DiagnosticsExport.h"
+#include "diag/HwReportClient.h"
 #include "sensors/SystemSensors.h"
 #include "taskbar/TaskbarLayout.h"
 #include "taskbar/TaskbarTracker.h"
@@ -75,6 +76,10 @@ private:
     void MaybeShowUpdateToast();
     void MaybeShowCrashToast();
     void StartDiagnosticsExport();   // tray / Settings / empty Devices block: report on a worker thread
+    void RequestHwReportCandidatesAsync();
+    void SendHwReportsAsync(const std::vector<diag::HwReportPayload>& payloads);
+    void MaybeTriggerAutoHwReportAsync();
+    void StopHwReportWorker();
     void ForgetBatteryDevice(const std::wstring& id);
     void RegisterHidNotifications(); // WM_DEVICECHANGE for HID arrivals (2.4 GHz receivers)
     void ShowContextMenu();
@@ -152,6 +157,9 @@ private:
     static constexpr uint32_t kSensorBitVram = 1u << 2;
     static constexpr uint32_t kSensorBitGpuTemp = 1u << 3;
     static constexpr uint32_t kSensorBitPopup = 1u << 4;
+    static constexpr uint32_t kSensorBitCpuTemp = 1u << 5;
+    static constexpr uint32_t kSensorBitCpuTempExt = 1u << 6;
+    static constexpr uint32_t kSensorBitCpuTempAcpi = 1u << 7;
 
     HINSTANCE hInstance_ = nullptr;
     HWND hwnd_ = nullptr;
@@ -204,6 +212,9 @@ private:
     NotificationManager notifications_;
     HotkeyManager hotkeys_;
     bool activeToastIsFocus_ = false;
+    RectI lastValidToastAnchor_{};
+    RectI lastValidToastMonitor_{};
+    int lastValidToastDpi_ = 0;
     std::atomic<bool> updateStop_{false};
     std::atomic<bool> updateBusy_{false};
     std::thread updateThread_;
@@ -213,6 +224,13 @@ private:
     std::thread diagThread_;
     std::mutex diagMutex_;
     std::unique_ptr<diag::DiagExportResult> diagResult_;
+    std::atomic<bool> hwReportStop_{false};
+    std::atomic<bool> hwReportBusy_{false};
+    std::thread hwReportThread_;
+    std::mutex hwReportMutex_;
+    std::vector<diag::HwReportCandidate> hwReportCandidates_;
+    std::unique_ptr<diag::HwReportBatchResult> hwReportBatchResult_;
+    bool autoHwReportTried_ = false;
     bool hideBatteriesIfNoneFound_ = false;  // first run on a PC without Bluetooth
     bool audioLevelsPending_ = false;
     HDEVNOTIFY hidNotify_ = nullptr;

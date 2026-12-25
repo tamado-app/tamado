@@ -162,4 +162,68 @@ bool EvaluateFullscreenZOrder(
     const std::vector<FullscreenZOrderWindow>& topDownWindows,
     const RectI& monitorRect);
 
+// Pure placement helper for glass notification toasts anchored above (or below) the capsule.
+// Aligns with the capsule edge without shrinking the toast, and clamps strictly inside monitorRect.
+RectI ComputeToastRect(
+    const RectI& anchorRect,
+    const RectI& monitorRect,
+    int toastW,
+    int toastH,
+    int gapPx,
+    int marginPx);
+
+struct ToastAnchorInput {
+    RectI liveCapsuleRect{};
+    RectI lastVisibleCapsuleRect{};
+    RectI cachedAnchorRect{};
+
+    RectI liveMonitorRect{};
+    RectI liveTaskbarRect{};
+    int liveDpi = 0;
+
+    RectI lastVisibleMonitorRect{};
+    RectI lastVisibleTaskbarRect{};
+    int lastVisibleDpi = 0;
+
+    RectI cachedMonitorRect{};
+    int cachedDpi = 0;
+
+    RectI fallbackWorkArea{};
+    int fallbackDpi = 96;
+};
+
+struct ToastAnchorResolved {
+    RectI anchorRect{};
+    RectI monitorRect{};
+    int dpi = 96;
+};
+
+// Resolves a stable anchor rect, usable monitor work area, and DPI for a toast even when
+// the capsule is momentarily hidden (auto-hide taskbar, 1-frame UIA glitch, wake recovery).
+ToastAnchorResolved ResolveToastAnchor(const ToastAnchorInput& in);
+
+struct SettingsPlacementInput {
+    RectI workArea{};
+    int defaultW = 840;
+    int defaultH = 620;
+    int minW = 700;
+    int minH = 520;
+    int gapPx = 12;
+    int marginPx = 12;
+    bool hasPopup = false;
+    RectI popupRect{};
+    SettingsWindowBounds savedBounds{};
+    std::vector<RectI> allWorkAreas;
+};
+
+struct SettingsPlacementResult {
+    RectI rect{};
+    bool usedSavedBounds = false;
+};
+
+// Computes Settings window placement: restores saved manual bounds if reachable on a connected
+// monitor, otherwise places Settings cleanly beside an open PopupWindow without overlap (adapting
+// width on laptop screens down to minW), or centers in workArea when no popup is open.
+SettingsPlacementResult ComputeSettingsWindowRect(const SettingsPlacementInput& in);
+
 } // namespace tamado

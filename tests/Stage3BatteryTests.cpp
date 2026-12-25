@@ -82,6 +82,8 @@ void TestHelpers() {
            "Shorten combined Find My + LE suffix");
     Expect(FormatBatteryTransport(BatterySource::BluetoothLe) == L"Bluetooth" &&
                FormatBatteryTransport(BatterySource::AppleBle) == L"Bluetooth" &&
+               FormatBatteryTransport(BatterySource::LogitechBle) == L"Bluetooth" &&
+               FormatBatterySource(BatterySource::LogitechBle) == L"Logitech BLE" &&
                FormatBatteryTransport(BatterySource::LogitechHidpp) == L"2.4 ГГц" &&
                FormatBatteryTransport(BatterySource::Receiver24) == L"2.4 ГГц" &&
                FormatBatteryTransport(BatterySource::HidStandard) == L"USB",
@@ -203,8 +205,9 @@ void TestRegistryMergeAndFreshness() {
 
 void TestHidppProtocol() {
     const auto req20 = hidpp::BuildHidpp20Request(0xFF, 0x05, 0x01, hidpp::kSoftwareId);
-    Expect(req20[0] == 0x11 && req20[1] == 0xFF && req20[2] == 0x05 && req20[3] == 0x1A,
-           "HID++ 2.0 request header");
+    Expect(hidpp::kSoftwareId == 0x09 &&
+               req20[0] == 0x11 && req20[1] == 0xFF && req20[2] == 0x05 && req20[3] == 0x19,
+           "HID++ 2.0 request header uses free sw_id 0x09");
 
     const auto req10 = hidpp::BuildHidpp10ReadRegister(0x02, 0x07);
     Expect(req10[0] == 0x10 && req10[1] == 0x02 && req10[2] == 0x81 && req10[3] == 0x07,
@@ -214,28 +217,58 @@ void TestHidppProtocol() {
     Expect(!hidpp::IsMatchingHidpp20Response(otherSwResp, 20, 0xFF, 0x05, 0x01, hidpp::kSoftwareId),
            "Ignore G HUB / other softwareId response");
 
-    uint8_t myResp[20] = {0x11, 0xFF, 0x05, 0x1A, 65, 0, 1};
+    uint8_t myResp[20] = {0x11, 0xFF, 0x05, 0x19, 65, 0, 1};
     Expect(hidpp::IsMatchingHidpp20Response(myResp, 20, 0xFF, 0x05, 0x01, hidpp::kSoftwareId),
            "Match our softwareId response");
+
+    // BLE direct channel: some Logitech BLE devices reply with deviceIndex 0x00 to a 0xFF request.
+    uint8_t bleZeroResp[20] = {0x11, 0x00, 0x05, 0x19, 72, 0, 1};
+    Expect(!hidpp::IsMatchingHidpp20Response(bleZeroResp, 20, 0xFF, 0x05, 0x01, hidpp::kSoftwareId, false),
+           "Non-BLE does not accept deviceIndex 0x00 for 0xFF");
+    Expect(hidpp::IsMatchingHidpp20Response(bleZeroResp, 20, 0xFF, 0x05, 0x01, hidpp::kSoftwareId, true),
+           "Confirmed BLE accepts deviceIndex 0x00 for 0xFF");
+    Expect(!hidpp::IsMatchingHidpp20Response(bleZeroResp, 20, 0x01, 0x05, 0x01, hidpp::kSoftwareId, true),
+           "Receiver slot 0x01 never accepts deviceIndex 0x00");
+
+    // FEATURE_SET (0x0001) fn 1 reverse verification.
+    uint8_t fsResp[20] = {0x11, 0x00, 0x01, 0x19, 0x10, 0x04, 0x00, 0x03};
+    uint16_t confirmedFeat = 0;
+    Expect(hidpp::ParseFeatureSetId0001(fsResp, 20, confirmedFeat) && confirmedFeat == 0x1004,
+           "Parse 0x0001 getFeatureID");
 
     hidpp::HidppBatteryInfo info;
     Expect(hidpp::ParseUnifiedBattery1004(myResp, 20, info), "Parse 0x1004");
     Expect(info.valid && info.percent == 65 && info.isCharging && info.accuracy == BatteryAccuracy::Exact,
            "0x1004 exact 65% charging");
 
-    uint8_t resp1004Coarse[20] = {0x11, 0x01, 0x04, 0x1A, 0, 0x04, 0};
+    // 0x1004 chargingStatus: 2=slow charge (charging), 3=full (charging), 4=error (NOT charging), 5=invalid.
+    uint8_t resp1004Err[20] = {0x11, 0xFF, 0x05, 0x19, 50, 0x04, 4};
+    Expect(hidpp::ParseUnifiedBattery1004(resp1004Err, 20, info) && info.percent == 50 && !info.isCharging,
+           "0x1004 status 4 (charging error) is not charging");
+    uint8_t resp1004Invalid[20] = {0x11, 0xFF, 0x05, 0x19, 50, 0x04, 5};
+    Expect(!hidpp::ParseUnifiedBattery1004(resp1004Invalid, 20, info),
+           "0x1004 status >= 5 is invalid");
+
+    uint8_t resp1004Coarse[20] = {0x11, 0x01, 0x04, 0x19, 0, 0x04, 0};
     Expect(hidpp::ParseUnifiedBattery1004(resp1004Coarse, 20, info), "Parse 0x1004 coarse flags");
     Expect(info.percent == 60 && !info.isCharging && info.accuracy == BatteryAccuracy::Coarse,
            "0x1004 coarse good=60%");
 
-    uint8_t resp1000[20] = {0x11, 0x01, 0x03, 0x0A, 42, 40, 0};
+    uint8_t resp1000[20] = {0x11, 0x01, 0x03, 0x09, 42, 40, 0};
     Expect(hidpp::ParseBatteryLevelStatus1000(resp1000, 20, info), "Parse 0x1000");
     Expect(info.percent == 42 && !info.isCharging, "0x1000 42%");
 
-    uint8_t resp1001[20] = {0x11, 0x01, 0x02, 0x0A, 0x0F, 0x50, 0x80}; // 3920 mV, charging
+    uint8_t resp1000ChgZero[20] = {0x11, 0xFF, 0x03, 0x09, 0, 0, 1};
+    Expect(!hidpp::ParseBatteryLevelStatus1000(resp1000ChgZero, 20, info),
+           "0x1000 level == 0 while charging means unknown, never 0%");
+
+    uint8_t resp1001[20] = {0x11, 0x01, 0x02, 0x09, 0x0F, 0x50, 0x80}; // 3920 mV, charging
     Expect(hidpp::ParseBatteryVoltage1001(resp1001, 20, info), "Parse 0x1001 Li-Ion");
     Expect(info.percent >= 65 && info.percent <= 80 && info.isCharging && info.accuracy == BatteryAccuracy::Coarse,
            "0x1001 Li-Ion voltage range + charging");
+    uint8_t resp1001NotChg[20] = {0x11, 0x01, 0x02, 0x09, 0x0F, 0x50, 0x82}; // ext power, not charging (2)
+    Expect(hidpp::ParseBatteryVoltage1001(resp1001NotChg, 20, info) && !info.isCharging,
+           "0x1001 flags 0x82 (ext power, not charging) is not charging");
 
     uint8_t resp10_07[7] = {0x10, 0x01, 0x81, 0x07, 5, 0x21, 0};
     Expect(hidpp::ParseHidpp10BatteryStatus07(resp10_07, 7, info), "Parse HID++ 1.0 0x07");
@@ -250,6 +283,94 @@ void TestHidppProtocol() {
     uint8_t errCode = 0;
     Expect(hidpp::IsHidppErrorForDevice(err20, 20, 0x02, errCode) && errCode == 0x08,
            "Detect HID++ 2.0 error");
+
+    // Request-scoped error matching: ignore Logi Options+ errors, catch our own even in short 0x10 form or BLE 0x00.
+    uint8_t otherAppErr[20] = {0x11, 0xFF, 0xFF, 0x05, 0x1D, 0x09, 0}; // G HUB sw_id 0xD
+    Expect(!hidpp::IsHidpp20ErrorForRequest(otherAppErr, 20, 0xFF, 0x05, 0x01, hidpp::kSoftwareId, errCode, true),
+           "Ignore G HUB / Logi Options+ HID++ 2.0 error");
+    uint8_t ourShortBleErr[7] = {0x10, 0x00, 0xFF, 0x05, 0x19, 0x09, 0};
+    Expect(hidpp::IsHidpp20ErrorForRequest(ourShortBleErr, 7, 0xFF, 0x05, 0x01, hidpp::kSoftwareId, errCode, true) &&
+               errCode == 0x09,
+           "Match our own BLE HID++ 2.0 error even in short 0x10 report with devIdx 0x00");
+
+    // Passive BLE frame decoding: broadcast, snooped Logi Options+ reply, reject get_capabilities (Solaar #3230), wake events.
+    hidpp::UnifiedBatteryCaps exactCaps{true, 0x0F, true};
+    uint8_t broadcast1004[20] = {0x11, 0x00, 0x06, 0x00, 84, 0x04, 1}; // fn=0, sw=0 broadcast -> 84% charging
+    auto pf = hidpp::ParsePassiveHidpp20Frame(
+        broadcast1004, 20, 0xFF, true, hidpp::HidppBatteryFeature::Unified1004, 0x06, exactCaps, 0x04);
+    Expect(pf.valid && pf.isBroadcast && pf.battery.percent == 84 && pf.battery.isCharging,
+           "Passive 0x1004 broadcast parsed on BLE devIdx 0x00");
+
+    uint8_t logiOptReply[20] = {0x11, 0xFF, 0x06, 0x13, 81, 0x04, 0}; // fn=1, sw=3 snooped status
+    pf = hidpp::ParsePassiveHidpp20Frame(
+        logiOptReply, 20, 0xFF, true, hidpp::HidppBatteryFeature::Unified1004, 0x06, exactCaps, 0x04);
+    Expect(pf.valid && !pf.isBroadcast && pf.battery.percent == 81 && !pf.battery.isCharging,
+           "Snooped 0x1004 fn=1 status reply from Logi Options+ parsed safely");
+
+    uint8_t openRgbCapsReply[20] = {0x11, 0xFF, 0x06, 0x07, 0x0F, 0x03, 0}; // fn=0, sw=7 get_capabilities (Solaar #3230!)
+    pf = hidpp::ParsePassiveHidpp20Frame(
+        openRgbCapsReply, 20, 0xFF, true, hidpp::HidppBatteryFeature::Unified1004, 0x06, exactCaps, 0x04);
+    Expect(!pf.valid && !pf.isWakeEvent,
+           "Reject 0x1004 fn=0 get_capabilities reply (prevents false 15% from 0F 03)");
+
+    uint8_t wake1D4B[20] = {0x11, 0x00, 0x04, 0x00, 0x01, 0x01, 0x01};
+    pf = hidpp::ParsePassiveHidpp20Frame(
+        wake1D4B, 20, 0xFF, true, hidpp::HidppBatteryFeature::Unified1004, 0x06, exactCaps, 0x04);
+    Expect(!pf.valid && pf.isWakeEvent, "Detect 0x1D4B WirelessDeviceStatus reconnect wake event");
+
+    // Sleep protection policy: zero wake when user idle >= 30s, 10 min normal cadence, 15 min sleep backoff.
+    Expect(!hidpp::BlePollPolicy::CanSendActivePoll(true, 30000, 100000, 0, true),
+           "BLE active poll blocked when user idle >= 30s (even on forceRefresh)");
+    Expect(!hidpp::BlePollPolicy::CanSendActivePoll(false, 1000, 100000, 0, true),
+           "BLE active poll blocked when activeAllowed is false");
+    Expect(hidpp::BlePollPolicy::CanSendActivePoll(true, 5000, 100000, 100000, false),
+           "BLE active poll allowed when user active < 30s and interval elapsed");
+    Expect(hidpp::BlePollPolicy::NextPollAfterSuccess(1000) == 1000 + 10ULL * 60 * 1000,
+           "BLE control poll interval is 10 min after success");
+    Expect(hidpp::BlePollPolicy::NextPollAfterTimeout(1000) == 1000 + 15ULL * 60 * 1000,
+           "BLE sleep backoff is 15 min after timeout");
+}
+
+void TestLogitechBleMergeAndForecast() {
+    BatteryRegistry reg;
+    const int64_t t0 = 50000;
+    const std::wstring cid = L"{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}";
+
+    BatteryReading gattMouse;
+    gattMouse.id = cid;
+    gattMouse.containerId = cid;
+    gattMouse.name = L"MX Master 3S";
+    gattMouse.category = DeviceCategory::Mouse;
+    gattMouse.source = BatterySource::BluetoothLe;
+    gattMouse.accuracy = BatteryAccuracy::Coarse;
+    gattMouse.percent = 80;
+    gattMouse.isCharging = false;
+    gattMouse.isConnected = true;
+    gattMouse.hasBatteryReport = true;
+    gattMouse.updatedAtUnixSec = t0;
+
+    BatteryReading logiBleMouse;
+    logiBleMouse.id = cid;
+    logiBleMouse.containerId = cid;
+    logiBleMouse.name = L"MX Master 3S";
+    logiBleMouse.category = DeviceCategory::Mouse;
+    logiBleMouse.source = BatterySource::LogitechBle;
+    logiBleMouse.accuracy = BatteryAccuracy::Exact;
+    logiBleMouse.percent = 78;
+    logiBleMouse.isCharging = true;
+    logiBleMouse.isConnected = true;
+    logiBleMouse.hasBatteryReport = true;
+    logiBleMouse.updatedAtUnixSec = t0 + 5;
+
+    reg.ReplaceSourceReadings(BatterySource::BluetoothLe, {gattMouse}, t0);
+    reg.ReplaceSourceReadings(BatterySource::LogitechBle, {logiBleMouse}, t0 + 5);
+
+    const BatterySnapshot snap = reg.BuildSnapshot(t0 + 10, 600, 20, false);
+    Expect(snap.devices.size() == 1, "LogitechBle merges with BluetoothLe by ContainerId (no duplicate)");
+    Expect(snap.devices[0].source == BatterySource::LogitechBle &&
+               snap.devices[0].percent == 78 && snap.devices[0].isCharging &&
+               FormatBatteryTransport(snap.devices[0].source) == L"Bluetooth",
+           "Merged LogitechBle wins over BluetoothLe and displays Bluetooth transport");
 }
 
 void TestFourDevicePriority() {
@@ -754,18 +875,109 @@ void TestForgetDevice() {
            "Forgotten device vanishes immediately while active devices stay");
 }
 
+void TestZmkAndBtDedup() {
+    // 1. ZMK multi-battery labeling & aggregation (localized via I18n, default RU: Л / П / Кейс)
+    Expect(FormatZmkPartLabel(L"Left Half", 0, 0, 2) == L"Л", "ZMK 2901 Left -> Л");
+    Expect(FormatZmkPartLabel(L"Right", 0, 1, 2) == L"П", "ZMK 2901 Right -> П");
+    Expect(FormatZmkPartLabel(L"", 0x010D, 0, 2) == L"Л", "ZMK 2904 0x010D -> Л");
+    Expect(FormatZmkPartLabel(L"", 0x010E, 1, 2) == L"П", "ZMK 2904 0x010E -> П");
+    Expect(FormatZmkPartLabel(L"", 0, 1, 2) == L"П", "ZMK fallback index 1/2 -> П");
+    Expect(ShortenBatteryDeviceName(L"LE_Sony WH-1000XM5") == L"Sony WH-1000XM5" &&
+               ShortenBatteryDeviceName(L"LE-Bose QC45") == L"Bose QC45",
+           "ShortenBatteryDeviceName strips LE_ and LE- prefixes");
+
+    BatteryReading zmk;
+    ApplyZmkParts(zmk, {BatteryPart{L"Л", 85, false}, BatteryPart{L"П", 62, true}});
+    Expect(zmk.percent == 62, "ZMK overall percent is minimum across halves");
+    Expect(zmk.isCharging == true, "ZMK isCharging if any half charges");
+    Expect(zmk.partList.size() == 2 && zmk.parts.find(L"Л 85%") != std::wstring::npos &&
+               zmk.parts.find(L"П 62%") != std::wstring::npos,
+           "ZMK builds mini-chip partList and parts string");
+
+    // 2. BT Classic + BLE duplicate merge (different ContainerIds, LE_ prefix, same name & category)
+    BatteryRegistry reg;
+    const int64_t t0 = 1700000000;
+    BatteryReading classic;
+    classic.id = L"bt:headset";
+    classic.containerId = L"{11111111-1111-1111-1111-111111111111}";
+    classic.name = L"Sony WH-1000XM5";
+    classic.category = DeviceCategory::Headset;
+    classic.source = BatterySource::BluetoothClassic;
+    classic.accuracy = BatteryAccuracy::Coarse;
+    classic.percent = 70;
+    classic.isConnected = true;
+    classic.hasBatteryReport = true;
+    classic.updatedAtUnixSec = t0;
+
+    BatteryReading ble;
+    ble.id = L"ble:headset";
+    ble.containerId = L"{22222222-2222-2222-2222-222222222222}";
+    ble.name = L"LE_Sony WH-1000XM5";
+    ble.category = DeviceCategory::Headset;
+    ble.source = BatterySource::BluetoothLe;
+    ble.accuracy = BatteryAccuracy::Exact;
+    ble.percent = 74;
+    ble.isConnected = true;
+    ble.hasBatteryReport = true;
+    ble.updatedAtUnixSec = t0;
+
+    reg.ReplaceSourceReadings(BatterySource::BluetoothClassic, {classic}, t0);
+    reg.ReplaceSourceReadings(BatterySource::BluetoothLe, {ble}, t0);
+    const auto snap = reg.BuildSnapshot(t0, 600, 20, false);
+    Expect(snap.devices.size() == 1, "BT Classic + BLE with LE_ prefix merge into one card");
+    Expect(snap.devices[0].source == BatterySource::BluetoothLe && snap.devices[0].percent == 74,
+           "Merged card prefers higher-priority exact BLE reading");
+
+    // 3. BLE + USB HID duplicate merge (NuPhy effect: preserve BLE percent, inherit charging from USB)
+    BatteryRegistry reg2;
+    BatteryReading kbBle;
+    kbBle.id = L"ble:nuphy";
+    kbBle.containerId = L"{33333333-3333-3333-3333-333333333333}";
+    kbBle.name = L"NuPhy Air75 V2";
+    kbBle.category = DeviceCategory::Keyboard;
+    kbBle.source = BatterySource::BluetoothLe;
+    kbBle.accuracy = BatteryAccuracy::Exact;
+    kbBle.percent = 63;
+    kbBle.isCharging = false;
+    kbBle.isConnected = true;
+    kbBle.hasBatteryReport = true;
+    kbBle.updatedAtUnixSec = t0;
+
+    BatteryReading kbUsb;
+    kbUsb.id = L"usb:nuphy";
+    kbUsb.containerId = L"{44444444-4444-4444-4444-444444444444}";
+    kbUsb.name = L"NuPhy Air75 V2";
+    kbUsb.category = DeviceCategory::Keyboard;
+    kbUsb.source = BatterySource::HidStandard;
+    kbUsb.accuracy = BatteryAccuracy::Coarse;
+    kbUsb.percent = 100;
+    kbUsb.isCharging = true;
+    kbUsb.isConnected = true;
+    kbUsb.hasBatteryReport = true;
+    kbUsb.updatedAtUnixSec = t0;
+
+    reg2.ReplaceSourceReadings(BatterySource::BluetoothLe, {kbBle}, t0);
+    reg2.ReplaceSourceReadings(BatterySource::HidStandard, {kbUsb}, t0);
+    const auto snap2 = reg2.BuildSnapshot(t0, 600, 20, false);
+    Expect(snap2.devices.size() == 1, "BLE + USB HID of same keyboard merge into one card");
+    Expect(snap2.devices[0].percent == 63 && snap2.devices[0].isCharging,
+           "BLE + USB merge preserves BLE percent (63%) and inherits charging state from USB");
+}
+
 } // namespace
 
 int main() {
     TestHelpers();
     TestRegistryMergeAndFreshness();
     TestHidppProtocol();
+    TestLogitechBleMergeAndForecast();
     TestFourDevicePriority();
     TestConfigBatteriesRoundTrip();
     TestBatteryForecastModel();
     TestBatteryForecastCoarseAndPersistence();
     TestBatteryForecastHardening();
     TestForgetDevice();
+    TestZmkAndBtDedup();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test(s) failed.\n";

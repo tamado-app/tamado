@@ -1,0 +1,22 @@
+Additional Permission under GNU GPL version 3 section 7 — Tamado
+================================================================
+
+Copyright (c) 2025-2026 Tamado contributors
+
+As an additional permission under Section 7 of the GNU General Public License,
+version 3 ("GPL-3.0"), the copyright holders of Tamado grant you permission to
+compile, link, convey, and run Tamado together with its optional, read-only
+inter-process communication (IPC) and shared-memory adapters that read sensor
+telemetry from independently installed and user-launched third-party hardware
+monitoring applications (including, without limitation, Core Temp, HWiNFO,
+AIDA64, and LibreHardwareMonitor), provided that:
+
+1. No proprietary binaries, libraries, drivers, or SDK header files from those
+   third-party applications are bundled with or copied into Tamado;
+2. Tamado only reads telemetry passively via documented or publicly specified
+   read-only IPC, local HTTP, or shared-memory interfaces when such a monitor
+   is already running on the user's system; and
+3. All parts of Tamado itself remain licensed under GPL-3.0.
+
+If you modify Tamado, you may extend this exception to your version of the
+program, or you may remove it in accordance with Section 7 of GPL-3.0.

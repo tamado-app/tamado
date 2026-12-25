@@ -93,6 +93,9 @@ public:
     // Clears per-device hysteresis state and queued alerts when the user forgets a device.
     void ForgetDevice(const std::wstring& deviceId);
 
+    // Clears the currently displayed toast dedupe key once the toast has closed or been dismissed.
+    void ClearActiveNotification() { activeDedupeKey_.clear(); }
+
     // Pops the next eligible notification when delivery conditions allow (no visible toast,
     // not paused by ActivityGate, not muted by fullscreen). Re-checks toggles before popping.
     bool TryPopNext(
@@ -126,16 +129,21 @@ private:
 
     static int64_t BucketResetTime(int64_t resetAtUnixSec);
     static bool IsKindEnabled(NotificationKind kind, const NotificationSettings& settings);
+    static std::wstring NormalizeBatteryIdentity(const BatteryDeviceView& d);
+    static std::wstring NormalizeBatteryAlias(const BatteryDeviceView& d);
     static std::string MakeDeviceKey(const char* prefix, const std::wstring& deviceId);
     static std::string MakeAiWindowKey(const AiProviderSnapshot& p, const AiQuotaWindow& w);
 
+    void MigrateBatteryIdentity(const std::wstring& oldKey, const std::wstring& newKey, const std::wstring& newTargetId);
     void Enqueue(NotificationItem item);
     void EraseByKey(const std::string& dedupeKey);
     void EraseByKind(NotificationKind kind);
 
     std::map<std::wstring, BatteryDeviceState> batteryState_;
+    std::map<std::wstring, std::wstring> batteryAliasToKey_;
     std::map<std::string, AiWindowState> aiState_;
     std::deque<NotificationItem> queue_;
+    std::string activeDedupeKey_;
 };
 
 } // namespace tamado

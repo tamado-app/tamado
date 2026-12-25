@@ -79,6 +79,8 @@ inline constexpr uint32_t kProfileNeedFF59Companion = 1u << 2; // fake Apple 05A
 inline constexpr uint32_t kProfileDeviceLevel = 1u << 3;       // Forbidden: the whole (VID, PID), not one collection
 inline constexpr uint32_t kProfileAccessZero = 1u << 4;        // open with dwDesiredAccess = 0 (Razer)
 inline constexpr uint32_t kProfileVendorPage = 1u << 5;        // any vendor-defined usage page (>= 0xFF00)
+inline constexpr uint32_t kProfileBluetoothOnly = 1u << 6;     // Bluetooth / BLE HID collections only (excludes USB)
+inline constexpr uint32_t kProfileRequireReport11 = 1u << 7;   // requires Report ID 0x11 in Input & Output (>= 20 B)
 
 struct DeviceProfile {
     std::string id;

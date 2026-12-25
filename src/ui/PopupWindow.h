@@ -139,10 +139,8 @@ public:
         if (capsuleHwnd) capsuleHwnds_.push_back(capsuleHwnd);
         popover_.SetRelatedWindows(capsuleHwnds_, settingsHwnd_);
     }
-    void SetSettingsHwnd(HWND settingsHwnd) {
-        settingsHwnd_ = settingsHwnd;
-        popover_.SetRelatedWindows(capsuleHwnds_, settingsHwnd_);
-    }
+    void SetSettingsHwnd(HWND settingsHwnd);
+    void SyncZOrderForSettings();
     bool WasAutoHiddenRecently(uint64_t windowMs = 220) const {
         return lastAutoHideMs_ != 0 && (GetTickCount64() - lastAutoHideMs_) <= windowMs;
     }
@@ -218,6 +216,8 @@ private:
     D2D1_COLOR_F AnimateColor(const std::wstring& key, D2D1_COLOR_F target, uint64_t durationMs = 210);
     void UpdateAnimationTimer();
     void PositionWindow(UINT flags);
+    bool IsSettingsActive() const;
+    bool ShouldStayBelowSettings() const;
     bool MotionEnabled() const { return appearance_.animate && systemMotion_; }
 
     struct AnimatedMetric {

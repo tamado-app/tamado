@@ -134,7 +134,7 @@ namespace {
 constexpr std::wstring_view kStrongWords[] = {
     L"airpods", L"beats", L"powerbeats", L"sony", L"jbl", L"bose", L"marshall", L"sennheiser", L"jabra", L"ugreen",
     L"hitune", L"soundcore", L"anker", L"edifier", L"mifa", L"tronsmart", L"redmi", L"xiaomi", L"mi", L"huawei",
-    L"freebuds", L"honor", L"samsung", L"galaxy", L"oneplus", L"oppo", L"realme", L"nothing", L"pixel", L"qcy",
+    L"freebuds", L"freeclip", L"freelace", L"honor", L"samsung", L"galaxy", L"oneplus", L"oppo", L"enco", L"realme", L"dizo", L"nothing", L"pixel", L"qcy",
     L"haylou", L"soundpeats", L"baseus", L"philips", L"panasonic", L"technics", L"audio-technica", L"akg",
     L"shokz", L"aftershokz", L"skullcandy", L"harman", L"kardon", L"yandex", L"яндекс", L"sber", L"logitech",
     L"logi", L"mx", L"microsoft", L"surface", L"xbox", L"dualsense", L"dualshock", L"keychron", L"nuphy", L"aula",
@@ -155,7 +155,7 @@ constexpr std::wstring_view kModelWords[] = {
     L"vertical", L"pop", L"signature", L"lift", L"craft", L"triathlon", L"wireless", L"controller", L"elite",
     L"edge", L"shark", L"kb", L"tws", L"anc", L"nc", L"bt", L"se", L"gen", L"generation", L"trackpad",
     L"keyboard", L"mouse", L"open", L"openrun", L"openmove", L"nova", L"cloud", L"deathadder", L"viper", L"basilisk",
-    L"barracuda", L"kraken", L"станция", L"station", L"link", L"ace", L"active", L"one", L"series", L"headset",
+    L"barracuda", L"kraken", L"станция", L"station", L"link", L"linkbuds", L"nord", L"ult", L"core", L"fe", L"ace", L"active", L"one", L"series", L"headset",
     L"headphones", L"speaker", L"new", L"classic", L"slim", L"business", L"precision", L"modern", L"designer",
 };
 

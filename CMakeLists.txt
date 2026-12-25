@@ -5,11 +5,14 @@ if(POLICY CMP0141)
     # a separate Tamado.pdb without shipping paths inside Tamado.exe.
     set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "Embedded")
 endif()
-project(Tamado VERSION 1.2.0 LANGUAGES CXX RC)
+project(Tamado VERSION 1.3.0 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(TAMADO_ENABLE_HW_REPORT "Enable opt-in anonymous hardware compatibility report" ON)
+set(TAMADO_HW_COLLECTOR_URL "https://tamado-hw-collector.tamado-app.workers.dev" CACHE STRING "Base URL of tamado-hw-collector")
 
 enable_testing()
 
@@ -62,6 +65,8 @@ add_library(tamado_core STATIC
     src/battery/wireless/WirelessProtocolsWave2.cpp
     src/battery/AppleProximity.h
     src/battery/AppleProximity.cpp
+    src/battery/TwsProtocols.h
+    src/battery/TwsProtocols.cpp
     src/battery/wireless/DeviceProfiles.h
     src/battery/wireless/DeviceProfiles.cpp
     src/battery/wireless/BatterySanitizer.h
@@ -70,8 +75,12 @@ add_library(tamado_core STATIC
     src/diag/DiagSanitize.cpp
     src/diag/EventLog.h
     src/diag/EventLog.cpp
+    src/diag/HwReport.h
+    src/diag/HwReport.cpp
     src/taskbar/TaskbarLayout.h
     src/taskbar/TaskbarLayout.cpp
+    src/sensors/CpuTempSources.h
+    src/sensors/CpuTempSources.cpp
     src/sensors/SensorFormat.h
     src/sensors/SensorFormat.cpp
     src/sensors/SensorMath.h
@@ -89,6 +98,8 @@ target_compile_definitions(tamado_core PUBLIC
     _UNICODE
     NOMINMAX
     WIN32_LEAN_AND_MEAN
+    TAMADO_ENABLE_HW_REPORT=$<BOOL:${TAMADO_ENABLE_HW_REPORT}>
+    TAMADO_HW_COLLECTOR_URL_LITERAL="${TAMADO_HW_COLLECTOR_URL}"
 )
 
 target_link_libraries(tamado_core PUBLIC
@@ -144,6 +155,8 @@ add_executable(Tamado WIN32
     src/app/MemoryStats.cpp
     src/taskbar/TaskbarTracker.h
     src/taskbar/TaskbarTracker.cpp
+    src/sensors/CpuTempMonitor.h
+    src/sensors/CpuTempMonitor.cpp
     src/sensors/SystemSensors.h
     src/sensors/SystemSensors.cpp
     src/sensors/GpuVendorTemp.h
@@ -178,10 +191,14 @@ add_executable(Tamado WIN32
     src/battery/wireless/WirelessHidWave2.cpp
     src/battery/AppleBleAdapter.h
     src/battery/AppleBleAdapter.cpp
+    src/battery/TwsRfcommAdapter.h
+    src/battery/TwsRfcommAdapter.cpp
     src/battery/BatteryManager.h
     src/battery/BatteryManager.cpp
     src/diag/DiagnosticsExport.h
     src/diag/DiagnosticsExport.cpp
+    src/diag/HwReportClient.h
+    src/diag/HwReportClient.cpp
     src/ai/IAiQuotaProvider.h
     src/ai/HttpClient.h
     src/ai/HttpClient.cpp
@@ -227,6 +244,7 @@ target_link_libraries(Tamado PRIVATE
     setupapi
     hid
     bthprops
+    ws2_32
     winhttp
     runtimeobject
     uuid
@@ -285,7 +303,13 @@ add_executable(TamadoSetup WIN32
 )
 add_dependencies(TamadoSetup Tamado)
 target_include_directories(TamadoSetup PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_compile_definitions(TamadoSetup PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_definitions(TamadoSetup PRIVATE
+    UNICODE
+    _UNICODE
+    NOMINMAX
+    WIN32_LEAN_AND_MEAN
+    TAMADO_ENABLE_HW_REPORT=$<BOOL:${TAMADO_ENABLE_HW_REPORT}>
+)
 target_link_libraries(TamadoSetup PRIVATE
     user32
     gdi32
@@ -414,6 +438,30 @@ add_executable(Tamado_Stage3Tests
 )
 target_link_libraries(Tamado_Stage3Tests PRIVATE tamado_core)
 add_test(NAME Stage3BatteryTests COMMAND Tamado_Stage3Tests)
+
+add_executable(Tamado_V13TwsTests
+    tests/V13TwsTests.cpp
+    src/resources/LocalesOnly.rc
+)
+target_link_libraries(Tamado_V13TwsTests PRIVATE tamado_core)
+add_test(NAME V13TwsTests COMMAND Tamado_V13TwsTests)
+
+add_executable(Tamado_V13CpuTempTests
+    tests/V13CpuTempTests.cpp
+    src/resources/LocalesOnly.rc
+)
+target_link_libraries(Tamado_V13CpuTempTests PRIVATE tamado_core)
+add_test(NAME V13CpuTempTests COMMAND Tamado_V13CpuTempTests)
+
+add_executable(Tamado_V13HwReportTests
+    tests/V13HwReportTests.cpp
+    src/diag/HwReportClient.cpp
+    src/ai/HttpClient.cpp
+    src/battery/wireless/HidAccess.cpp
+    src/resources/LocalesOnly.rc
+)
+target_link_libraries(Tamado_V13HwReportTests PRIVATE tamado_core dxgi hid setupapi winhttp ole32)
+add_test(NAME V13HwReportTests COMMAND Tamado_V13HwReportTests)
 
 add_executable(Tamado_Stage4Tests
     tests/Stage4AiQuotaTests.cpp

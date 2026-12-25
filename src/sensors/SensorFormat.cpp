@@ -20,6 +20,36 @@ MetricLevel EvaluateGpuThermalLevel(int tempC) {
     return MetricLevel::Normal;
 }
 
+MetricLevel EvaluateCpuThermalLevel(int tempC) {
+    if (tempC >= 95) return MetricLevel::Critical;
+    if (tempC >= 85) return MetricLevel::Warning;
+    return MetricLevel::Normal;
+}
+
+std::wstring FormatCpuTempSource(CpuTempSource source) {
+    switch (source) {
+    case CpuTempSource::CoreTemp:             return L"Core Temp";
+    case CpuTempSource::LibreHardwareMonitor: return L"LibreHardwareMonitor";
+    case CpuTempSource::HWiNFO:               return L"HWiNFO";
+    case CpuTempSource::Aida64:               return L"AIDA64";
+    case CpuTempSource::AcpiThermalZone:      return Tr("sensor.cpu_temp.acpi_platform");
+    case CpuTempSource::None:
+    default:                                  return {};
+    }
+}
+
+std::wstring FormatCpuTempSourceKey(CpuTempSource source) {
+    switch (source) {
+    case CpuTempSource::CoreTemp:             return L"core_temp";
+    case CpuTempSource::LibreHardwareMonitor: return L"libre_hardware_monitor";
+    case CpuTempSource::HWiNFO:               return L"hwinfo";
+    case CpuTempSource::Aida64:               return L"aida64";
+    case CpuTempSource::AcpiThermalZone:      return L"acpi_thermal_zone";
+    case CpuTempSource::None:
+    default:                                  return L"none";
+    }
+}
+
 std::wstring FormatNetworkSpeed(double bytesPerSec) {
     const double safe = std::max(0.0, bytesPerSec);
     const double kbPerSec = safe / 1024.0;

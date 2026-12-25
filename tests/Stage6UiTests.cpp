@@ -712,7 +712,8 @@ void PublishSheet(PopupWindow& popup,bool playing,int devices,bool laptopMode,in
     const bool en = (ActiveLanguageCode() == "en");
     const auto now=static_cast<int64_t>(std::time(nullptr));
     SystemSensorsSnapshot sensors;
-    sensors.cpuPercent=14;sensors.ramPercent=58;sensors.ramUsedGb=18.6;sensors.ramTotalGb=32;
+    sensors.cpuPercent=14;sensors.cpuTempC=47;sensors.cpuTempSource=CpuTempSource::AcpiThermalZone;sensors.cpuTempIsAcpi=true;
+    sensors.ramPercent=58;sensors.ramUsedGb=18.6;sensors.ramTotalGb=32;
     sensors.vramPercent=36;sensors.vramUsedGb=4.3;sensors.vramTotalGb=12;
     sensors.gpuPercent=3;sensors.gpuTempC=43;sensors.gpuName=L"NVIDIA GeForce RTX 4070";sensors.diskPercent=2;
     sensors.netDownBytesPerSec=7168;sensors.netUpBytesPerSec=1536;sensors.hasData=true;
@@ -1257,9 +1258,12 @@ void RenderSheet(const std::filesystem::path& directory, const std::string& lang
         settingsCfg.hotkeys.togglePopup = "Ctrl+Alt+T";
         settingsCfg.hotkeys.toggleMic = "Ctrl+Alt+M";
         settingsCfg.hotkeys.toggleFocus = "Ctrl+Shift+F";
+        SettingsHwReportHooks sheetHw;
+        sheetHw.onRequestCandidates = []() {};
+        sheetHw.onSendReports = [](const std::vector<diag::HwReportPayload>&) {};
         if (settings.Show(GetModuleHandleW(nullptr), capsule.Hwnd(), settingsCfg, battery,
                           [](const UserConfig&){ return true; }, false, {}, &capsule, {}, {}, true,
-                          std::move(sheetUpd), {}, std::move(sheetHk))) {
+                          std::move(sheetUpd), {}, std::move(sheetHk), std::move(sheetHw))) {
             Drain();
             const wchar_t* slugs[] = {L"appearance", L"capsule", L"popup",  L"devices",    L"quotas",    L"general"};
             for (int i = 0; i < 6; ++i) {
@@ -1299,6 +1303,46 @@ void RenderSheet(const std::filesystem::path& directory, const std::string& lang
                 Expect(settings.VerifyLayoutIntegrity(), "Sheet settings devices bottom layout valid");
                 Expect(SaveWindow(settings.Hwnd(), directory / L"settings-extra-devices-bottom.png"), "Sheet settings devices bottom");
 
+                {
+                    auto makeSample = [](const wchar_t* label, const char* transport, const char* vid, const char* pid,
+                                         bool known, bool sent) {
+                        diag::HwReportCandidate sample;
+                        sample.displayLabel = label;
+                        sample.isKnownSupported = known;
+                        sample.alreadySent = sent;
+                        sample.payload.schemaVersion = 1;
+                        sample.payload.appVersion = "1.3.0";
+                        sample.payload.osBranch = "11-24H2";
+                        sample.payload.osArch = "x64";
+                        sample.payload.gpuPciVendor = "10de";
+                        sample.payload.gpuPciDevice = "28e0";
+                        sample.payload.device.transport = transport;
+                        sample.payload.device.vid = vid;
+                        sample.payload.device.pid = pid;
+                        sample.payload.device.bcdDeviceMajor = "01";
+                        sample.payload.device.interfaceNum = 2;
+                        sample.payload.device.hidUsagePage = "0xff02";
+                        sample.payload.device.hidUsage = "0x0002";
+                        sample.payload.device.hidReportDescriptorHex = "01ff020002001100110000010801080000";
+                        sample.sigHash = diag::ComputeHwReportSigHash(sample.payload);
+                        return sample;
+                    };
+                    std::vector<diag::HwReportCandidate> cands = {
+                        makeSample(L"Wireless Gaming Mouse 4K", "usb", "2999", "fa09", false, false),
+                        makeSample(L"MX Master 3S", "ble", "046d", "b034", true, false),
+                        makeSample(L"AULA-F75 5.0 KB", "ble", "05ac", "024f", true, true),
+                    };
+                    settings.OpenHwReportModal();
+                    settings.SetHwReportCandidates(cands);
+                    Drain(); Sleep(20); Drain();
+                    Expect(SaveWindow(settings.Hwnd(), directory / L"settings-extra-hwreport.png"), "Sheet settings hwreport modal");
+                    settings.SetHwReportTechDetailsExpanded(true);
+                    Drain(); Sleep(20); Drain();
+                    Expect(SaveWindow(settings.Hwnd(), directory / L"settings-extra-hwreport-tech.png"), "Sheet settings hwreport modal tech");
+                    SendMessageW(settings.Hwnd(), WM_KEYDOWN, VK_ESCAPE, 0);
+                    Drain();
+                }
+
                 UserConfig customCfg = settingsCfg;
                 customCfg.quickSlots = DefaultPopupQuickSlots();
                 customCfg.quickSlots[4] = {QuickActionType::CustomApp, L"Telegram", L"C:\\Apps\\Telegram.exe", L"--minimized", "app_chat", false};
@@ -1323,6 +1367,41 @@ void RenderSheet(const std::filesystem::path& directory, const std::string& lang
                 Drain(); Sleep(20); Drain();
                 Expect(settings.VerifyLayoutIntegrity(), "Sheet settings narrow 110% layout valid");
                 Expect(SaveWindow(settings.Hwnd(), directory / L"settings-extra-narrow110.png"), "Sheet settings narrow 110%");
+            } else {
+                auto makeSample = [](const wchar_t* label, const char* transport, const char* vid, const char* pid,
+                                     bool known, bool sent) {
+                    diag::HwReportCandidate sample;
+                    sample.displayLabel = label;
+                    sample.isKnownSupported = known;
+                    sample.alreadySent = sent;
+                    sample.payload.schemaVersion = 1;
+                    sample.payload.appVersion = "1.3.0";
+                    sample.payload.osBranch = "11-24H2";
+                    sample.payload.osArch = "x64";
+                    sample.payload.gpuPciVendor = "10de";
+                    sample.payload.gpuPciDevice = "28e0";
+                    sample.payload.device.transport = transport;
+                    sample.payload.device.vid = vid;
+                    sample.payload.device.pid = pid;
+                    sample.payload.device.bcdDeviceMajor = "01";
+                    sample.payload.device.interfaceNum = 2;
+                    sample.payload.device.hidUsagePage = "0xff02";
+                    sample.payload.device.hidUsage = "0x0002";
+                    sample.payload.device.hidReportDescriptorHex = "01ff020002001100110000010801080000";
+                    sample.sigHash = diag::ComputeHwReportSigHash(sample.payload);
+                    return sample;
+                };
+                settings.SelectPage(3);
+                Drain();
+                settings.OpenHwReportModal();
+                settings.SetHwReportCandidates({
+                    makeSample(L"Wireless Gaming Mouse 4K", "usb", "2999", "fa09", false, false),
+                    makeSample(L"MX Master 3S", "ble", "046d", "b034", true, false),
+                });
+                Drain(); Sleep(20); Drain();
+                Expect(SaveWindow(settings.Hwnd(), directory / L"settings-extra-hwreport-light.png"), "Sheet settings hwreport light modal");
+                SendMessageW(settings.Hwnd(), WM_KEYDOWN, VK_ESCAPE, 0);
+                Drain();
             }
             settings.Close(); Drain();
         }
@@ -1801,6 +1880,14 @@ void TestStage8Pass2UiMechanics() {
                                  {1500, 1020, 1760, 1064}, {0, 0, 1920, 1080}, 96),
                    "ToastWindow update card renders cleanly in CleanSolid");
             Drain();
+            {
+                RECT wr{}, cr{};
+                Expect(GetWindowRect(updToast.Hwnd(), &wr) && GetClientRect(updToast.Hwnd(), &cr) &&
+                       (cr.right - cr.left) == (wr.right - wr.left) &&
+                       (cr.bottom - cr.top) == (wr.bottom - wr.top) &&
+                       (cr.bottom - cr.top) >= 100,
+                       "ToastWindow client area matches full window height so action buttons are never clipped");
+            }
             updToast.Destroy();
             Drain();
 
@@ -1816,6 +1903,73 @@ void TestStage8Pass2UiMechanics() {
             const DWORD toastUser1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
             Expect(toastGdi1 <= toastGdi0 && toastUser1 <= toastUser0,
                    "FocusToastWindow and ToastWindow leave 0 leaked GDI/USER handles after Destroy");
+        }
+
+        // SettingsWindow + PopupWindow Z-order & side-by-side non-overlapping placement (v1.3 Block G).
+        {
+            PopupWindow zPopup;
+            Expect(zPopup.Create(GetModuleHandleW(nullptr), RendererMode::GdiOnly,
+                                 ThemeStyle::LiquidGlassLite, true, {}),
+                   "Z-order test PopupWindow creates");
+            UserConfig zCfg;
+            zCfg.appearance.animate = false;
+            zCfg.popup.widthDip = 380;
+            zPopup.ApplySettings(zCfg);
+            zPopup.UpdateState({}, {}, {}, {}, false, {}, false, KeepAwakeMode::Off);
+            zPopup.ShowAt({1500, 1036, 1760, 1076}, {0, 0, 1920, 1080}, 96, false);
+            Drain();
+
+            const bool topmostBefore = (GetWindowLongPtrW(zPopup.Hwnd(), GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+            Expect(topmostBefore, "PopupWindow is TOPMOST while SettingsWindow is closed");
+
+            RECT pr{};
+            GetWindowRect(zPopup.Hwnd(), &pr);
+            SettingsWindowHooks sHooks;
+            sHooks.popupRectPx = {pr.left, pr.top, pr.right, pr.bottom};
+            sHooks.onCreated = [&](HWND sw) { zPopup.SetSettingsHwnd(sw); };
+            sHooks.onZOrderSync = [&]() { zPopup.SyncZOrderForSettings(); };
+            bool closedFired = false;
+            sHooks.onClosed = [&]() {
+                closedFired = true;
+                zPopup.SetSettingsHwnd(nullptr);
+            };
+
+            SettingsWindow zSettings;
+            BatterySnapshot emptyBat;
+            Expect(zSettings.Show(GetModuleHandleW(nullptr), zPopup.Hwnd(), zCfg, emptyBat,
+                                  [](const UserConfig&) { return true; }, false, {}, nullptr, {}, {}, false,
+                                  {}, {}, {}, {}, std::move(sHooks)),
+                   "SettingsWindow opens beside PopupWindow");
+            Drain();
+
+            const bool topmostWhileOpen = (GetWindowLongPtrW(zPopup.Hwnd(), GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+            const bool settingsTopmost = (GetWindowLongPtrW(zSettings.Hwnd(), GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+            Expect(!topmostWhileOpen, "PopupWindow temporarily drops TOPMOST while SettingsWindow is open");
+            Expect(!settingsTopmost, "SettingsWindow remains a normal non-TOPMOST Windows window");
+
+            // Walk Z-order downward from SettingsWindow to confirm PopupWindow sits below it.
+            bool popupBelowSettings = false;
+            for (HWND cur = GetWindow(zSettings.Hwnd(), GW_HWNDNEXT); cur; cur = GetWindow(cur, GW_HWNDNEXT)) {
+                if (cur == zPopup.Hwnd()) {
+                    popupBelowSettings = true;
+                    break;
+                }
+            }
+            Expect(popupBelowSettings, "PopupWindow stays strictly below SettingsWindow in Z-order");
+
+            RECT sr{};
+            GetWindowRect(zSettings.Hwnd(), &sr);
+            const bool noOverlap = (sr.right <= pr.left) || (sr.left >= pr.right);
+            Expect(noOverlap, "SettingsWindow opens cleanly beside PopupWindow without overlap");
+
+            zSettings.Close();
+            Drain();
+            const bool topmostAfter = (GetWindowLongPtrW(zPopup.Hwnd(), GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+            Expect(closedFired && topmostAfter,
+                   "Closing SettingsWindow fires onClosed and restores TOPMOST on PopupWindow");
+
+            zPopup.Destroy();
+            Drain();
         }
 
         // Capsule empty space must not show generic "Открыть панель Tamado" tooltip.

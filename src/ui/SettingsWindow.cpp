@@ -20,11 +20,14 @@
 #include <windowsx.h>
 
 #include "ai/AiCliSetup.h"
+#include "ai/MiniJson.h"
 #include "app/AppInfo.h"
 #include "app/ConfigStore.h"
 #include "app/I18n.h"
 #include "app/QuickActions.h"
+#include "app/SystemPaths.h"
 #include "app/WinTheme.h"
+#include "diag/HwReport.h"
 #include "ui/Animation.h"
 #include "ui/CapsuleWindow.h"
 #include "ui/DesignTokens.h"
@@ -420,7 +423,9 @@ public:
         bool brightnessSupported,
         SettingsUpdateHooks updateHooks,
         SettingsAiHooks aiHooks,
-        SettingsHotkeyHooks hotkeyHooks)
+        SettingsHotkeyHooks hotkeyHooks,
+        SettingsHwReportHooks hwReportHooks,
+        SettingsWindowHooks windowHooks)
         : handle_(handle),
           config_(config),
           apply_(std::move(apply)),
@@ -434,7 +439,9 @@ public:
           aiHooks_(std::move(aiHooks)),
           aiQuotaState_(aiHooks_.initialSnapshot),
           hotkeyHooks_(std::move(hotkeyHooks)),
-          hotkeyStatuses_(hotkeyHooks_.initialStatuses) {
+          hotkeyStatuses_(hotkeyHooks_.initialStatuses),
+          hwReportHooks_(std::move(hwReportHooks)),
+          windowHooks_(std::move(windowHooks)) {
         hasLaptopBattery_ = brightnessSupported_ || QueryLaptopPowerInfo(false).hasBattery;
         RefreshAiCliAvailability();
         NormalizePopupBlockOrder(config_.popup.blockOrder);
@@ -460,28 +467,95 @@ public:
         canvas_.Release();
     }
 
+    static int QueryMonitorDpi(HMONITOR mon, HWND fallbackHwnd) {
+        if (mon) {
+            using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+            static HMODULE shcore = LoadSystemDll(L"shcore.dll");
+            static auto getDpi = shcore
+                ? reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(shcore, "GetDpiForMonitor"))
+                : nullptr;
+            if (getDpi) {
+                UINT dx = 0, dy = 0;
+                if (SUCCEEDED(getDpi(mon, 0 /* MDT_EFFECTIVE_DPI */, &dx, &dy)) && dx > 0) {
+                    return static_cast<int>(dx);
+                }
+            }
+        }
+        if (fallbackHwnd) {
+            const UINT d = GetDpiForWindow(fallbackHwnd);
+            if (d > 0) return static_cast<int>(d);
+        }
+        return 96;
+    }
+
+    static std::vector<RectI> EnumerateMonitorWorkAreas() {
+        std::vector<RectI> areas;
+        EnumDisplayMonitors(
+            nullptr, nullptr,
+            [](HMONITOR hMon, HDC, LPRECT, LPARAM lp) -> BOOL {
+                MONITORINFO mi{sizeof(mi)};
+                if (GetMonitorInfoW(hMon, &mi)) {
+                    auto* out = reinterpret_cast<std::vector<RectI>*>(lp);
+                    out->push_back(RectI{mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom});
+                }
+                return TRUE;
+            },
+            reinterpret_cast<LPARAM>(&areas));
+        return areas;
+    }
+
     void OpenAt(HMONITOR monitor, bool activate) {
         RefreshExternalLocales();
-        dpi_ = GetDpiForWindow(hwnd_);
+        dpi_ = QueryMonitorDpi(monitor, hwnd_);
         if (dpi_ <= 0) dpi_ = 96;
         canvas_.SetFontFamily(config_.appearance.fontFamily);
         canvas_.EnsureTextMetricsReady();
 
-        const int w = Dip(kDefaultWidthDip);
-        const int h = Dip(kDefaultHeightDip);
         MONITORINFO mi{sizeof(mi)};
-        GetMonitorInfoW(monitor, &mi);
-        const RECT wa = mi.rcWork;
-        const int x = wa.left + std::max(0, static_cast<int>(wa.right - wa.left - w) / 2);
-        const int y = wa.top + std::max(0, static_cast<int>(wa.bottom - wa.top - h) / 2);
+        RectI workArea{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+        if (monitor && GetMonitorInfoW(monitor, &mi)) {
+            workArea = RectI{mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom};
+        }
+
+        SettingsPlacementInput pin;
+        pin.workArea = workArea;
+        pin.defaultW = Dip(kDefaultWidthDip);
+        pin.defaultH = Dip(kDefaultHeightDip);
+        pin.minW = Dip(kMinWidthDip);
+        pin.minH = Dip(kMinHeightDip);
+        pin.gapPx = Dip(12);
+        pin.marginPx = Dip(12);
+        pin.hasPopup = !windowHooks_.popupRectPx.IsEmpty();
+        pin.popupRect = windowHooks_.popupRectPx;
+        pin.savedBounds = config_.settingsWindowBounds;
+        pin.allWorkAreas = EnumerateMonitorWorkAreas();
+
+        const SettingsPlacementResult placed = ComputeSettingsWindowRect(pin);
+        const RectI targetRect = placed.rect;
+
+        // If saved bounds landed on a different monitor, resolve DPI for that monitor too.
+        if (placed.usedSavedBounds) {
+            const POINT center{(targetRect.left + targetRect.right) / 2, (targetRect.top + targetRect.bottom) / 2};
+            if (HMONITOR savedMon = MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST)) {
+                const int savedDpi = QueryMonitorDpi(savedMon, hwnd_);
+                if (savedDpi > 0) dpi_ = savedDpi;
+            }
+        }
 
         ApplyWindowDwmTheme();
-        SetWindowPos(hwnd_, nullptr, x, y, w, h,
+        SetWindowPos(hwnd_, nullptr, targetRect.left, targetRect.top,
+                     targetRect.Width(), targetRect.Height(),
                      SWP_NOZORDER | SWP_FRAMECHANGED | (activate ? 0 : SWP_NOACTIVATE));
         RebuildAll();
+        if (windowHooks_.onCreated) windowHooks_.onCreated(hwnd_);
         ShowWindow(hwnd_, activate ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
         if (activate) SetForegroundWindow(hwnd_);
+        if (windowHooks_.onZOrderSync) windowHooks_.onZOrderSync();
         Render();
+    }
+
+    void NotifyZOrderSync() {
+        if (windowHooks_.onZOrderSync) windowHooks_.onZOrderSync();
     }
 
     void Refresh(const UserConfig& config) {
@@ -519,6 +593,93 @@ public:
     void SetHotkeyStatuses(const HotkeyStatusArray& statuses) {
         hotkeyStatuses_ = statuses;
         RebuildAll();
+        Render();
+    }
+
+    void OpenHwReportModal() {
+        if (!diag::IsHwReportAllowed()) return;
+        CancelHotkeyCapture(true);
+        DestroyInlineEdit(true);
+        CloseDropdown();
+        tooltip_.Hide();
+        hwModal_.active = true;
+        hwModal_.loading = true;
+        hwModal_.sending = false;
+        hwModal_.sendCurrent = 0;
+        hwModal_.sendTotal = 0;
+        hwModal_.showTechDetails = false;
+        hwModal_.statusMessage.clear();
+        hwModal_.statusIsError = false;
+        hwModal_.statusIsSuccess = false;
+        hwModal_.listScrollY = 0.0f;
+        hwModal_.listMaxScroll = 0.0f;
+        hwModal_.jsonScrollY = 0.0f;
+        hwModal_.jsonMaxScroll = 0.0f;
+        hwModal_.previewIndex = 0;
+        hwModal_.checked.clear();
+        if (hwReportHooks_.onRequestCandidates) {
+            hwReportHooks_.onRequestCandidates();
+        } else {
+            hwModal_.loading = false;
+        }
+        Render();
+    }
+
+    void CloseHwReportModal() {
+        if (!hwModal_.active || hwModal_.sending) return;
+        CloseDropdown();
+        hwModal_.active = false;
+        hwModal_.showTechDetails = false;
+        hwModal_.statusMessage.clear();
+        Render();
+    }
+
+    void SetHwReportCandidates(const std::vector<diag::HwReportCandidate>& candidates) {
+        hwModal_.candidates = candidates;
+        hwModal_.checked.assign(candidates.size(), false);
+        for (size_t i = 0; i < candidates.size(); ++i) {
+            if (!candidates[i].alreadySent) hwModal_.checked[i] = true;
+        }
+        hwModal_.loading = false;
+        hwModal_.previewIndex = 0;
+        hwModal_.listScrollY = 0.0f;
+        hwModal_.jsonScrollY = 0.0f;
+        RebuildHwModalJsonLines();
+        if (hwModal_.active) Render();
+    }
+
+    void SetHwReportSendProgress(int current, int total) {
+        if (!hwModal_.active || !hwModal_.sending) return;
+        hwModal_.sendCurrent = current;
+        hwModal_.sendTotal = total;
+        Render();
+    }
+
+    void SetHwReportBatchResult(const diag::HwReportBatchResult& result) {
+        hwModal_.sending = false;
+        hwModal_.sendCurrent = 0;
+        hwModal_.sendTotal = 0;
+        hwModal_.statusMessage = result.message;
+        const bool ok = (result.failedCount == 0 && (result.sentCount > 0 || result.alreadySentCount > 0));
+        hwModal_.statusIsSuccess = ok;
+        hwModal_.statusIsError = (result.failedCount > 0);
+        for (const auto& sig : result.completedSigHashes) {
+            for (size_t i = 0; i < hwModal_.candidates.size(); ++i) {
+                if (hwModal_.candidates[i].sigHash == sig) {
+                    hwModal_.candidates[i].alreadySent = true;
+                    if (i < hwModal_.checked.size()) hwModal_.checked[i] = false;
+                }
+            }
+        }
+        if (hwModal_.active) Render();
+    }
+
+    void SetHwReportTechDetailsExpanded(bool expanded) {
+        if (!hwModal_.active) return;
+        CloseDropdown();
+        hwModal_.showTechDetails = expanded;
+        hwModal_.jsonScrollY = 0.0f;
+        if (expanded) RebuildHwModalJsonLines();
         Render();
     }
 
@@ -662,6 +823,10 @@ public:
                 if (dropdown_.active) {
                     CloseDropdown();
                     Render();
+                    return true;
+                }
+                if (hwModal_.active) {
+                    CloseHwReportModal();
                     return true;
                 }
                 if (!searchQuery_.empty()) {
@@ -1265,6 +1430,12 @@ private:
                 Tr("settings.cap.gpu_temp_kw"), config_.capsule.gpuTemp, [this](bool v) {
                     UserConfig next = config_; next.capsule.gpuTemp = v; Commit(std::move(next));
                 }));
+            sensG.rows.push_back(makeToggle(
+                1, L"capsule.cpuTemp", Tr("settings.cap.cpu_temp"),
+                Tr("settings.cap.cpu_temp_sub"),
+                Tr("settings.cap.cpu_temp_kw"), config_.capsule.cpuTemp, [this](bool v) {
+                    UserConfig next = config_; next.capsule.cpuTemp = v; Commit(std::move(next));
+                }));
 
             auto& ctrlG = addGroup(Tr("settings.cap.player_group"));
             ctrlG.rows.push_back(makeToggle(
@@ -1493,6 +1664,13 @@ private:
                 config_.appleBleEnabled, [this](bool v) {
                     UserConfig next = config_; next.appleBleEnabled = v; Commit(std::move(next));
                 }, config_.batteriesEnabled));
+            batG.rows.push_back(makeToggle(
+                3, L"dev.twsRfcomm", Tr("settings.dev.tws_rfcomm"),
+                Tr("settings.dev.tws_rfcomm_sub"),
+                Tr("settings.dev.tws_rfcomm_kw"),
+                config_.twsRfcommEnabled, [this](bool v) {
+                    UserConfig next = config_; next.twsRfcommEnabled = v; Commit(std::move(next));
+                }, config_.batteriesEnabled));
 
             auto& forecastG = addGroup(Tr("settings.dev.forecast_group"));
             forecastG.rows.push_back(makeSlider(
@@ -1556,19 +1734,36 @@ private:
                     listG.rows.push_back(std::move(dr));
                 }
             }
-            if (updateHooks_.onExportDiagnostics) {
+            const bool showHwReport = diag::IsHwReportAllowed() &&
+                                      static_cast<bool>(hwReportHooks_.onRequestCandidates);
+            if (updateHooks_.onExportDiagnostics || showHwReport) {
                 auto& diagG = addGroup(Tr("settings.dev.diag_group"));
+                if (showHwReport) {
+                    diagG.rows.push_back(makeToggle(
+                        3, L"dev.hwReportAuto", Tr("settings.hw.auto_title"),
+                        Tr("settings.hw.auto_sub"),
+                        Tr("settings.hw.auto_kw"),
+                        config_.hwReportAutoUnknown, [this](bool v) {
+                            UserConfig next = config_; next.hwReportAutoUnknown = v; Commit(std::move(next));
+                        }));
+                }
                 SettingsRow dr;
                 dr.key = L"dev.diag";
                 dr.page = 3;
                 dr.kind = RowKind::ActionButtons;
                 dr.title = Tr("settings.dev.diag_title");
                 dr.subtitle = Tr("settings.dev.diag_sub");
-                dr.keywords = Tr("settings.dev.diag_kw");
-                dr.buttons = {
-                    {L"dev.diag.export", Tr("settings.dev.diag_btn"), icons::IconId::Search, true, false, true, L"",
-                     [this]() { if (updateHooks_.onExportDiagnostics) updateHooks_.onExportDiagnostics(); }}
-                };
+                dr.keywords = Tr("settings.dev.diag_kw") + L" " + Tr("settings.hw.btn_kw");
+                if (showHwReport) {
+                    dr.buttons.push_back(
+                        {L"dev.hw.report", Tr("settings.hw.open_btn"), icons::IconId::ArrowUp, true, false, true, L"",
+                         [this]() { OpenHwReportModal(); }});
+                }
+                if (updateHooks_.onExportDiagnostics) {
+                    dr.buttons.push_back(
+                        {L"dev.diag.export", Tr("settings.dev.diag_btn"), icons::IconId::Search, true, false, true, L"",
+                         [this]() { if (updateHooks_.onExportDiagnostics) updateHooks_.onExportDiagnostics(); }});
+                }
                 diagG.rows.push_back(std::move(dr));
             }
         } else if (page == 4) {
@@ -1811,6 +2006,20 @@ private:
                     next.sensorPollPreset = static_cast<SensorPollPreset>(std::clamp(idx, 0, 2));
                     Commit(std::move(next));
                 }));
+            sysG.rows.push_back(makeToggle(
+                5, L"gen.cpuTempExternal", Tr("settings.gen.cpu_temp_ext"),
+                Tr("settings.gen.cpu_temp_ext_sub"),
+                Tr("settings.gen.cpu_temp_ext_kw"),
+                config_.cpuTempExternalEnabled, [this](bool v) {
+                    UserConfig next = config_; next.cpuTempExternalEnabled = v; Commit(std::move(next));
+                }));
+            sysG.rows.push_back(makeToggle(
+                5, L"gen.cpuTempAcpi", Tr("settings.gen.cpu_temp_acpi"),
+                Tr("settings.gen.cpu_temp_acpi_sub"),
+                Tr("settings.gen.cpu_temp_acpi_kw"),
+                config_.cpuTempAcpiEnabled, [this](bool v) {
+                    UserConfig next = config_; next.cpuTempAcpiEnabled = v; Commit(std::move(next));
+                }));
 
             auto& notifG = addGroup(Tr("settings.gen.notif_group"));
             const bool notifOn = config_.notifications.enabled;
@@ -2007,18 +2216,26 @@ private:
                 bkG.rows.push_back(std::move(br));
             }
 
-            if (updateHooks_.onExportDiagnostics) {
+            const bool showHwReportGen = diag::IsHwReportAllowed() &&
+                                         static_cast<bool>(hwReportHooks_.onRequestCandidates);
+            if (updateHooks_.onExportDiagnostics || showHwReportGen) {
                 auto& diagG = addGroup(Tr("settings.gen.diag_group"));
                 SettingsRow dr;
                 dr.key = L"gen.diag";
                 dr.page = 5;
                 dr.kind = RowKind::ActionButtons;
                 dr.subtitle = Tr("settings.gen.diag_sub");
-                dr.keywords = Tr("settings.gen.diag_kw");
-                dr.buttons = {
-                    {L"gen.diag.export", Tr("settings.gen.diag_btn"), icons::IconId::Download, true, false, true, L"",
-                     [this]() { if (updateHooks_.onExportDiagnostics) updateHooks_.onExportDiagnostics(); }}
-                };
+                dr.keywords = Tr("settings.gen.diag_kw") + L" " + Tr("settings.hw.btn_kw");
+                if (updateHooks_.onExportDiagnostics) {
+                    dr.buttons.push_back(
+                        {L"gen.diag.export", Tr("settings.gen.diag_btn"), icons::IconId::Download, true, false, true, L"",
+                         [this]() { if (updateHooks_.onExportDiagnostics) updateHooks_.onExportDiagnostics(); }});
+                }
+                if (showHwReportGen) {
+                    dr.buttons.push_back(
+                        {L"gen.hw.report", Tr("settings.hw.open_btn_short"), icons::IconId::ArrowUp, true, false, true, L"",
+                         [this]() { OpenHwReportModal(); }});
+                }
                 diagG.rows.push_back(std::move(dr));
             }
 
@@ -2035,6 +2252,8 @@ private:
                 ab.buttons = {
                     {L"ab.github", Tr("settings.gen.open_github"), icons::IconId::AppCode, true, false, true, L"",
                      [this]() { ShellExecuteW(hwnd_, L"open", kGitHubUrl, nullptr, nullptr, SW_SHOWNORMAL); }},
+                    {L"ab.privacy", Tr("settings.gen.privacy"), icons::IconId::Info, true, false, true, L"",
+                     [this]() { ShellExecuteW(hwnd_, L"open", kPrivacyUrl, nullptr, nullptr, SW_SHOWNORMAL); }},
                     {L"ab.support", Tr("settings.gen.support"), icons::IconId::AppStar, true, false, true, L"",
                      [this]() { ShellExecuteW(hwnd_, L"open", kSupportUrl, nullptr, nullptr, SW_SHOWNORMAL); }}
                 };
@@ -3593,6 +3812,12 @@ private:
 
         canvas_.PopClip();
 
+        // 8b. Hardware compatibility JSON preview modal (blocks underlying hits while open)
+        if (hwModal_.active) {
+            hits_.clear();
+            DrawHwReportModal(c);
+        }
+
         // 9. Native floating dropdown overlay (on top of everything!)
         if (dropdown_.active) {
             DrawDropdownOverlay(c);
@@ -3601,7 +3826,7 @@ private:
         canvas_.EndDraw();
 
         // Composite live CapsuleWindow preview onto preview slot if visible
-        if (capsulePreview_ && previewCapsuleVisible_ && !dropdown_.active && canvas_.MemoryDc()) {
+        if (capsulePreview_ && previewCapsuleVisible_ && !dropdown_.active && !hwModal_.active && canvas_.MemoryDc()) {
             const int saved = SaveDC(canvas_.MemoryDc());
             IntersectClipRect(canvas_.MemoryDc(),
                               static_cast<int>(scrollViewport_.left),
@@ -3613,6 +3838,528 @@ private:
         }
 
         InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+
+    void RebuildHwModalJsonLines() {
+        hwModal_.jsonLines.clear();
+        hwModal_.jsonUtf8.clear();
+        if (hwModal_.previewIndex >= 0 && hwModal_.previewIndex < static_cast<int>(hwModal_.candidates.size())) {
+            hwModal_.jsonUtf8 = diag::SerializeHwReportJson(
+                hwModal_.candidates[static_cast<size_t>(hwModal_.previewIndex)].payload, true);
+            const std::wstring wide = Utf8ToWide(hwModal_.jsonUtf8);
+            size_t start = 0;
+            while (start < wide.size()) {
+                const size_t nl = wide.find(L'\n', start);
+                std::wstring line = (nl == std::wstring::npos) ? wide.substr(start) : wide.substr(start, nl - start);
+                if (!line.empty() && line.back() == L'\r') line.pop_back();
+                hwModal_.jsonLines.push_back(std::move(line));
+                if (nl == std::wstring::npos) break;
+                start = nl + 1;
+            }
+        }
+        hwModal_.jsonScrollY = 0.0f;
+    }
+
+    static bool CopyTextToClipboard(HWND owner, const std::wstring& text) {
+        if (text.empty()) return false;
+        if (!OpenClipboard(owner)) return false;
+        EmptyClipboard();
+        const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+        HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        bool ok = false;
+        if (hMem) {
+            if (void* dst = GlobalLock(hMem)) {
+                std::memcpy(dst, text.c_str(), bytes);
+                GlobalUnlock(hMem);
+                ok = SetClipboardData(CF_UNICODETEXT, hMem) != nullptr;
+            }
+            if (!ok) GlobalFree(hMem);
+        }
+        CloseClipboard();
+        return ok;
+    }
+
+    void DrawHwReportModal(const SettingsColors& c) {
+        const float W = static_cast<float>(clientW_);
+        const float H = static_cast<float>(clientH_);
+        canvas_.FillRoundedRect(0.0f, 0.0f, W, H, 0.0f, D2DColor(0, 0, 0, c.dark ? 0.54f : 0.34f));
+
+        const float scale = TextScale();
+        const float modalW = std::min(DipF(540.0f), std::max(DipF(360.0f), W - DipF(48.0f)));
+        const float pad = DipF(20.0f);
+        const float innerW = modalW - pad * 2.0f;
+
+        const std::wstring subtitleText = Tr("hwreport.modal.subtitle");
+        const float subFont = DipF(11.6f * scale);
+        const float subH = std::max(DipF(18.0f), canvas_.MeasureWrappedTextHeight(
+            subtitleText.c_str(), innerW, subFont, DWRITE_FONT_WEIGHT_NORMAL));
+
+        const bool hasCands = !hwModal_.loading && !hwModal_.candidates.empty();
+        const float rowH = DipF(40.0f);
+        const float listPad = DipF(6.0f);
+        const float headerBlockH = DipF(48.0f) + subH + DipF(28.0f); // title + subtitle + label row
+        const float statusH = DipF(24.0f);
+        const float footerH = DipF(52.0f);
+
+        float desiredListH = DipF(88.0f);
+        if (hasCands) {
+            const int visibleRows = hwModal_.showTechDetails
+                ? std::clamp(static_cast<int>(hwModal_.candidates.size()), 1, 3)
+                : std::clamp(static_cast<int>(hwModal_.candidates.size()), 1, 5);
+            desiredListH = static_cast<float>(visibleRows) * rowH + listPad * 2.0f;
+        }
+        const float desiredTechH = (hwModal_.showTechDetails && hasCands) ? DipF(196.0f) : 0.0f;
+        const float maxModalH = std::max(DipF(290.0f), H - DipF(36.0f));
+        const float desiredModalH = headerBlockH + desiredListH + desiredTechH + statusH + footerH + DipF(8.0f);
+        const float modalH = std::min(maxModalH, std::max(DipF(270.0f), desiredModalH));
+
+        const float mx = std::round((W - modalW) * 0.5f);
+        const float my = std::round((H - modalH) * 0.5f);
+        const D2D1_RECT_F cardR = D2D1::RectF(mx, my, mx + modalW, my + modalH);
+        hwModal_.cardRect = cardR;
+
+        // Elevation shadow + modal surface
+        canvas_.FillRoundedRect(mx - DipF(3.0f), my + DipF(6.0f), modalW + DipF(6.0f), modalH + DipF(6.0f),
+                                DipF(16.0f), D2DColor(0, 0, 0, c.dark ? 0.48f : 0.18f));
+        canvas_.FillRoundedRect(mx, my, modalW, modalH, DipF(14.0f), c.cardBg, c.cardBorder, 1.0f);
+
+        const float innerL = mx + pad;
+        const float innerR = mx + modalW - pad;
+
+        // Title + Close (×) button
+        const float closeSz = DipF(28.0f);
+        const D2D1_RECT_F closeR = D2D1::RectF(innerR - closeSz, my + DipF(14.0f), innerR, my + DipF(14.0f) + closeSz);
+        if (hoverId_ == L"hwm.close" && !hwModal_.sending) {
+            canvas_.FillRoundedRect(closeR.left, closeR.top, closeSz, closeSz, DipF(7.0f), c.controlHover);
+        }
+        canvas_.DrawVectorIcon(icons::IconId::Close, config_.capsule.iconPack,
+                               (closeR.left + closeR.right) * 0.5f, (closeR.top + closeR.bottom) * 0.5f,
+                               DipF(12.5f), hwModal_.sending ? c.textDisabled : c.textSecondary);
+        if (!hwModal_.sending) {
+            hits_.push_back({L"hwm.close", closeR, false, L"", true, [this]() { CloseHwReportModal(); }});
+        }
+
+        canvas_.DrawTextBlock(Tr("hwreport.modal.title").c_str(),
+                              D2D1::RectF(innerL, my + DipF(14.0f), closeR.left - DipF(10.0f), my + DipF(42.0f)),
+                              c.textPrimary, DipF(15.6f * scale), DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                              DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+        // Privacy guarantee subtitle (full width wrapped — zero collision)
+        const float subTop = my + DipF(46.0f);
+        canvas_.DrawWrappedText(subtitleText.c_str(),
+                                D2D1::RectF(innerL, subTop, innerR, subTop + subH + DipF(4.0f)),
+                                c.textSecondary, subFont, DWRITE_FONT_WEIGHT_NORMAL);
+
+        // Count checked unsent devices
+        int selectedCount = 0;
+        int unsentCount = 0;
+        for (size_t i = 0; i < hwModal_.candidates.size(); ++i) {
+            if (!hwModal_.candidates[i].alreadySent) {
+                ++unsentCount;
+                if (i < hwModal_.checked.size() && hwModal_.checked[i]) ++selectedCount;
+            }
+        }
+
+        // Section label + Privacy Policy link row
+        const float labelTop = subTop + subH + DipF(8.0f);
+        const float labelH = DipF(20.0f);
+        const std::wstring privLink = Tr("hwreport.modal.privacy_link");
+        const float privFont = DipF(11.2f * scale);
+        const float privW = canvas_.MeasureText(privLink.c_str(), privFont, DWRITE_FONT_WEIGHT_MEDIUM) + DipF(6.0f);
+        const D2D1_RECT_F privR = D2D1::RectF(innerR - privW, labelTop, innerR, labelTop + labelH);
+        const std::wstring listCaption = hasCands
+            ? TrFmt("hwreport.modal.devices_caption", {{"count", std::to_wstring(hwModal_.candidates.size())}})
+            : Tr("hwreport.modal.devices_label");
+        canvas_.DrawTextBlock(listCaption.c_str(),
+                              D2D1::RectF(innerL, labelTop, privR.left - DipF(10.0f), labelTop + labelH),
+                              c.textMuted, DipF(11.2f * scale), DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                              DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        canvas_.DrawTextBlock(privLink.c_str(), privR,
+                              (hoverId_ == L"hwm.privacy") ? c.textPrimary : c.textSecondary, privFont,
+                              DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        hits_.push_back({L"hwm.privacy", privR, false, L"", true, [this]() {
+            ShellExecuteW(hwnd_, L"open", kPrivacyUrl, nullptr, nullptr, SW_SHOWNORMAL);
+        }});
+
+        // Compute body bounds above status & footer
+        const float bodyTop = labelTop + labelH + DipF(6.0f);
+        const float bodyBot = my + modalH - footerH - statusH - DipF(4.0f);
+        const float bodyH = std::max(DipF(70.0f), bodyBot - bodyTop);
+
+        float listH = bodyH;
+        float techTop = bodyBot;
+        if (hwModal_.showTechDetails && hasCands) {
+            const float maxListWithTech = std::min(desiredListH, std::max(DipF(54.0f), bodyH * 0.36f));
+            listH = std::min(maxListWithTech, std::max(DipF(52.0f), bodyH - DipF(126.0f)));
+            techTop = bodyTop + listH + DipF(10.0f);
+        }
+        const D2D1_RECT_F listR = D2D1::RectF(innerL, bodyTop, innerR, bodyTop + listH);
+        hwModal_.listRect = listR;
+
+        // Device list container
+        const D2D1_COLOR_F listBg = c.dark ? D2DColor(18, 22, 30, 0.88f) : D2DColor(248, 250, 253, 1.0f);
+        canvas_.FillRoundedRect(listR.left, listR.top, innerW, listR.bottom - listR.top,
+                                DipF(10.0f), listBg, c.controlBorder, 1.0f);
+
+        const float listViewH = std::max(1.0f, (listR.bottom - listR.top) - listPad * 2.0f);
+        const float totalListH = rowH * static_cast<float>(hwModal_.candidates.size());
+        hwModal_.listMaxScroll = std::max(0.0f, totalListH - listViewH);
+        hwModal_.listScrollY = std::clamp(hwModal_.listScrollY, 0.0f, hwModal_.listMaxScroll);
+
+        canvas_.PushClip(listR.left + DipF(2.0f), listR.top + DipF(2.0f),
+                         innerW - DipF(4.0f), (listR.bottom - listR.top) - DipF(4.0f));
+        if (hwModal_.loading) {
+            canvas_.DrawTextBlock(Tr("hwreport.modal.loading").c_str(), listR, c.textMuted,
+                                  DipF(12.0f * scale), DWRITE_FONT_WEIGHT_NORMAL,
+                                  DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        } else if (!hasCands) {
+            const std::wstring emptyMsg = Tr("hwreport.modal.empty") + L"\n" + Tr("hwreport.modal.empty_hint");
+            canvas_.DrawTextBlock(emptyMsg.c_str(),
+                                  D2D1::RectF(listR.left + DipF(16.0f), listR.top + DipF(10.0f),
+                                              listR.right - DipF(16.0f), listR.bottom - DipF(10.0f)),
+                                  c.textMuted, DipF(11.8f * scale), DWRITE_FONT_WEIGHT_NORMAL,
+                                  DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, nullptr, true);
+        } else {
+            const float sbGap = hwModal_.listMaxScroll > 0.5f ? DipF(10.0f) : 0.0f;
+            for (size_t i = 0; i < hwModal_.candidates.size(); ++i) {
+                const auto& cand = hwModal_.candidates[i];
+                const float ry = listR.top + listPad + static_cast<float>(i) * rowH - hwModal_.listScrollY;
+                if (ry + rowH < listR.top || ry > listR.bottom) continue;
+
+                const D2D1_RECT_F rowR = D2D1::RectF(listR.left + DipF(6.0f), ry + DipF(2.0f),
+                                                     listR.right - DipF(6.0f) - sbGap, ry + rowH - DipF(2.0f));
+                const std::wstring rowId = L"hwm.row." + std::to_wstring(i);
+                const bool hov = (hoverId_ == rowId);
+                const bool isPreview = hwModal_.showTechDetails && static_cast<int>(i) == hwModal_.previewIndex;
+                if (hov) {
+                    canvas_.FillRoundedRect(rowR.left, rowR.top, rowR.right - rowR.left, rowR.bottom - rowR.top,
+                                            DipF(7.0f), c.rowHover);
+                } else if (isPreview) {
+                    const D2D1_COLOR_F selBg = c.dark ? D2DColor(255, 255, 255, 0.05f) : D2DColor(15, 23, 42, 0.045f);
+                    canvas_.FillRoundedRect(rowR.left, rowR.top, rowR.right - rowR.left, rowR.bottom - rowR.top,
+                                            DipF(7.0f), selBg);
+                }
+
+                // Checkbox (16x16 dip)
+                const float cbSz = DipF(16.0f);
+                const float cbX = rowR.left + DipF(8.0f);
+                const float cbY = std::round((rowR.top + rowR.bottom - cbSz) * 0.5f);
+                const bool isChecked = (i < hwModal_.checked.size() && hwModal_.checked[i]) && !cand.alreadySent;
+                if (cand.alreadySent) {
+                    const D2D1_COLOR_F doneBg = D2D1::ColorF(c.good.r, c.good.g, c.good.b, c.dark ? 0.18f : 0.13f);
+                    const D2D1_COLOR_F doneBrd = D2D1::ColorF(c.good.r, c.good.g, c.good.b, c.dark ? 0.42f : 0.36f);
+                    canvas_.FillRoundedRect(cbX, cbY, cbSz, cbSz, DipF(4.5f), doneBg, doneBrd, 1.0f);
+                    canvas_.DrawVectorIcon(icons::IconId::Check, config_.capsule.iconPack,
+                                           cbX + cbSz * 0.5f, cbY + cbSz * 0.5f, DipF(10.5f), c.good);
+                } else if (isChecked) {
+                    const D2D1_COLOR_F cbBg = c.highContrast
+                        ? c.accent
+                        : BlendColor(c.cardBg, c.accent, c.dark ? 0.34f : 0.24f);
+                    const D2D1_COLOR_F cbBrd = c.highContrast
+                        ? c.accent
+                        : D2D1::ColorF(c.accent.r, c.accent.g, c.accent.b, c.dark ? 0.62f : 0.52f);
+                    const D2D1_COLOR_F cbFg = c.highContrast
+                        ? c.onAccent
+                        : (c.dark ? BlendColor(c.textPrimary, c.accent, 0.22f)
+                                  : BlendColor(c.accent, D2DColor(15, 23, 42, 1.0f), 0.30f));
+                    canvas_.FillRoundedRect(cbX, cbY, cbSz, cbSz, DipF(4.5f), cbBg, cbBrd, 1.0f);
+                    canvas_.DrawVectorIcon(icons::IconId::Check, config_.capsule.iconPack,
+                                           cbX + cbSz * 0.5f, cbY + cbSz * 0.5f, DipF(10.5f), cbFg);
+                } else {
+                    canvas_.FillRoundedRect(cbX, cbY, cbSz, cbSz, DipF(4.5f), c.controlBg, c.controlBorder, 1.0f);
+                }
+
+                // Right status badge
+                std::wstring badgeText;
+                D2D1_COLOR_F badgeBg = c.controlBg;
+                D2D1_COLOR_F badgeFg = c.textSecondary;
+                if (cand.alreadySent) {
+                    badgeText = Tr("hwreport.badge.already_sent");
+                    badgeBg = D2D1::ColorF(c.good.r, c.good.g, c.good.b, c.dark ? 0.16f : 0.12f);
+                    badgeFg = c.good;
+                } else if (!cand.isKnownSupported) {
+                    badgeText = Tr("hwreport.badge.new_device");
+                    badgeBg = c.dark ? BlendColor(c.cardBg, c.accent, 0.20f) : BlendColor(c.cardBg, c.accent, 0.12f);
+                    badgeFg = c.dark ? BlendColor(c.textPrimary, c.accent, 0.32f)
+                                     : BlendColor(c.accent, D2DColor(15, 23, 42, 1.0f), 0.25f);
+                } else {
+                    badgeText = Tr("hwreport.badge.supported");
+                    badgeBg = c.dark ? D2DColor(255, 255, 255, 0.06f) : D2DColor(15, 23, 42, 0.055f);
+                    badgeFg = c.textMuted;
+                }
+                const float badgeFont = DipF(10.5f * scale);
+                const float badgeW = canvas_.MeasureText(badgeText.c_str(), badgeFont, DWRITE_FONT_WEIGHT_MEDIUM) + DipF(16.0f);
+                const float badgeH = DipF(22.0f);
+                const float badgeY = std::round((rowR.top + rowR.bottom - badgeH) * 0.5f);
+                const D2D1_RECT_F badgeR = D2D1::RectF(rowR.right - DipF(6.0f) - badgeW, badgeY, rowR.right - DipF(6.0f), badgeY + badgeH);
+                canvas_.FillRoundedRect(badgeR.left, badgeR.top, badgeW, badgeH, DipF(10.0f), badgeBg);
+                canvas_.DrawTextBlock(badgeText.c_str(), badgeR, badgeFg, badgeFont,
+                                      DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER,
+                                      DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+                // Device name + subtle transport tag
+                const std::wstring busText = (cand.payload.device.transport == "usb") ? L"USB" : L"Bluetooth";
+                const float nameFont = DipF(12.0f * scale);
+                const float busFont = DipF(10.8f * scale);
+                const float busW = canvas_.MeasureText(busText.c_str(), busFont, DWRITE_FONT_WEIGHT_NORMAL) + DipF(12.0f);
+                const float nameL = cbX + cbSz + DipF(10.0f);
+                const float nameMaxR = std::max(nameL + DipF(40.0f), badgeR.left - DipF(8.0f) - busW);
+                const float measuredNameW = canvas_.MeasureText(cand.displayLabel.c_str(), nameFont, DWRITE_FONT_WEIGHT_MEDIUM);
+                const float actualNameW = std::min(measuredNameW + DipF(4.0f), nameMaxR - nameL);
+                canvas_.DrawTextBlock(cand.displayLabel.c_str(),
+                                      D2D1::RectF(nameL, rowR.top, nameL + actualNameW, rowR.bottom),
+                                      cand.alreadySent ? c.textSecondary : c.textPrimary, nameFont,
+                                      DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING,
+                                      DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                canvas_.DrawTextBlock(busText.c_str(),
+                                      D2D1::RectF(nameL + actualNameW + DipF(6.0f), rowR.top, badgeR.left - DipF(6.0f), rowR.bottom),
+                                      c.textMuted, busFont, DWRITE_FONT_WEIGHT_NORMAL,
+                                      DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+                const D2D1_RECT_F clippedRowR = D2D1::RectF(
+                    rowR.left, std::max(rowR.top, listR.top), rowR.right, std::min(rowR.bottom, listR.bottom));
+                if (clippedRowR.bottom > clippedRowR.top && !hwModal_.sending) {
+                    const size_t idx = i;
+                    hits_.push_back({rowId, clippedRowR, false, L"", true, [this, idx]() {
+                        if (idx >= hwModal_.candidates.size()) return;
+                        hwModal_.previewIndex = static_cast<int>(idx);
+                        if (!hwModal_.candidates[idx].alreadySent && idx < hwModal_.checked.size()) {
+                            hwModal_.checked[idx] = !hwModal_.checked[idx];
+                        }
+                        if (hwModal_.showTechDetails) RebuildHwModalJsonLines();
+                        Render();
+                    }});
+                }
+            }
+        }
+        canvas_.PopClip();
+
+        if (hwModal_.listMaxScroll > 0.5f) {
+            const float trackTop = listR.top + DipF(6.0f);
+            const float trackH = std::max(DipF(20.0f), (listR.bottom - listR.top) - DipF(12.0f));
+            const float thumbH = std::max(DipF(20.0f), trackH * (listViewH / std::max(listViewH, totalListH)));
+            const float frac = hwModal_.listScrollY / hwModal_.listMaxScroll;
+            const float ty = trackTop + (trackH - thumbH) * frac;
+            const D2D1_COLOR_F sbCol = c.dark ? D2DColor(255, 255, 255, 0.28f) : D2DColor(15, 23, 42, 0.26f);
+            canvas_.FillRoundedRect(listR.right - DipF(7.0f), ty, DipF(3.5f), thumbH, DipF(1.75f), sbCol);
+        }
+
+        // Expandable technical details (JSON + Copy JSON button — hidden by default!)
+        hwModal_.jsonRect = {};
+        hwModal_.jsonMaxScroll = 0.0f;
+        if (hwModal_.showTechDetails && hasCands) {
+            if (hwModal_.previewIndex < 0 || hwModal_.previewIndex >= static_cast<int>(hwModal_.candidates.size())) {
+                hwModal_.previewIndex = 0;
+                RebuildHwModalJsonLines();
+            }
+            const float techBarH = DipF(28.0f);
+            const std::wstring copyLabel = Tr("hwreport.btn.copy");
+            const float copyFont = DipF(11.0f * scale);
+            const float copyW = std::max(DipF(108.0f), canvas_.MeasureText(copyLabel.c_str(), copyFont, DWRITE_FONT_WEIGHT_MEDIUM) + DipF(20.0f));
+            const D2D1_RECT_F copyR = D2D1::RectF(innerR - copyW, techTop, innerR, techTop + techBarH);
+            const bool copyHov = hoverId_ == L"hwm.copy";
+            const bool copyPrs = pressedId_ == L"hwm.copy";
+            canvas_.FillRoundedRect(copyR.left, copyR.top, copyW, techBarH, DipF(7.0f),
+                                    copyPrs ? c.controlPress : (copyHov ? c.controlHover : c.controlBg),
+                                    c.controlBorder, 1.0f);
+            canvas_.DrawTextBlock(copyLabel.c_str(), copyR, c.textPrimary, copyFont,
+                                  DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER,
+                                  DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            hits_.push_back({L"hwm.copy", copyR, false, L"", true, [this]() {
+                if (CopyTextToClipboard(hwnd_, Utf8ToWide(hwModal_.jsonUtf8))) {
+                    hwModal_.statusMessage = Tr("hwreport.status.copied");
+                    hwModal_.statusIsSuccess = true;
+                    hwModal_.statusIsError = false;
+                    Render();
+                }
+            }});
+
+            const D2D1_RECT_F techSelR = D2D1::RectF(innerL, techTop, copyR.left - DipF(10.0f), techTop + techBarH);
+            const std::wstring techPrefix = Tr("hwreport.tech.json_for");
+            const std::wstring& curName = hwModal_.candidates[static_cast<size_t>(hwModal_.previewIndex)].displayLabel;
+            if (hwModal_.candidates.size() > 1 && !hwModal_.sending) {
+                const bool selOpen = dropdown_.active && dropdown_.key == L"hwm.device";
+                DrawDropdownButton(techSelR, (techPrefix + L" " + curName).c_str(), true,
+                                   hoverId_ == L"hwm.device", selOpen, c);
+                hits_.push_back({L"hwm.device", techSelR, false, L"", true, [this, techSelR]() {
+                    std::vector<std::wstring> opts;
+                    opts.reserve(hwModal_.candidates.size());
+                    for (const auto& cand : hwModal_.candidates) opts.push_back(cand.displayLabel);
+                    OpenDropdown(L"hwm.device", techSelR, opts, hwModal_.previewIndex, [this](int idx) {
+                        if (idx >= 0 && idx < static_cast<int>(hwModal_.candidates.size())) {
+                            hwModal_.previewIndex = idx;
+                            RebuildHwModalJsonLines();
+                        }
+                    });
+                }});
+            } else {
+                canvas_.DrawTextBlock((techPrefix + L" " + curName).c_str(), techSelR, c.textMuted,
+                                      DipF(11.2f * scale), DWRITE_FONT_WEIGHT_MEDIUM,
+                                      DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            }
+
+            const float jsonTop = techTop + techBarH + DipF(8.0f);
+            const D2D1_RECT_F jsonR = D2D1::RectF(innerL, jsonTop, innerR, bodyBot);
+            hwModal_.jsonRect = jsonR;
+
+            const D2D1_COLOR_F codeBg = c.dark ? D2DColor(14, 17, 24, 0.92f) : D2DColor(246, 248, 252, 1.0f);
+            canvas_.FillRoundedRect(jsonR.left, jsonR.top, innerW, std::max(DipF(20.0f), jsonR.bottom - jsonR.top),
+                                    DipF(9.0f), codeBg, c.controlBorder, 1.0f);
+
+            const float codePad = DipF(9.0f);
+            const float lineH = DipF(15.8f * scale);
+            const float viewH = std::max(1.0f, (jsonR.bottom - jsonR.top) - codePad * 2.0f);
+            const float totalCodeH = lineH * static_cast<float>(hwModal_.jsonLines.size());
+            hwModal_.jsonMaxScroll = std::max(0.0f, totalCodeH - viewH);
+            hwModal_.jsonScrollY = std::clamp(hwModal_.jsonScrollY, 0.0f, hwModal_.jsonMaxScroll);
+
+            canvas_.PushClip(jsonR.left + DipF(2.0f), jsonR.top + DipF(2.0f),
+                             innerW - DipF(4.0f), std::max(1.0f, (jsonR.bottom - jsonR.top) - DipF(4.0f)));
+            const float sbGap = hwModal_.jsonMaxScroll > 0.5f ? DipF(10.0f) : 0.0f;
+            for (size_t i = 0; i < hwModal_.jsonLines.size(); ++i) {
+                const float ly = jsonR.top + codePad + static_cast<float>(i) * lineH - hwModal_.jsonScrollY;
+                if (ly + lineH < jsonR.top || ly > jsonR.bottom) continue;
+                canvas_.DrawTextBlock(hwModal_.jsonLines[i].c_str(),
+                                      D2D1::RectF(jsonR.left + codePad, ly, jsonR.right - codePad - sbGap, ly + lineH),
+                                      c.textPrimary, DipF(11.0f * scale), DWRITE_FONT_WEIGHT_NORMAL,
+                                      DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            }
+            canvas_.PopClip();
+
+            if (hwModal_.jsonMaxScroll > 0.5f) {
+                const float trackTop = jsonR.top + DipF(6.0f);
+                const float trackH = std::max(DipF(18.0f), (jsonR.bottom - jsonR.top) - DipF(12.0f));
+                const float thumbH = std::max(DipF(20.0f), trackH * (viewH / std::max(viewH, totalCodeH)));
+                const float frac = hwModal_.jsonScrollY / hwModal_.jsonMaxScroll;
+                const float ty = trackTop + (trackH - thumbH) * frac;
+                const D2D1_COLOR_F sbCol = c.dark ? D2DColor(255, 255, 255, 0.28f) : D2DColor(15, 23, 42, 0.26f);
+                canvas_.FillRoundedRect(jsonR.right - DipF(7.0f), ty, DipF(3.5f), thumbH, DipF(1.75f), sbCol);
+            }
+        }
+
+        // Status line
+        std::wstring statusMsg = hwModal_.statusMessage;
+        D2D1_COLOR_F statusCol = c.textSecondary;
+        if (hwModal_.sending) {
+            statusMsg = (hwModal_.sendTotal > 1)
+                ? TrFmt("hwreport.status.sending_progress",
+                        {{"current", std::to_wstring(std::max(1, hwModal_.sendCurrent))},
+                         {"total", std::to_wstring(hwModal_.sendTotal)}})
+                : Tr("hwreport.status.sending");
+            statusCol = c.textSecondary;
+        } else if (hwModal_.statusIsError) {
+            statusCol = c.critical;
+        } else if (hwModal_.statusIsSuccess) {
+            statusCol = c.good;
+        } else if (hasCands && unsentCount == 0) {
+            statusMsg = Tr("hwreport.status.all_already_sent");
+            statusCol = c.good;
+        }
+        if (!statusMsg.empty()) {
+            canvas_.DrawTextBlock(statusMsg.c_str(),
+                                  D2D1::RectF(innerL, bodyBot + DipF(4.0f), innerR, bodyBot + statusH + DipF(2.0f)),
+                                  statusCol, DipF(11.3f * scale), DWRITE_FONT_WEIGHT_MEDIUM,
+                                  DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        }
+
+        // Footer: [▾ Show technical details]       [Close] [Send anonymously (muted accent)]
+        const float btnH = DipF(34.0f);
+        const float btnY = my + modalH - DipF(14.0f) - btnH;
+        const float btnFont = DipF(12.0f * scale);
+
+        auto drawModalBtn = [&](const wchar_t* id, D2D1_RECT_F r, const std::wstring& label,
+                                bool mutedAccent, bool enabled, std::function<void()> onClick) {
+            const bool hov = enabled && hoverId_ == id;
+            const bool prs = enabled && pressedId_ == id;
+            D2D1_COLOR_F bg = prs ? c.controlPress : (hov ? c.controlHover : c.controlBg);
+            D2D1_COLOR_F brd = c.controlBorder;
+            D2D1_COLOR_F fg = enabled ? c.textPrimary : c.textDisabled;
+            if (mutedAccent) {
+                if (!enabled) {
+                    bg = c.controlBg;
+                    brd = c.controlBorder;
+                    fg = c.textDisabled;
+                } else if (c.highContrast) {
+                    bg = c.accent;
+                    brd = c.accent;
+                    fg = c.onAccent;
+                } else {
+                    const float mix = prs ? (c.dark ? 0.40f : 0.30f)
+                                    : (hov ? (c.dark ? 0.33f : 0.24f)
+                                           : (c.dark ? 0.24f : 0.16f));
+                    bg = BlendColor(c.cardBg, c.accent, mix);
+                    brd = D2D1::ColorF(c.accent.r, c.accent.g, c.accent.b,
+                                       hov ? (c.dark ? 0.56f : 0.46f) : (c.dark ? 0.42f : 0.34f));
+                    fg = c.dark ? BlendColor(c.textPrimary, c.accent, 0.25f)
+                                : BlendColor(c.accent, D2DColor(15, 23, 42, 1.0f), 0.32f);
+                }
+            }
+            canvas_.FillRoundedRect(r.left, r.top, r.right - r.left, r.bottom - r.top, DipF(8.0f), bg, brd, 1.0f);
+            canvas_.DrawTextBlock(label.c_str(), r, fg, btnFont,
+                                  mutedAccent ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
+                                  DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            if (enabled) {
+                hits_.push_back({id, r, false, L"", true, std::move(onClick)});
+            }
+        };
+
+        const bool canSend = hasCands && selectedCount > 0 && !hwModal_.sending &&
+                             static_cast<bool>(hwReportHooks_.onSendReports);
+        const std::wstring sendLabel = hwModal_.sending
+            ? Tr("hwreport.btn.sending")
+            : (selectedCount > 1
+                   ? TrFmt("hwreport.btn.send_count", {{"count", std::to_wstring(selectedCount)}})
+                   : Tr("hwreport.btn.send"));
+        const float sendW = std::max(DipF(132.0f), canvas_.MeasureText(sendLabel.c_str(), btnFont, DWRITE_FONT_WEIGHT_SEMI_BOLD) + DipF(26.0f));
+        const D2D1_RECT_F sendR = D2D1::RectF(innerR - sendW, btnY, innerR, btnY + btnH);
+        drawModalBtn(L"hwm.send", sendR, sendLabel, true, canSend, [this]() {
+            std::vector<diag::HwReportPayload> toSend;
+            for (size_t i = 0; i < hwModal_.candidates.size(); ++i) {
+                if (!hwModal_.candidates[i].alreadySent && i < hwModal_.checked.size() && hwModal_.checked[i]) {
+                    toSend.push_back(hwModal_.candidates[i].payload);
+                }
+            }
+            if (toSend.empty()) return;
+            hwModal_.sending = true;
+            hwModal_.sendCurrent = 1;
+            hwModal_.sendTotal = static_cast<int>(toSend.size());
+            hwModal_.statusMessage.clear();
+            hwModal_.statusIsError = false;
+            hwModal_.statusIsSuccess = false;
+            Render();
+            if (hwReportHooks_.onSendReports) {
+                hwReportHooks_.onSendReports(toSend);
+            }
+        });
+
+        const std::wstring closeLabel = Tr("hwreport.btn.close");
+        const float closeW = std::max(DipF(82.0f), canvas_.MeasureText(closeLabel.c_str(), btnFont, DWRITE_FONT_WEIGHT_MEDIUM) + DipF(22.0f));
+        const D2D1_RECT_F closeBtnR = D2D1::RectF(sendR.left - DipF(8.0f) - closeW, btnY, sendR.left - DipF(8.0f), btnY + btnH);
+        drawModalBtn(L"hwm.cancel", closeBtnR, closeLabel, false, !hwModal_.sending, [this]() { CloseHwReportModal(); });
+
+        // Collapsible "Show technical details" link on footer left (hidden when no candidates)
+        if (hasCands) {
+            const std::wstring techLabel = hwModal_.showTechDetails
+                ? Tr("hwreport.tech.hide")
+                : Tr("hwreport.tech.show");
+            const float techFont = DipF(11.3f * scale);
+            const float techMaxW = std::max(DipF(60.0f), closeBtnR.left - innerL - DipF(10.0f));
+            const float techMeasuredW = canvas_.MeasureText(techLabel.c_str(), techFont, DWRITE_FONT_WEIGHT_MEDIUM) + DipF(20.0f);
+            const float techW = std::min(techMaxW, techMeasuredW);
+            const D2D1_RECT_F techR = D2D1::RectF(innerL, btnY + DipF(3.0f), innerL + techW, btnY + btnH - DipF(3.0f));
+            const bool techHov = hoverId_ == L"hwm.toggle_tech";
+            const D2D1_COLOR_F techCol = techHov ? c.textPrimary : c.textSecondary;
+            canvas_.DrawVectorIcon(hwModal_.showTechDetails ? icons::IconId::ChevronUp : icons::IconId::ChevronDown,
+                                   config_.capsule.iconPack, techR.left + DipF(7.0f),
+                                   (techR.top + techR.bottom) * 0.5f, DipF(11.0f), techCol);
+            canvas_.DrawTextBlock(techLabel.c_str(),
+                                  D2D1::RectF(techR.left + DipF(18.0f), techR.top, techR.right, techR.bottom),
+                                  techCol, techFont, DWRITE_FONT_WEIGHT_MEDIUM,
+                                  DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            hits_.push_back({L"hwm.toggle_tech", techR, false, L"", true, [this]() {
+                SetHwReportTechDetailsExpanded(!hwModal_.showTechDetails);
+            }});
+        }
     }
 
     void DrawDropdownButton(D2D1_RECT_F rect, const wchar_t* text, bool enabled, bool hovered, bool open, const SettingsColors& c) {
@@ -4098,6 +4845,7 @@ private:
             next.wirelessExperimentalEnabled = def.wirelessExperimentalEnabled;
             next.batteryPauseInFullscreen = def.batteryPauseInFullscreen;
             next.appleBleEnabled = def.appleBleEnabled;
+            next.twsRfcommEnabled = def.twsRfcommEnabled;
             next.batteryLowThreshold = def.batteryLowThreshold;
             next.batteryPollPreset = def.batteryPollPreset;
             next.batteryForecastEnabled = def.batteryForecastEnabled;
@@ -4123,6 +4871,8 @@ private:
         case 5:
             CancelHotkeyCapture(true);
             next.sensorPollPreset = def.sensorPollPreset;
+            next.cpuTempExternalEnabled = def.cpuTempExternalEnabled;
+            next.cpuTempAcpiEnabled = def.cpuTempAcpiEnabled;
             next.checkUpdatesDaily = def.checkUpdatesDaily;
             next.notifications.enabled = def.notifications.enabled;
             next.notifications.muteInFullscreen = def.notifications.muteInFullscreen;
@@ -4433,7 +5183,24 @@ private:
             CloseDropdown();
             LayoutGeometry();
             Render();
+            if (wParam == SIZE_MINIMIZED || wParam == SIZE_RESTORED || wParam == SIZE_MAXIMIZED) {
+                if (windowHooks_.onZOrderSync) windowHooks_.onZOrderSync();
+            }
             return 0;
+
+        case WM_EXITSIZEMOVE: {
+            if (hwnd_ && !IsIconic(hwnd_) && !IsZoomed(hwnd_)) {
+                RECT wr{};
+                if (GetWindowRect(hwnd_, &wr) && (wr.right - wr.left) >= 300 && (wr.bottom - wr.top) >= 200) {
+                    SettingsWindowBounds bounds{true, wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top};
+                    if (bounds != config_.settingsWindowBounds) {
+                        config_.settingsWindowBounds = bounds;
+                        if (windowHooks_.onBoundsChanged) windowHooks_.onBoundsChanged(bounds);
+                    }
+                }
+            }
+            return 0;
+        }
 
         case WM_DPICHANGED: {
             dpi_ = HIWORD(wParam);
@@ -4516,6 +5283,27 @@ private:
                 Render();
                 return 0;
             }
+            if (hwModal_.active) {
+                POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                ScreenToClient(hwnd_, &pt);
+                const float mx = static_cast<float>(pt.x);
+                const float my = static_cast<float>(pt.y);
+                const float step = -static_cast<float>(delta) / static_cast<float>(WHEEL_DELTA) * DipF(50.0f);
+                if (hwModal_.showTechDetails && hwModal_.jsonMaxScroll > 0.5f && PtInRectF(hwModal_.jsonRect, mx, my)) {
+                    hwModal_.jsonScrollY = std::clamp(hwModal_.jsonScrollY + step, 0.0f, hwModal_.jsonMaxScroll);
+                    Render();
+                } else if (hwModal_.listMaxScroll > 0.5f && PtInRectF(hwModal_.listRect, mx, my)) {
+                    hwModal_.listScrollY = std::clamp(hwModal_.listScrollY + step, 0.0f, hwModal_.listMaxScroll);
+                    Render();
+                } else if (hwModal_.showTechDetails && hwModal_.jsonMaxScroll > 0.5f) {
+                    hwModal_.jsonScrollY = std::clamp(hwModal_.jsonScrollY + step, 0.0f, hwModal_.jsonMaxScroll);
+                    Render();
+                } else if (hwModal_.listMaxScroll > 0.5f) {
+                    hwModal_.listScrollY = std::clamp(hwModal_.listScrollY + step, 0.0f, hwModal_.listMaxScroll);
+                    Render();
+                }
+                return 0;
+            }
             if (inlineEdit_ && !inlineEditIsSearch_) {
                 DestroyInlineEdit(true);
             }
@@ -4542,6 +5330,8 @@ private:
         case WM_ACTIVATE:
             if (LOWORD(wParam) == WA_INACTIVE && capturingHotkey_ >= 0) {
                 CancelHotkeyCapture(true);
+            } else if (LOWORD(wParam) != WA_INACTIVE && windowHooks_.onZOrderSync) {
+                windowHooks_.onZOrderSync();
             }
             break;
 
@@ -4574,6 +5364,10 @@ private:
                 if (dropdown_.active) {
                     CloseDropdown();
                     Render();
+                    return 0;
+                }
+                if (hwModal_.active) {
+                    CloseHwReportModal();
                     return 0;
                 }
                 if (!searchQuery_.empty()) {
@@ -4664,9 +5458,11 @@ private:
 
             // Check slider hover first
             std::wstring nextSlHover;
-            if (auto* sl = FindSliderAt(x, y)) {
-                nextSlHover = sl->key;
-                wantHand = true;
+            if (!hwModal_.active) {
+                if (auto* sl = FindSliderAt(x, y)) {
+                    nextSlHover = sl->key;
+                    wantHand = true;
+                }
             }
 
             if (nextSlHover.empty()) {
@@ -4739,7 +5535,7 @@ private:
             }
 
             // Scrollbar grab
-            if (maxScroll_ > 1.0f && scrollbarAlpha_ > 0.05f) {
+            if (!hwModal_.active && maxScroll_ > 1.0f && scrollbarAlpha_ > 0.05f) {
                 const auto sbR = ComputeScrollbarThumbRect();
                 const D2D1_RECT_F grabR = D2D1::RectF(sbR.left - DipF(6.0f), sbR.top - DipF(4.0f),
                                                       scrollViewport_.right, sbR.bottom + DipF(4.0f));
@@ -4753,14 +5549,16 @@ private:
             }
 
             // Slider press (direct click-to-value + drag)
-            if (auto* sl = FindSliderAt(x, y)) {
-                draggingSliderKey_ = sl->key;
-                const int v = ComputeSliderValueFromX(*sl, x);
-                sl->sliderValue = v;
-                if (sl->onSliderPreview) sl->onSliderPreview(v);
-                SetCapture(hwnd_);
-                Render();
-                return 0;
+            if (!hwModal_.active) {
+                if (auto* sl = FindSliderAt(x, y)) {
+                    draggingSliderKey_ = sl->key;
+                    const int v = ComputeSliderValueFromX(*sl, x);
+                    sl->sliderValue = v;
+                    if (sl->onSliderPreview) sl->onSliderPreview(v);
+                    SetCapture(hwnd_);
+                    Render();
+                    return 0;
+                }
             }
 
             // Hit targets
@@ -4776,6 +5574,10 @@ private:
                     Render();
                     return 0;
                 }
+            }
+            if (hwModal_.active && !PtInRectF(hwModal_.cardRect, x, y)) {
+                CloseHwReportModal();
+                return 0;
             }
             if (capturingHotkey_ >= 0) {
                 CancelHotkeyCapture(true);
@@ -4832,7 +5634,7 @@ private:
             DestroyWindow(hwnd_);
             return 0;
 
-        case WM_NCDESTROY:
+        case WM_NCDESTROY: {
             if (capturingHotkey_ >= 0) {
                 capturingHotkey_ = -1;
                 if (hotkeyHooks_.onSuspendHotkeys) hotkeyHooks_.onSuspendHotkeys(false);
@@ -4841,10 +5643,13 @@ private:
             DestroyInlineEdit(false);
             tooltip_.Destroy();
             canvas_.Release();
+            auto onClosed = std::move(windowHooks_.onClosed);
             handle_ = nullptr;
             SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
             if (ownedByWindow) delete this;
+            if (onClosed) onClosed();
             return 0;
+        }
         }
         return DefWindowProcW(hwnd_, msg, wParam, lParam);
     }
@@ -4859,6 +5664,30 @@ private:
         float scrollY = 0.0f;
         float maxScroll = 0.0f;
         std::function<void(int)> onSelect;
+    };
+
+    struct HwReportModalState {
+        bool active = false;
+        bool loading = false;
+        bool sending = false;
+        int sendCurrent = 0;
+        int sendTotal = 0;
+        bool showTechDetails = false;
+        std::vector<diag::HwReportCandidate> candidates;
+        std::vector<bool> checked;
+        int previewIndex = 0;
+        std::string jsonUtf8;
+        std::vector<std::wstring> jsonLines;
+        float listScrollY = 0.0f;
+        float listMaxScroll = 0.0f;
+        float jsonScrollY = 0.0f;
+        float jsonMaxScroll = 0.0f;
+        std::wstring statusMessage;
+        bool statusIsError = false;
+        bool statusIsSuccess = false;
+        D2D1_RECT_F cardRect{};
+        D2D1_RECT_F listRect{};
+        D2D1_RECT_F jsonRect{};
     };
 
     HWND& handle_;
@@ -4877,6 +5706,9 @@ private:
     AiQuotaSnapshot aiQuotaState_;
     SettingsHotkeyHooks hotkeyHooks_;
     HotkeyStatusArray hotkeyStatuses_{};
+    SettingsHwReportHooks hwReportHooks_;
+    SettingsWindowHooks windowHooks_;
+    HwReportModalState hwModal_;
     int capturingHotkey_ = -1;
     uint32_t captureModifiers_ = 0;
     std::wstring captureError_;
@@ -4951,10 +5783,15 @@ bool SettingsWindow::Show(HINSTANCE instance, HWND owner, const UserConfig& conf
                           PreviewTint previewWidth, bool brightnessSupported,
                           SettingsUpdateHooks updateHooks,
                           SettingsAiHooks aiHooks,
-                          SettingsHotkeyHooks hotkeyHooks) {
+                          SettingsHotkeyHooks hotkeyHooks,
+                          SettingsHwReportHooks hwReportHooks,
+                          SettingsWindowHooks windowHooks) {
     if (hwnd_ && IsWindow(hwnd_)) {
         if (IsIconic(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
         if (activate) SetForegroundWindow(hwnd_);
+        if (auto* session = reinterpret_cast<SettingsSession*>(GetWindowLongPtrW(hwnd_, GWLP_USERDATA))) {
+            session->NotifyZOrderSync();
+        }
         return true;
     }
 
@@ -4975,7 +5812,8 @@ bool SettingsWindow::Show(HINSTANCE instance, HWND owner, const UserConfig& conf
     auto session = std::make_unique<SettingsSession>(
         hwnd_, config, batteries, std::move(apply), std::move(previewTint),
         capsulePreview, std::move(previewCapsuleTint), std::move(previewWidth),
-        brightnessSupported, std::move(updateHooks), std::move(aiHooks), std::move(hotkeyHooks));
+        brightnessSupported, std::move(updateHooks), std::move(aiHooks), std::move(hotkeyHooks),
+        std::move(hwReportHooks), std::move(windowHooks));
 
     // Normal standalone Windows 11 window: no owner, no TOPMOST, has Minimize/Maximize & taskbar icon.
     constexpr DWORD kStyle = WS_OVERLAPPEDWINDOW;
@@ -5028,6 +5866,41 @@ void SettingsWindow::SetHotkeyStatuses(const HotkeyStatusArray& statuses) {
     if (!hwnd_) return;
     if (auto* session = reinterpret_cast<SettingsSession*>(GetWindowLongPtrW(hwnd_, GWLP_USERDATA))) {
         session->SetHotkeyStatuses(statuses);
+    }
+}
+
+void SettingsWindow::SetHwReportCandidates(const std::vector<diag::HwReportCandidate>& candidates) {
+    if (!hwnd_) return;
+    if (auto* session = reinterpret_cast<SettingsSession*>(GetWindowLongPtrW(hwnd_, GWLP_USERDATA))) {
+        session->SetHwReportCandidates(candidates);
+    }
+}
+
+void SettingsWindow::SetHwReportSendProgress(int current, int total) {
+    if (!hwnd_) return;
+    if (auto* session = reinterpret_cast<SettingsSession*>(GetWindowLongPtrW(hwnd_, GWLP_USERDATA))) {
+        session->SetHwReportSendProgress(current, total);
+    }
+}
+
+void SettingsWindow::SetHwReportBatchResult(const diag::HwReportBatchResult& result) {
+    if (!hwnd_) return;
+    if (auto* session = reinterpret_cast<SettingsSession*>(GetWindowLongPtrW(hwnd_, GWLP_USERDATA))) {
+        session->SetHwReportBatchResult(result);
+    }
+}
+
+void SettingsWindow::OpenHwReportModal() {
+    if (!hwnd_) return;
+    if (auto* session = reinterpret_cast<SettingsSession*>(GetWindowLongPtrW(hwnd_, GWLP_USERDATA))) {
+        session->OpenHwReportModal();
+    }
+}
+
+void SettingsWindow::SetHwReportTechDetailsExpanded(bool expanded) {
+    if (!hwnd_) return;
+    if (auto* session = reinterpret_cast<SettingsSession*>(GetWindowLongPtrW(hwnd_, GWLP_USERDATA))) {
+        session->SetHwReportTechDetailsExpanded(expanded);
     }
 }
 

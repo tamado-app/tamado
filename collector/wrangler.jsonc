@@ -1,0 +1,45 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tamado-hw-collector",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": {
+    "logs": {
+      "enabled": true,
+      "invocation_logs": false
+    }
+  },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+  "vars": {
+    "POW_DIFFICULTY": "18",
+    "HOURLY_LIMIT": "20",
+    "CHALLENGE_TTL_SEC": "120"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "tamado-hw-compat-db",
+      "database_id": "REPLACE_WITH_YOUR_EU_D1_DATABASE_ID"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RATE_LIMITER",
+        "class_name": "RateLimitDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["RateLimitDO"]
+    }
+  ],
+  "triggers": {
+    "crons": ["0 6 * * *"]
+  }
+}

@@ -8,6 +8,9 @@
 #include "app/HotkeyManager.h"
 #include "app/UpdateClient.h"
 #include "battery/BatteryTypes.h"
+#include "diag/HwReport.h"
+#include "diag/HwReportClient.h"
+#include "taskbar/TaskbarLayout.h"
 
 namespace tamado {
 
@@ -32,6 +35,19 @@ struct SettingsHotkeyHooks {
     std::function<void(bool suspend)> onSuspendHotkeys; // temporarily unregister Tamado hotkeys while recording
 };
 
+struct SettingsHwReportHooks {
+    std::function<void()> onRequestCandidates;
+    std::function<void(const std::vector<diag::HwReportPayload>&)> onSendReports;
+};
+
+struct SettingsWindowHooks {
+    RectI popupRectPx{};
+    std::function<void(HWND)> onCreated;
+    std::function<void()> onZOrderSync;
+    std::function<void()> onClosed;
+    std::function<void(const SettingsWindowBounds&)> onBoundsChanged;
+};
+
 class SettingsWindow {
 public:
     using Apply = std::function<bool(const UserConfig&)>;
@@ -48,13 +64,20 @@ public:
               PreviewTint previewWidth = {}, bool brightnessSupported = false,
               SettingsUpdateHooks updateHooks = {},
               SettingsAiHooks aiHooks = {},
-              SettingsHotkeyHooks hotkeyHooks = {});
+              SettingsHotkeyHooks hotkeyHooks = {},
+              SettingsHwReportHooks hwReportHooks = {},
+              SettingsWindowHooks windowHooks = {});
     void Close();
     bool Translate(MSG& message) const;
     void Refresh(const UserConfig& config);
     void SetUpdateState(const UpdateState& state);
     void SetAiQuotaState(const AiQuotaSnapshot& snapshot);
     void SetHotkeyStatuses(const HotkeyStatusArray& statuses);
+    void SetHwReportCandidates(const std::vector<diag::HwReportCandidate>& candidates);
+    void SetHwReportSendProgress(int current, int total);
+    void SetHwReportBatchResult(const diag::HwReportBatchResult& result);
+    void OpenHwReportModal();
+    void SetHwReportTechDetailsExpanded(bool expanded);
     void SelectPage(int pageIndex);
     void FocusUpdatesSection();
     int CurrentPage() const;

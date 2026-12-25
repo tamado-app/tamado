@@ -206,11 +206,16 @@ int RunSensorsProbe() {
     const SystemSensorsSnapshot s = mon.SampleFull(true);
     std::wstring vendorSource;
     const int vendorTemp = mon.ProbeVendorGpuTemp(vendorSource);  // the AMD ADLX / Intel Level Zero fallback itself
+    const CpuTempProbeDiagnostics cpuProbe = mon.ProbeCpuTemp(true, true);
     mon.Shutdown();
 
     std::wostringstream oss;
     oss << L"[Sensors] cpu=" << s.cpuPercent << L"%"
-        << L", ram=" << s.ramPercent << L"% (" << FormatRamSummary(s.ramUsedGb, s.ramTotalGb) << L")"
+        << L", cpuTemp=" << FormatTempC(s.cpuTempC);
+    if (s.cpuTempSource != CpuTempSource::None) {
+        oss << L" (" << FormatCpuTempSourceKey(s.cpuTempSource) << L")";
+    }
+    oss << L", ram=" << s.ramPercent << L"% (" << FormatRamSummary(s.ramUsedGb, s.ramTotalGb) << L")"
         << L", gpu=" << s.gpuPercent << L"%"
         << L", gpuTemp=" << FormatTempC(s.gpuTempC)
         << L", vram=" << s.vramPercent << L"%"
@@ -221,6 +226,19 @@ int RunSensorsProbe() {
     PrintLineUtf8(L"[Sensors] gpuName=" + (s.gpuName.empty() ? std::wstring(L"—") : s.gpuName));
     PrintLineUtf8(L"[Sensors] gpuTempVendor=" +
                   (vendorTemp > 0 ? vendorSource + L" " + FormatTempC(vendorTemp) : std::wstring(L"—")));
+    {
+        std::wostringstream cpuDiag;
+        cpuDiag << L"[Sensors] cpuTempBridges: coreTemp=" << FormatTempC(cpuProbe.coreTempC)
+                << L", lhm=" << FormatTempC(cpuProbe.lhmTempC)
+                << L", hwinfo=" << FormatTempC(cpuProbe.hwInfoTempC)
+                << L", aida64=" << FormatTempC(cpuProbe.aida64TempC)
+                << L", acpiRawZones=" << cpuProbe.rawAcpiZones.size();
+        for (const auto& z : cpuProbe.rawAcpiZones) {
+            cpuDiag << L" [" << z.name << L"=" << std::fixed << std::setprecision(2) << z.tempC
+                    << (AcpiThermalFilter::IsKnownBiosStub(z.tempC, z.highPrecision) ? L"C stub]" : L"C]");
+        }
+        PrintLineUtf8(cpuDiag.str());
+    }
     std::wostringstream top;
     top << L"[Sensors] topCpu:";
     for (const auto& p : s.topCpu) top << L" " << p.name << L"=" << (p.cpuPercent > 0 ? std::to_wstring(p.cpuPercent) : L"<1") << L"%";
@@ -238,6 +256,7 @@ int RunBatteriesProbe(const AppOptions& opts) {
     cfg.enableWirelessHid = opts.wirelessHidEnabled;
     cfg.enableWirelessExperimental = opts.wirelessExperimentalEnabled;
     cfg.enableAppleBle = opts.appleBleEnabled;
+    cfg.enableTwsRfcomm = opts.twsRfcommEnabled;
     cfg.lowThresholdPercent = opts.batteryLowThreshold;
     const std::wstring dataDir = GetAppDataDir();
     if (!dataDir.empty()) cfg.profilesPath = dataDir + L"\\device_profiles.json";
@@ -288,6 +307,9 @@ int RunExportDiagnostics(const AppOptions& opts) {
     state.wirelessExperimentalEnabled = opts.wirelessExperimentalEnabled;
     state.pauseInFullscreen = opts.batteryPauseInFullscreen;
     state.appleBleEnabled = opts.appleBleEnabled;
+    state.twsRfcommEnabled = opts.twsRfcommEnabled;
+    state.cpuTempExternalEnabled = opts.cpuTempExternalEnabled;
+    state.cpuTempAcpiEnabled = opts.cpuTempAcpiEnabled;
     state.batteryPollSec = BatteryPollIntervalSec(opts.batteryPollPreset);
     const diag::DiagExportResult r = diag::ExportDiagnostics(state);
     if (!r.ok) {

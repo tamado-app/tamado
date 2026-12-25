@@ -1,6 +1,7 @@
 #include "battery/wireless/BatterySanitizer.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace tamado::wireless {
 
@@ -112,6 +113,9 @@ std::vector<BatteryReading> BatterySanitizer::Process(const std::vector<Wireless
 
         if (o.kind == ObservationKind::Asleep || o.kind == ObservationKind::Silent) {
             st.linkUp = false;
+            st.wokeFromSleep = true;
+            st.riseSteps = 0;
+            st.fullCandidateSince = 0;
             if (st.hasValid) {
                 emitLastValid(nowUnixSec - st.validAt <= kGracePeriodSec);
             }
@@ -145,7 +149,10 @@ std::vector<BatteryReading> BatterySanitizer::Process(const std::vector<Wireless
             out.push_back(r);
             continue;
         }
-        if (b.percent != 100) st.cablePinned = false;
+        if (b.percent != 100) {
+            st.cablePinned = false;
+            st.fullCandidateSince = 0;
+        }
 
         if (b.percent < 0) {
             // Level unknown (charging on the cable, 0x7F marker): keep the last real level.
@@ -163,13 +170,89 @@ std::vector<BatteryReading> BatterySanitizer::Process(const std::vector<Wireless
             continue;
         }
 
+        const int clampedPct = std::clamp(b.percent, 0, 100);
+        bool effectiveCharging = b.charging;
+
+        // Step 3: Anti-spike gate — a single sudden drop >= 25 % without sleep/charging requires a confirming packet.
+        if (st.hasValid && !st.wokeFromSleep && !b.charging &&
+            (st.percent - clampedPct) >= kMaxSingleDropPct) {
+            if (st.pendingSpikePercent < 0 || std::abs(st.pendingSpikePercent - clampedPct) > 5) {
+                st.pendingSpikePercent = clampedPct;
+                emitLastValid(true);
+                continue;
+            }
+        }
+        st.pendingSpikePercent = -1;
+
+        // Step 6: Hold 100 % without explicit full/charging flag for kFullConfirmDelaySec when jumping from < 100 %.
+        if (o.falseFullOnCable && clampedPct == 100 && !b.charging && !b.full && st.hasValid && st.percent < 100) {
+            if (st.fullCandidateSince == 0) st.fullCandidateSince = at;
+            if (at - st.fullCandidateSince < kFullConfirmDelaySec) {
+                r.percent = st.percent;
+                r.isCharging = st.charging || st.heuristicCharging;
+                r.accuracy = BatteryAccuracy::Coarse;
+                r.updatedAtUnixSec = at;
+                r.hasBatteryReport = true;
+                out.push_back(r);
+                continue;
+            }
+        }
+
+        // Steps 2–5: Heuristic charging inference for "silent" devices without an explicit charging bit.
+        if (b.charging) {
+            st.heuristicCharging = false;
+            st.riseSteps = 0;
+            st.anchorPercent = clampedPct;
+            st.lastRiseAt = at;
+        } else if (st.hasValid) {
+            if (clampedPct < st.percent) {
+                // Step 5a: immediate reset on any % drop.
+                st.heuristicCharging = false;
+                st.riseSteps = 0;
+                st.anchorPercent = clampedPct;
+                st.lastRiseAt = 0;
+            } else if (st.wokeFromSleep) {
+                // Step 4: ignore the very first reading after sleep (OCV rebound protection).
+                st.anchorPercent = clampedPct;
+            } else {
+                const bool pctRose = clampedPct > st.percent;
+                const bool mvRose = (b.millivolts > 0 && st.lastMillivolts > 0 &&
+                                     (b.millivolts - st.lastMillivolts) >= kVoltageRiseThresholdMv &&
+                                     clampedPct >= st.percent);
+                if (pctRose || mvRose) {
+                    if (st.lastRiseAt > 0 && (at - st.lastRiseAt) > kRiseStepWindowSec && !st.heuristicCharging) {
+                        st.riseSteps = 0;
+                        st.anchorPercent = st.percent;
+                    }
+                    if (st.anchorPercent < 0) st.anchorPercent = st.percent;
+                    ++st.riseSteps;
+                    st.lastRiseAt = at;
+                    const int gainFromAnchor = clampedPct - st.anchorPercent;
+                    if (gainFromAnchor >= kOcvReboundThresholdPct || st.riseSteps >= 2 || mvRose) {
+                        st.heuristicCharging = true;
+                    }
+                } else if (st.heuristicCharging && clampedPct < 95 &&
+                           st.lastRiseAt > 0 && (at - st.lastRiseAt) >= kHeuristicPlateauSec) {
+                    // Step 5b: plateau timeout below 95 %.
+                    st.heuristicCharging = false;
+                    st.riseSteps = 0;
+                    st.anchorPercent = clampedPct;
+                }
+            }
+            if (st.heuristicCharging) effectiveCharging = true;
+        } else {
+            st.anchorPercent = clampedPct;
+        }
+
+        st.wokeFromSleep = false;
+        if (b.millivolts > 0) st.lastMillivolts = b.millivolts;
         st.hasValid = true;
-        st.percent = std::clamp(b.percent, 0, 100);
-        st.charging = b.charging;
+        st.percent = clampedPct;
+        st.charging = effectiveCharging;
         st.accuracy = acc;
         st.validAt = at;
         r.percent = st.percent;
-        r.isCharging = b.charging;
+        r.isCharging = effectiveCharging;
         r.accuracy = acc;
         r.updatedAtUnixSec = at;
         r.hasBatteryReport = true;

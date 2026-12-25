@@ -230,6 +230,7 @@ struct AppearanceSettings {
 struct CapsuleSettings {
     bool singleRow = false;
     bool cpu = true;
+    bool cpuTemp = false;
     bool ram = true;
     bool gpuTemp = true;
     bool mic = true;
@@ -299,6 +300,15 @@ struct HotkeySettings {
     bool operator==(const HotkeySettings&) const = default;
 };
 
+struct SettingsWindowBounds {
+    bool hasPosition = false;
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+    bool operator==(const SettingsWindowBounds&) const = default;
+};
+
 struct UserConfig {
     std::string language = "auto"; // "auto", "ru", "en", or external locale code
     AppearanceSettings appearance;
@@ -324,10 +334,13 @@ struct UserConfig {
     bool wirelessExperimentalEnabled = false;
     bool batteryPauseInFullscreen = true;  // no active HID requests while a game is fullscreen
     bool appleBleEnabled = true;           // AirPods / Beats levels from their BLE advertisements (listen only)
+    bool twsRfcommEnabled = true;          // Non-Apple TWS levels via short Classic Bluetooth RFCOMM sessions
     int batteryLowThreshold = 20;
     BatteryPollPreset batteryPollPreset = BatteryPollPreset::Balanced;
     bool batteryForecastEnabled = true;
     SensorPollPreset sensorPollPreset = SensorPollPreset::Balanced;
+    bool cpuTempExternalEnabled = true;    // Read-only bridges to running Core Temp / LHM / HWiNFO / AIDA64
+    bool cpuTempAcpiEnabled = true;        // Cautious ACPI Thermal Zone fallback via 4-stage liveness filter
 
     bool aiQuotasEnabled = true;
     bool aiQuotasShowInCapsule = true;
@@ -344,8 +357,12 @@ struct UserConfig {
 
     bool checkUpdatesDaily = true;
     int64_t lastUpdateCheckUnix = 0;
+    // Strict opt-in (default OFF): when explicitly enabled in the installer or Settings,
+    // sends at most one anonymized hardware compatibility report for a newly seen unsupported device.
+    bool hwReportAutoUnknown = false;
     NotificationSettings notifications;
     HotkeySettings hotkeys;
+    SettingsWindowBounds settingsWindowBounds;
 
     bool keepAwakeShowInCapsule = true;
     int keepAwakeCustomMinutes = 180; // 15..720 (default 3 ч)

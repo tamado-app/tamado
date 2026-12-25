@@ -16,8 +16,10 @@ enum class BatterySource {
     Gamepad,      // DualSense / DualShock 4 (HID), Xbox (Windows.Gaming.Input / XInput)
     HidStandard,  // Battery Strength / RemainingCapacity of the HID descriptor
     AppleBle,     // AirPods / Beats proximity advertisements (listen only)
+    LogitechBle,  // Logitech HID++ 2.0 over Bluetooth LE (Win32 HID-over-GATT 0xFF43)
+    TwsRfcomm,    // Non-Apple TWS headphones over short Win32 Classic RFCOMM sessions
 };
-inline constexpr int kLastBatterySourceValue = static_cast<int>(BatterySource::AppleBle);
+inline constexpr int kLastBatterySourceValue = static_cast<int>(BatterySource::TwsRfcomm);
 
 enum class BatteryAccuracy {
     Exact,
@@ -61,6 +63,7 @@ struct BatteryReading {
     std::wstring note;  // short hint instead of a level ("подключите по Bluetooth", "заряжается по кабелю")
     std::wstring parts; // levels of the parts of one device ("Л 80 · П 70 · Кейс 40"), shown under the name
     std::vector<BatteryPart> partList;
+    uint64_t bluetoothAddress = 0; // Classic Bluetooth 48-bit BTH_ADDR (in-memory only, never persisted)
 };
 
 struct BatteryDeviceView {
@@ -101,6 +104,7 @@ struct BatteryModuleConfig {
     bool enableWirelessExperimental = false;  // active requests of the unproven Wave 2 families
     bool pauseActiveInFullscreen = true;  // no output / feature requests while a game is fullscreen
     bool enableAppleBle = true;           // AirPods / Beats levels from their BLE advertisements
+    bool enableTwsRfcomm = true;          // Non-Apple TWS levels via short Classic RFCOMM sessions
     int lowThresholdPercent = 20;
     int staleAfterSec = 600;
     int pollIntervalSec = 180;

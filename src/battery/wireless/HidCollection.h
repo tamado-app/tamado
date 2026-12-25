@@ -40,6 +40,9 @@ struct HidCollectionInfo {
     int interfaceNumber = -1;   // "mi_XX" of the path, -1 for single-interface devices
     int collectionNumber = -1;  // "colXX" of the path, -1 when the interface has one collection
     bool bluetooth = false;     // HID over Bluetooth Classic / LE (path or enumerator says so)
+    bool bluetoothLe = false;   // HID over GATT (0x1812 / BTHLEDEVICE parent)
+    bool isSystemBattery = false; // ACPI / CmBatt / HidBatt / CompBatt / Battery class (never polled as peripheral)
+    bool isVirtual = false;     // Virtual HID driver (VHF / vJoy / ViGEm / RDP / SWD / UMB) — never reported as peripheral
     std::vector<uint8_t> inputReportIds;
     std::vector<uint8_t> outputReportIds;
     std::vector<uint8_t> featureReportIds;
@@ -51,7 +54,8 @@ struct HidCollectionInfo {
 };
 
 // Parses "mi_02" / "col01" parts of a HID interface path (case-insensitive). Pure, unit-tested.
-void ParseHidPathParts(const std::wstring& path, int& interfaceNumber, int& collectionNumber, bool& bluetooth);
+void ParseHidPathParts(const std::wstring& path, int& interfaceNumber, int& collectionNumber, bool& bluetooth,
+                       bool* bluetoothLe = nullptr);
 
 std::wstring FormatVidPid(uint16_t vid, uint16_t pid);  // "1D57:FA60"
 std::wstring Hex4(uint16_t v);                            // "FF02"

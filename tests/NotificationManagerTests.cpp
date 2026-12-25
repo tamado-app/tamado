@@ -323,6 +323,67 @@ void TestQueueOrderFullscreenPauseAndToggles() {
     Expect(mgr.PendingCount() == 0, "ForgetDevice removes queued alert for m9");
 }
 
+void TestBatteryReconnectAndIdChangeDedupe() {
+    using namespace tamado;
+    NotificationManager mgr;
+    NotificationSettings settings;
+    NotificationDeliveryContext ctx;
+    NotificationItem out;
+
+    // 1. Device arrives over BLE at 15% -> triggers BatteryLow once.
+    BatterySnapshot snap;
+    auto d1 = MakeDev(L"ble:aa:bb:cc:dd:ee:ff", L"UGREEN HiTune Max5c", 15);
+    d1.category = DeviceCategory::Headset;
+    snap.devices.push_back(d1);
+    mgr.ObserveBatteries(snap, 20, settings, 1000);
+    Expect(mgr.TryPopNext(settings, ctx, out) && out.kind == NotificationKind::BatteryLow,
+           "Initial low battery fires once");
+    mgr.ClearActiveNotification();
+
+    // 2. Same headphones reconnect with a different transport ID and LE_ prefix -> 0 duplicates.
+    BatterySnapshot snap2;
+    auto d2 = MakeDev(L"btclassic:11:22:33:44:55:66", L"LE_UGREEN HiTune Max5c", 15);
+    d2.category = DeviceCategory::Other;
+    snap2.devices.push_back(d2);
+    mgr.ObserveBatteries(snap2, 20, settings, 1020);
+    Expect(!mgr.TryPopNext(settings, ctx, out),
+           "Bluetooth reconnect under new d.id + LE_ prefix must not duplicate BatteryLow");
+
+    // 3. Same headphones merge under a ContainerId GUID at 14% -> still 0 duplicates.
+    BatterySnapshot snap3;
+    auto d3 = MakeDev(L"{11111111-2222-3333-4444-555555555555}", L"UGREEN HiTune Max5c", 14);
+    d3.containerId = L"{11111111-2222-3333-4444-555555555555}";
+    d3.category = DeviceCategory::Headset;
+    snap3.devices.push_back(d3);
+    mgr.ObserveBatteries(snap3, 20, settings, 1050);
+    Expect(!mgr.TryPopNext(settings, ctx, out),
+           "ContainerId merge must not duplicate BatteryLow");
+
+    // 4. Drops to critical 5% under the merged ID -> triggers BatteryCritical once with updated targetId.
+    d3.percent = 5;
+    snap3.devices[0] = d3;
+    mgr.ObserveBatteries(snap3, 20, settings, 1100);
+    Expect(mgr.TryPopNext(settings, ctx, out) && out.kind == NotificationKind::BatteryCritical &&
+           out.targetId == d3.id,
+           "Critical drop after ID migration fires once with new targetId");
+
+    // 5. While BatteryCritical toast is currently visible (activeDedupeKey_ not cleared),
+    //    no duplicate can enqueue behind it.
+    BatterySnapshot snap4;
+    auto d4 = MakeDev(L"tws:aa:bb:cc:dd:ee:ff", L"UGREEN HiTune Max5c", 4);
+    snap4.devices.push_back(d4);
+    mgr.ObserveBatteries(snap4, 20, settings, 1105);
+    Expect(mgr.PendingCount() == 0,
+           "Active toast dedupe blocks duplicate queue entry while toast is visible");
+    mgr.ClearActiveNotification();
+
+    // 6. ForgetDevice clears both primary state and alias so a re-added device can alert again.
+    mgr.ForgetDevice(d4.id);
+    mgr.ObserveBatteries(snap4, 20, settings, 1200);
+    Expect(mgr.TryPopNext(settings, ctx, out) && out.kind == NotificationKind::BatteryCritical,
+           "After ForgetDevice, re-seen device alerts cleanly again");
+}
+
 } // namespace
 
 int main() {
@@ -330,6 +391,7 @@ int main() {
     TestBatteryFullAndChargingHeuristic();
     TestAiQuotaCyclesAndHiddenBlock();
     TestQueueOrderFullscreenPauseAndToggles();
+    TestBatteryReconnectAndIdChangeDedupe();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test(s) failed.\n";

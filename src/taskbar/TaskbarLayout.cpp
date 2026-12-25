@@ -462,4 +462,212 @@ bool EvaluateFullscreenZOrder(
     return false;
 }
 
+RectI ComputeToastRect(
+    const RectI& anchorRect,
+    const RectI& monitorRect,
+    int toastW,
+    int toastH,
+    int gapPx,
+    int marginPx) {
+    const int w = std::max(1, toastW);
+    const int h = std::max(1, toastH);
+    const int gap = std::max(0, gapPx);
+    const int margin = std::max(0, marginPx);
+
+    if (monitorRect.IsEmpty()) {
+        return RectI{0, 0, w, h};
+    }
+
+    int x = monitorRect.right - w - margin;
+    int y = monitorRect.bottom - h - margin;
+
+    if (!anchorRect.IsEmpty()) {
+        // Prefer right-aligned above the capsule; if the capsule lives on the left side of the
+        // taskbar and right-alignment would push past the left edge, align left edges instead.
+        x = anchorRect.right - w;
+        const int distLeft = anchorRect.left - monitorRect.left;
+        const int distRight = monitorRect.right - anchorRect.right;
+        if (distLeft < distRight && x < monitorRect.left + margin) {
+            x = anchorRect.left;
+        }
+
+        y = anchorRect.top - h - gap;
+        if (y < monitorRect.top + margin) {
+            const int belowY = anchorRect.bottom + gap;
+            if (belowY + h <= monitorRect.bottom - margin) {
+                y = belowY;
+            }
+        }
+    }
+
+    const int minX = monitorRect.left + margin;
+    const int maxX = std::max(minX, monitorRect.right - w - margin);
+    const int minY = monitorRect.top + margin;
+    const int maxY = std::max(minY, monitorRect.bottom - h - margin);
+    x = std::clamp(x, minX, maxX);
+    y = std::clamp(y, minY, maxY);
+
+    return RectI{x, y, x + w, y + h};
+}
+
+ToastAnchorResolved ResolveToastAnchor(const ToastAnchorInput& in) {
+    ToastAnchorResolved out;
+
+    auto subtractBottomTaskbar = [](RectI mon, const RectI& tb) -> RectI {
+        if (!mon.IsEmpty() && !tb.IsEmpty() && tb.top > mon.top && tb.top < mon.bottom &&
+            tb.bottom >= mon.bottom - 4) {
+            mon.bottom = std::min(mon.bottom, tb.top);
+        }
+        return mon;
+    };
+
+    if (!in.liveCapsuleRect.IsEmpty()) {
+        out.anchorRect = in.liveCapsuleRect;
+    } else if (!in.lastVisibleCapsuleRect.IsEmpty()) {
+        out.anchorRect = in.lastVisibleCapsuleRect;
+    } else if (!in.cachedAnchorRect.IsEmpty()) {
+        out.anchorRect = in.cachedAnchorRect;
+    }
+
+    if (!in.liveMonitorRect.IsEmpty()) {
+        out.monitorRect = subtractBottomTaskbar(in.liveMonitorRect, in.liveTaskbarRect);
+    } else if (!in.lastVisibleMonitorRect.IsEmpty()) {
+        out.monitorRect = subtractBottomTaskbar(in.lastVisibleMonitorRect, in.lastVisibleTaskbarRect);
+    } else if (!in.cachedMonitorRect.IsEmpty()) {
+        out.monitorRect = in.cachedMonitorRect;
+    } else {
+        out.monitorRect = in.fallbackWorkArea;
+    }
+
+    if (in.liveDpi > 0) {
+        out.dpi = in.liveDpi;
+    } else if (in.lastVisibleDpi > 0) {
+        out.dpi = in.lastVisibleDpi;
+    } else if (in.cachedDpi > 0) {
+        out.dpi = in.cachedDpi;
+    } else {
+        out.dpi = in.fallbackDpi > 0 ? in.fallbackDpi : 96;
+    }
+
+    return out;
+}
+
+SettingsPlacementResult ComputeSettingsWindowRect(const SettingsPlacementInput& in) {
+    SettingsPlacementResult result;
+    const RectI wa = in.workArea;
+    const int margin = std::max(0, in.marginPx);
+    const int gap = std::max(0, in.gapPx);
+
+    // 1. Try saved manual position/size if it still lands on any connected monitor work area.
+    if (in.savedBounds.hasPosition && in.savedBounds.width >= 300 && in.savedBounds.height >= 200) {
+        const RectI saved{
+            in.savedBounds.x,
+            in.savedBounds.y,
+            in.savedBounds.x + in.savedBounds.width,
+            in.savedBounds.y + in.savedBounds.height
+        };
+        std::vector<RectI> monitors = in.allWorkAreas;
+        if (monitors.empty() && !wa.IsEmpty()) {
+            monitors.push_back(wa);
+        }
+
+        const RectI* bestMon = nullptr;
+        int bestArea = 0;
+        constexpr int kMinOverlapW = 120;
+        constexpr int kMinOverlapH = 80;
+        constexpr int kTitleGrabH = 44;
+
+        for (const auto& mon : monitors) {
+            if (mon.IsEmpty()) continue;
+            const int ix1 = std::max(saved.left, mon.left);
+            const int iy1 = std::max(saved.top, mon.top);
+            const int ix2 = std::min(saved.right, mon.right);
+            const int iy2 = std::min(saved.bottom, mon.bottom);
+            const int ow = ix2 - ix1;
+            const int oh = iy2 - iy1;
+            // Titlebar strip must be reachable inside the monitor work area.
+            const int ty1 = std::max(saved.top, mon.top);
+            const int ty2 = std::min(saved.top + kTitleGrabH, mon.bottom);
+            if (ow >= kMinOverlapW && oh >= kMinOverlapH && (ty2 - ty1) >= 16) {
+                const int area = ow * oh;
+                if (area > bestArea) {
+                    bestArea = area;
+                    bestMon = &mon;
+                }
+            }
+        }
+
+        if (bestMon) {
+            const int monW = std::max(1, bestMon->Width());
+            const int monH = std::max(1, bestMon->Height());
+            const int effMinW = std::min(in.minW, monW);
+            const int effMinH = std::min(in.minH, monH);
+            const int w = std::clamp(in.savedBounds.width, effMinW, monW);
+            const int h = std::clamp(in.savedBounds.height, effMinH, monH);
+            const int maxX = std::max(bestMon->left, bestMon->right - w);
+            const int maxY = std::max(bestMon->top, bestMon->bottom - h);
+            const int x = std::clamp(in.savedBounds.x, bestMon->left, maxX);
+            const int y = std::clamp(in.savedBounds.y, bestMon->top, maxY);
+            result.rect = RectI{x, y, x + w, y + h};
+            result.usedSavedBounds = true;
+            return result;
+        }
+    }
+
+    // 2. Smart default placement in target monitor's work area.
+    if (wa.IsEmpty()) {
+        result.rect = RectI{0, 0, std::max(1, in.defaultW), std::max(1, in.defaultH)};
+        return result;
+    }
+
+    const int availW = std::max(1, wa.Width() - margin * 2);
+    const int availH = std::max(1, wa.Height() - margin * 2);
+    int w = std::min(std::max(1, in.defaultW), availW);
+    const int h = std::min(std::max(1, in.defaultH), availH);
+    const int effMinW = std::min(std::max(1, in.minW), availW);
+
+    int x = wa.left + std::max(0, (wa.Width() - w) / 2);
+    int y = wa.top + std::max(0, (wa.Height() - h) / 2);
+
+    const bool popupOnThisMonitor = in.hasPopup && !in.popupRect.IsEmpty() &&
+        in.popupRect.right > wa.left && in.popupRect.left < wa.right &&
+        in.popupRect.bottom > wa.top && in.popupRect.top < wa.bottom;
+
+    if (popupOnThisMonitor) {
+        const int spaceLeft = in.popupRect.left - gap - (wa.left + margin);
+        const int spaceRight = (wa.right - margin) - (in.popupRect.right + gap);
+        const bool popupOnRight = (in.popupRect.left + in.popupRect.right) >= (wa.left + wa.right);
+        const bool preferLeft = popupOnRight;
+        const int prefSpace = preferLeft ? spaceLeft : spaceRight;
+        const int otherSpace = preferLeft ? spaceRight : spaceLeft;
+
+        if (prefSpace >= w) {
+            x = preferLeft ? (in.popupRect.left - gap - w) : (in.popupRect.right + gap);
+        } else if (otherSpace >= w) {
+            x = preferLeft ? (in.popupRect.right + gap) : (in.popupRect.left - gap - w);
+        } else if (std::max(spaceLeft, spaceRight) >= effMinW) {
+            // Laptop / compact desktop screen: narrow Settings down to available side space
+            // (never below minW) so it still opens beside the live panel with zero overlap.
+            const bool useLeft = (spaceLeft >= spaceRight);
+            const int bestSpace = useLeft ? spaceLeft : spaceRight;
+            w = std::clamp(bestSpace, effMinW, w);
+            x = useLeft ? (in.popupRect.left - gap - w) : (in.popupRect.right + gap);
+        } else {
+            // Very narrow screen: anchor to the wider side to minimize overlap (Settings stays on top).
+            const bool useLeft = (spaceLeft >= spaceRight);
+            x = useLeft ? (wa.left + margin) : (wa.right - margin - w);
+        }
+    }
+
+    const int minX = wa.left + margin;
+    const int maxX = std::max(minX, wa.right - margin - w);
+    const int minY = wa.top + margin;
+    const int maxY = std::max(minY, wa.bottom - margin - h);
+    x = std::clamp(x, minX, maxX);
+    y = std::clamp(y, minY, maxY);
+
+    result.rect = RectI{x, y, x + w, y + h};
+    return result;
+}
+
 } // namespace tamado
