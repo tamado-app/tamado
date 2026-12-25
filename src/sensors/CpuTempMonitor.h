@@ -2,7 +2,8 @@
 
 // Win32 read-only CPU temperature cascade (zero UAC, zero kernel drivers, ~0% CPU in idle).
 // Level 1: Optional read-only bridges to user-launched monitors (Open -> Copy -> Close):
-//          Core Temp, LibreHardwareMonitor HTTP (:8085/data.json), HWiNFO64 SM2, AIDA64.
+//          Core Temp, LibreHardwareMonitor HTTP (:8085/data.json), MSI Afterburner MAHM,
+//          HWiNFO64 SM2, AIDA64.
 // Level 2: Cautious PDH ACPI Thermal Zone fallback via 4-stage AcpiThermalFilter.
 // Level 3: Honestly report unavailable (-1) when no trustworthy source exists.
 //
@@ -23,6 +24,7 @@ struct CpuTempProbeDiagnostics {
     CpuTempReading reading;
     int coreTempC = -1;
     int lhmTempC = -1;
+    int afterburnerTempC = -1;
     int hwInfoTempC = -1;
     int aida64TempC = -1;
     std::vector<AcpiZoneSample> rawAcpiZones;
@@ -56,6 +58,7 @@ private:
     int ReadExternalSource(CpuTempSource src, uint64_t nowMs);
     int ReadCoreTemp();
     int ReadLibreHardwareMonitor(uint64_t nowMs);
+    int ReadMsiAfterburner();
     int ReadHWiNFO();
     int ReadAida64();
 

@@ -200,6 +200,7 @@ private:
     std::condition_variable sensorCv_;
     std::atomic<bool> sensorStop_{false};
     std::atomic<bool> popupOpenForWorker_{false};
+    std::atomic<bool> settingsOpenForWorker_{false};
     std::atomic<bool> topProcsWanted_{false};
     std::atomic<bool> sensorWakeRequested_{false};
     std::atomic<uint32_t> sensorMaskBits_{kSensorBitCpu | kSensorBitRam | kSensorBitVram | kSensorBitPopup};
@@ -217,6 +218,7 @@ private:
     int lastValidToastDpi_ = 0;
     std::atomic<bool> updateStop_{false};
     std::atomic<bool> updateBusy_{false};
+    int updateAutoFailStreak_ = 0;
     std::thread updateThread_;
     std::atomic<bool> aiSetupStop_{false};
     std::thread aiSetupThread_;

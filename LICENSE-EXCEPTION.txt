@@ -9,7 +9,7 @@ compile, link, convey, and run Tamado together with its optional, read-only
 inter-process communication (IPC) and shared-memory adapters that read sensor
 telemetry from independently installed and user-launched third-party hardware
 monitoring applications (including, without limitation, Core Temp, HWiNFO,
-AIDA64, and LibreHardwareMonitor), provided that:
+AIDA64, MSI Afterburner, and LibreHardwareMonitor), provided that:
 
 1. No proprietary binaries, libraries, drivers, or SDK header files from those
    third-party applications are bundled with or copied into Tamado;

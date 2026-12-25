@@ -1,8 +1,9 @@
 #pragma once
 
 // Clean-room, Win32-free parsers for optional read-only CPU temperature sources
-// (Core Temp shared memory, LibreHardwareMonitor local HTTP JSON, HWiNFO64 shared memory v2,
-// AIDA64 XML shared memory) and a 4-stage liveness filter for Windows ACPI Thermal Zone counters.
+// (Core Temp shared memory, LibreHardwareMonitor local HTTP JSON, MSI Afterburner MAHM
+// shared memory, HWiNFO64 shared memory v2, AIDA64 XML shared memory) and a 4-stage
+// liveness filter for Windows ACPI Thermal Zone counters.
 //
 // No third-party SDK headers or DLLs are used. Licensed under GPL-3.0 with the Section 7
 // read-only IPC/shared-memory exception (see LICENSE-EXCEPTION.txt).
@@ -21,6 +22,7 @@ enum class CpuTempSource {
     None = 0,
     CoreTemp,
     LibreHardwareMonitor,
+    MsiAfterburner,
     HWiNFO,
     Aida64,
     AcpiThermalZone
@@ -102,7 +104,74 @@ int ParseCoreTempSharedMem(std::span<const std::byte> bytes);
 int ParseLibreHardwareMonitorJson(std::string_view jsonUtf8);
 
 // ---------------------------------------------------------------------------
-// 3. HWiNFO64 Shared Memory v2 (Global\HWiNFO_SENS_SM2)
+// 3. MSI Afterburner Hardware Monitoring Shared Memory (MAHMSharedMemory)
+// ---------------------------------------------------------------------------
+// Clean-room binary layout matching the public MAHM v1/v2 shared-memory format.
+inline constexpr uint32_t kMahmSignature = 0x4D41484Du; // 'MAHM' (0xDEAD when closed)
+inline constexpr uint32_t kMahmSrcIdCpuTemp = 0x00000080u;
+inline constexpr int64_t kMahmMaxStaleSec = 15;
+inline constexpr size_t kMahmMaxPath = 260;
+
+#pragma pack(push, 1)
+struct MahmHeaderV1 {
+    uint32_t signature;
+    uint32_t version;
+    uint32_t headerSize;
+    uint32_t entryCount;
+    uint32_t entrySize;
+    uint32_t time; // 32-bit Unix timestamp of last poll
+};
+
+struct MahmHeaderV2 {
+    uint32_t signature;
+    uint32_t version;
+    uint32_t headerSize;
+    uint32_t entryCount;
+    uint32_t entrySize;
+    uint32_t time;
+    uint32_t gpuEntryCount;
+    uint32_t gpuEntrySize;
+};
+
+struct MahmEntryV1 {
+    char srcName[kMahmMaxPath];
+    char srcUnits[kMahmMaxPath];
+    char localizedSrcName[kMahmMaxPath];
+    char localizedSrcUnits[kMahmMaxPath];
+    char recommendedFormat[kMahmMaxPath];
+    float data;
+    float minLimit;
+    float maxLimit;
+    uint32_t flags;
+};
+
+struct MahmEntryV2 {
+    char srcName[kMahmMaxPath];
+    char srcUnits[kMahmMaxPath];
+    char localizedSrcName[kMahmMaxPath];
+    char localizedSrcUnits[kMahmMaxPath];
+    char recommendedFormat[kMahmMaxPath];
+    float data;
+    float minLimit;
+    float maxLimit;
+    uint32_t flags;
+    uint32_t gpu;
+    uint32_t srcId;
+};
+#pragma pack(pop)
+static_assert(sizeof(MahmHeaderV1) == 24, "MahmHeaderV1 layout mismatch");
+static_assert(sizeof(MahmHeaderV2) == 32, "MahmHeaderV2 layout mismatch");
+static_assert(sizeof(MahmEntryV1) == 1316, "MahmEntryV1 layout mismatch");
+static_assert(sizeof(MahmEntryV2) == 1324, "MahmEntryV2 layout mismatch");
+
+// Parses a copied MSI Afterburner MAHM shared-memory snapshot, verifying signature,
+// bounds, and timestamp freshness. Prefers overall "CPU temperature" over per-core temps.
+int ParseMsiAfterburnerSharedMem(std::span<const std::byte> bytes,
+                                 int64_t nowUnixSec,
+                                 int64_t maxStaleSec = kMahmMaxStaleSec);
+
+// ---------------------------------------------------------------------------
+// 4. HWiNFO64 Shared Memory v2 (Global\HWiNFO_SENS_SM2)
 // ---------------------------------------------------------------------------
 // Clean-room 1-byte-packed layout matching the HWiNFO v2 binary protocol.
 inline constexpr uint32_t kHwInfoSignatureLe = 0x53695748u; // ASCII bytes "HWiS" in little-endian

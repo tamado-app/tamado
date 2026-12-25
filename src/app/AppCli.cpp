@@ -230,6 +230,7 @@ int RunSensorsProbe() {
         std::wostringstream cpuDiag;
         cpuDiag << L"[Sensors] cpuTempBridges: coreTemp=" << FormatTempC(cpuProbe.coreTempC)
                 << L", lhm=" << FormatTempC(cpuProbe.lhmTempC)
+                << L", afterburner=" << FormatTempC(cpuProbe.afterburnerTempC)
                 << L", hwinfo=" << FormatTempC(cpuProbe.hwInfoTempC)
                 << L", aida64=" << FormatTempC(cpuProbe.aida64TempC)
                 << L", acpiRawZones=" << cpuProbe.rawAcpiZones.size();

@@ -55,6 +55,21 @@ bool IsFahrenheitUnit(std::string_view unit) {
     return ContainsAscii(low, "f") && !ContainsAscii(low, "c");
 }
 
+bool IsTemperatureUnit(std::string_view unit) {
+    const std::string low = ToLowerAscii(unit);
+    if (low.empty()) return false;
+    if (ContainsAscii(low, "%") || ContainsAscii(low, "hz") ||
+        ContainsAscii(low, "rpm") || ContainsAscii(low, "fps") ||
+        ContainsAscii(low, "mb") || ContainsAscii(low, "gb") ||
+        ContainsAscii(low, "ms") || ContainsAscii(low, "mv") ||
+        low == "w" || low == "v") {
+        return false;
+    }
+    const bool hasDeg = ContainsAscii(low, "\xc2\xb0") || ContainsAscii(low, "\xb0");
+    return hasDeg || low == "c" || low == "f" ||
+           ContainsAscii(low, "celsius") || ContainsAscii(low, "fahrenheit");
+}
+
 // Parses a localized number string such as "45.2 °C", "45,2 °C", "113.0 °F", or "52".
 // Rejects non-temperature units (%, V, W, MHz, RPM) when a unit suffix is present.
 bool ParseTempString(std::string_view raw, bool requireTempUnit, double& outCelsius) {
@@ -336,6 +351,83 @@ int ParseLibreHardwareMonitorJson(std::string_view jsonUtf8) {
 
     BestTempCandidate best;
     WalkLhmNode(root, false, false, 0, best);
+    return best.Finalize();
+}
+
+int ParseMsiAfterburnerSharedMem(std::span<const std::byte> bytes, int64_t nowUnixSec, int64_t maxStaleSec) {
+    if (bytes.size() < sizeof(MahmHeaderV1)) return -1;
+
+    MahmHeaderV1 hdr{};
+    std::memcpy(&hdr, bytes.data(), sizeof(hdr));
+    if (hdr.signature != kMahmSignature) return -1;
+
+    if (nowUnixSec > 0 && maxStaleSec >= 0) {
+        const int64_t ts = static_cast<int64_t>(hdr.time);
+        const int64_t delta = nowUnixSec >= ts ? (nowUnixSec - ts) : (ts - nowUnixSec);
+        if (delta > maxStaleSec) return -1;
+    }
+
+    if (hdr.headerSize < sizeof(MahmHeaderV1) || hdr.headerSize > bytes.size()) return -1;
+    if (hdr.entryCount == 0 || hdr.entryCount > 4096) return -1;
+    if (hdr.entrySize < sizeof(MahmEntryV1)) return -1;
+
+    const uint64_t entriesBytes = static_cast<uint64_t>(hdr.entrySize) * hdr.entryCount;
+    if (static_cast<uint64_t>(hdr.headerSize) + entriesBytes > bytes.size()) return -1;
+
+    const bool hasV2Fields = hdr.entrySize >= sizeof(MahmEntryV2);
+    BestTempCandidate best;
+
+    for (uint32_t i = 0; i < hdr.entryCount; ++i) {
+        const size_t off = static_cast<size_t>(hdr.headerSize) +
+                           static_cast<size_t>(i) * hdr.entrySize;
+        MahmEntryV2 rec{};
+        std::memcpy(&rec, bytes.data() + off, hasV2Fields ? sizeof(MahmEntryV2) : sizeof(MahmEntryV1));
+
+        // Inactive Afterburner sensors report FLT_MAX (~3.4e38) or non-finite values.
+        if (!std::isfinite(rec.data)) continue;
+
+        const std::string nameLower = ToLowerAscii(FixedCharView(rec.srcName, sizeof(rec.srcName)));
+        const std::string_view unitsView = FixedCharView(rec.srcUnits, sizeof(rec.srcUnits));
+        const bool unitsEmpty = unitsView.empty();
+        if (!unitsEmpty && !IsTemperatureUnit(unitsView)) continue;
+
+        if (IsIgnoredCpuTempLabel(nameLower) ||
+            ContainsAscii(nameLower, "usage") ||
+            ContainsAscii(nameLower, "clock") ||
+            ContainsAscii(nameLower, "power") ||
+            ContainsAscii(nameLower, "voltage") ||
+            ContainsAscii(nameLower, "fan") ||
+            ContainsAscii(nameLower, "frame") ||
+            ContainsAscii(nameLower, "memory") ||
+            ContainsAscii(nameLower, "pagefile")) {
+            continue;
+        }
+
+        const bool isCpuTempSrcId = hasV2Fields && rec.srcId == kMahmSrcIdCpuTemp;
+        int tier = 0;
+        if (nameLower == "cpu temperature" ||
+            nameLower == "cpu package" ||
+            ContainsAscii(nameLower, "tctl/tdie") ||
+            ContainsAscii(nameLower, "cpu die")) {
+            tier = 1;
+        } else if (isCpuTempSrcId) {
+            // Per-core entries in Afterburner are named "CPU1 temperature", "CPU2 temperature", etc.
+            const bool looksPerCore = nameLower.size() > 3 && nameLower.starts_with("cpu") &&
+                                      nameLower[3] >= '0' && nameLower[3] <= '9';
+            tier = looksPerCore ? 3 : 2;
+        } else if (ContainsAscii(nameLower, "temp") || !unitsEmpty) {
+            tier = ClassifyCpuTempLabel(nameLower);
+        }
+
+        if (tier == 0) continue;
+
+        double tempC = static_cast<double>(rec.data);
+        if (IsFahrenheitUnit(unitsView)) {
+            tempC = FahrenheitToCelsius(tempC);
+        }
+        best.Consider(tier, tempC);
+    }
+
     return best.Finalize();
 }
 

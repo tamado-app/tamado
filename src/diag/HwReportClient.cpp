@@ -184,6 +184,8 @@ bool IsVirtualOrSystemHidCandidate(const wireless::HidCollectionInfo& c) {
     // Microsoft Virtual HID Framework (HID VHF Driver: 045e:0111, dummy 045e:0000) and vJoy (1234:bead).
     if (c.vid == 0x045E && (c.pid == 0x0000 || c.pid == 0x0111)) return true;
     if (c.vid == 0x1234 && c.pid == 0xBEAD) return true;
+    // Built-in motherboard RGB controllers (e.g. MSI Mystic Light 0db0:0076) are never wireless peripherals.
+    if (c.vid == 0x0DB0 && c.pid == 0x0076) return true;
     // UPS / Power Device / Battery System collections are never user peripherals.
     if (c.usagePage == 0x0084 || c.usagePage == 0x0085) return true;
     if (c.vid == 0x051D || c.vid == 0x0764 || c.vid == 0x0463 || c.vid == 0x10AF) return true;

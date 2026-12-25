@@ -18,6 +18,7 @@ namespace tamado {
 
 namespace {
 
+constexpr size_t kMaxMahmBytes = 8 * 1024 * 1024;
 constexpr size_t kMaxHwInfoBytes = 16 * 1024 * 1024;
 constexpr size_t kMaxAida64Bytes = 4 * 1024 * 1024;
 constexpr size_t kMaxLhmJsonBytes = 2 * 1024 * 1024;
@@ -227,6 +228,36 @@ int CpuTempMonitor::ReadLibreHardwareMonitor(uint64_t nowMs) {
     return tempC;
 }
 
+int CpuTempMonitor::ReadMsiAfterburner() {
+    // Open -> Copy -> Close strictly so Windows removes the section when Afterburner exits.
+    HANDLE hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, L"MAHMSharedMemory");
+    if (!hMap) {
+        hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, L"Global\\MAHMSharedMemory");
+    }
+    if (!hMap) return -1;
+
+    const void* view = MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, 0);
+    if (!view) {
+        CloseHandle(hMap);
+        return -1;
+    }
+
+    MEMORY_BASIC_INFORMATION mbi{};
+    std::vector<std::byte> copy;
+    if (VirtualQuery(view, &mbi, sizeof(mbi)) != 0 && mbi.RegionSize >= sizeof(MahmHeaderV1)) {
+        const size_t copyLen = std::min<size_t>(mbi.RegionSize, kMaxMahmBytes);
+        copy.resize(copyLen);
+        std::memcpy(copy.data(), view, copyLen);
+    }
+
+    UnmapViewOfFile(view);
+    CloseHandle(hMap);
+    if (copy.empty()) return -1;
+
+    const int64_t nowUnix = static_cast<int64_t>(std::time(nullptr));
+    return ParseMsiAfterburnerSharedMem(copy, nowUnix);
+}
+
 int CpuTempMonitor::ReadHWiNFO() {
     // Strictly FILE_MAP_READ (0x04), never PAGE_READONLY (0x02 == FILE_MAP_WRITE).
     HANDLE hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, L"Global\\HWiNFO_SENS_SM2");
@@ -304,6 +335,7 @@ int CpuTempMonitor::ReadExternalSource(CpuTempSource src, uint64_t nowMs) {
     switch (src) {
     case CpuTempSource::CoreTemp:             return ReadCoreTemp();
     case CpuTempSource::LibreHardwareMonitor: return ReadLibreHardwareMonitor(nowMs);
+    case CpuTempSource::MsiAfterburner:       return ReadMsiAfterburner();
     case CpuTempSource::HWiNFO:               return ReadHWiNFO();
     case CpuTempSource::Aida64:               return ReadAida64();
     default:                                  return -1;
@@ -416,6 +448,7 @@ CpuTempReading CpuTempMonitor::Sample(bool enableExternal, bool enableAcpi, int 
             static constexpr CpuTempSource kOrder[] = {
                 CpuTempSource::CoreTemp,
                 CpuTempSource::LibreHardwareMonitor,
+                CpuTempSource::MsiAfterburner,
                 CpuTempSource::HWiNFO,
                 CpuTempSource::Aida64
             };
@@ -455,11 +488,13 @@ CpuTempProbeDiagnostics CpuTempMonitor::ProbeOnce(bool enableExternal, bool enab
     if (enableExternal) {
         diag.coreTempC = ReadCoreTemp();
         diag.lhmTempC = ReadLibreHardwareMonitor(nowMs);
+        diag.afterburnerTempC = ReadMsiAfterburner();
         diag.hwInfoTempC = ReadHWiNFO();
         diag.aida64TempC = ReadAida64();
 
         if (diag.coreTempC > 0) diag.reading = {diag.coreTempC, CpuTempSource::CoreTemp, false};
         else if (diag.lhmTempC > 0) diag.reading = {diag.lhmTempC, CpuTempSource::LibreHardwareMonitor, false};
+        else if (diag.afterburnerTempC > 0) diag.reading = {diag.afterburnerTempC, CpuTempSource::MsiAfterburner, false};
         else if (diag.hwInfoTempC > 0) diag.reading = {diag.hwInfoTempC, CpuTempSource::HWiNFO, false};
         else if (diag.aida64TempC > 0) diag.reading = {diag.aida64TempC, CpuTempSource::Aida64, false};
     }

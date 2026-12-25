@@ -29,8 +29,8 @@
 <p align="center">
   <sub>
     Direct links:
-    <a href="https://github.com/tamado-app/tamado/releases/download/v1.3.0/Tamado-1.3.0-win64-setup.exe">Installer (.exe)</a> ·
-    <a href="https://github.com/tamado-app/tamado/releases/download/v1.3.0/Tamado-1.3.0-win64-portable.zip">Portable (.zip)</a> ·
+    <a href="https://github.com/tamado-app/tamado/releases/download/v1.3.1/Tamado-1.3.1-win64-setup.exe">Installer (.exe)</a> ·
+    <a href="https://github.com/tamado-app/tamado/releases/download/v1.3.1/Tamado-1.3.1-win64-portable.zip">Portable (.zip)</a> ·
     No admin rights required ·
     <a href="https://github.com/tamado-app/tamado/releases/latest/download/SHA256SUMS.txt">SHA-256</a>
   </sub>
@@ -52,7 +52,7 @@
 - **Focus (Pomodoro) & Keep Awake:** built-in Pomodoro timer with a glass completion toast and soft chime, plus custom keep-awake / keep-display-on timers visible right in the capsule.
 - **Quiet Opt-Out Notifications:** calm, anti-spam notices for low/critical battery, charged to 100%, AI quota status, and app updates — with an optional soft chime and automatic silence during fullscreen games and video. Toggle individual categories or disable all popups at once in Settings.
 - **Global Hotkeys *(optional)*:** toggle the panel on the cursor's monitor, mute/unmute your microphone, cycle audio outputs, or start/stop Focus from any app via native Windows `RegisterHotKey` (off by default, 0% idle CPU, no keyboard hooks).
-- **PC Telemetry & Quick Actions:** CPU, RAM, GPU usage & temperature, UAC-free CPU temperature (reads running Core Temp, LibreHardwareMonitor, HWiNFO64, or AIDA64 via read-only IPC, plus a cautious laptop board sensor fallback with frozen-stub filtering), top processes on click, laptop display brightness & power modes, plus screenshot, screen recording, Bluetooth/Wi-Fi toggles, Task Manager, and custom app launchers.
+- **PC Telemetry & Quick Actions:** CPU, RAM, GPU usage & temperature, UAC-free CPU temperature (reads running Core Temp, LibreHardwareMonitor, MSI Afterburner, HWiNFO64, or AIDA64 via read-only IPC, plus a cautious laptop board sensor fallback with frozen-stub filtering), top processes on click, laptop display brightness & power modes, plus screenshot, screen recording, Bluetooth/Wi-Fi toggles, Task Manager, and custom app launchers.
 - **Optional AI Usage Limits:** local quota tracking for **Codex**, **Gemini (Antigravity)**, and **OpenCode** with zero terminal flicker — automatically hidden if no supported AI CLI is installed.
 - **Multilingual (English & Russian + Custom Locales):** both the app and installer match your Windows language automatically and switch instantly without restart; contribute or test new languages with a single JSON file ([docs/TRANSLATING.md](docs/TRANSLATING.md)).
 - **Make It Yours:** 4 surface styles (**Quiet Glass**, **Liquid Glass**, **Native Windows 11**, **Clean Solid**), dark & light themes, 5 fonts, 3 icon packs, custom accent colors, and a live-search Settings window (`Ctrl+F`).
@@ -69,10 +69,10 @@
 
 ## Installation & Updates
 
-1. **Standard Installer ([Tamado-1.3.0-win64-setup.exe](https://github.com/tamado-app/tamado/releases/download/v1.3.0/Tamado-1.3.0-win64-setup.exe)):**
+1. **Standard Installer ([Tamado-1.3.1-win64-setup.exe](https://github.com/tamado-app/tamado/releases/download/v1.3.1/Tamado-1.3.1-win64-setup.exe)):**
    - Installs without UAC into `%LOCALAPPDATA%\Tamado\`.
    - Adds a Start Menu shortcut, optional autostart, and clean uninstallation via Windows *Installed apps*.
-2. **Portable Mode ([Tamado-1.3.0-win64-portable.zip](https://github.com/tamado-app/tamado/releases/download/v1.3.0/Tamado-1.3.0-win64-portable.zip)):**
+2. **Portable Mode ([Tamado-1.3.1-win64-portable.zip](https://github.com/tamado-app/tamado/releases/download/v1.3.1/Tamado-1.3.1-win64-portable.zip)):**
    - Extract the `Tamado` folder anywhere and run `Tamado.exe`.
    - All settings stay inside `.\data\` thanks to the bundled `tamado.portable` marker.
 
@@ -105,7 +105,7 @@
 pwsh -NoProfile -File scripts/check.ps1
 
 # Package release artifacts (setup.exe, portable.zip, SHA256SUMS.txt)
-pwsh -NoProfile -File scripts/package-release.ps1 -Version 1.3.0
+pwsh -NoProfile -File scripts/package-release.ps1 -Version 1.3.1
 ```
 
 </details>

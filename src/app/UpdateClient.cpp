@@ -67,7 +67,6 @@ bool WaitForScriptStart(HANDLE process, const std::wstring& flag, const std::ato
 
 UpdateState CheckForUpdatesOnline(bool portableMode, const std::atomic<bool>& stop) {
     UpdateState st;
-    st.checkedAtUnix = static_cast<int64_t>(std::time(nullptr));
 
     const HttpResponse resp = HttpGetJson(
         kReleasesApiUrl,
@@ -85,6 +84,7 @@ UpdateState CheckForUpdatesOnline(bool portableMode, const std::atomic<bool>& st
 
     if (resp.statusCode == 404) {
         st.status = UpdateStatus::UpToDate;
+        st.checkedAtUnix = static_cast<int64_t>(std::time(nullptr));
         st.message = TrFmt("update.no_releases", {{"version", kAppVersion}});
         return st;
     }
@@ -105,6 +105,7 @@ UpdateState CheckForUpdatesOnline(bool portableMode, const std::atomic<bool>& st
     }
 
     st.release = info;
+    st.checkedAtUnix = static_cast<int64_t>(std::time(nullptr));
     if (IsVersionNewer(info.version, kAppVersionUtf8)) {
         st.status = UpdateStatus::Available;
         st.message = TrFmt("update.available_msg", {{"version", Utf8ToWide(info.version)}});

@@ -389,6 +389,9 @@ if ($Only -eq 'All' -or $Only -eq 'Settings') {
     $extras = @(
         @('settings-dark-hotkeys.png',         'Общее · Горячие клавиши (тёмная)'),
         @('settings-light-hotkeys.png',        'Общее · Горячие клавиши (светлая)'),
+        @('settings-extra-cputemp-missing.png',       'Общее · Датчик ЦП не найден + ссылки (тёмная)'),
+        @('settings-extra-cputemp-missing-light.png', 'Общее · Датчик ЦП не найден + ссылки (светлая)'),
+        @('settings-extra-updates-avail.png',  'Общее · Доступно обновление + кнопка слева'),
         @('settings-extra-devices-bottom.png', 'Устройства · Отчёт о совместимости'),
         @('settings-extra-hwreport.png',       'Окно отчёта совместимости (тёмная)'),
         @('settings-extra-hwreport-light.png', 'Окно отчёта совместимости (светлая)'),

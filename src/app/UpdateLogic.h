@@ -30,6 +30,15 @@ SemVer ParseSemVer(const std::string& raw);
 int CompareSemVer(const SemVer& a, const SemVer& b);
 bool IsVersionNewer(const std::string& candidate, const std::string& current);
 
+inline constexpr int64_t kAutoUpdateIntervalSec = 6 * 60 * 60;
+inline constexpr uint32_t kAutoUpdatePollTimerMs = 30u * 60u * 1000u;
+inline constexpr uint32_t kAutoUpdateRetryTimerMs = 10u * 60u * 1000u;
+inline constexpr uint32_t kAutoUpdateBackoffTimerMs = 60u * 60u * 1000u;
+inline constexpr int kAutoUpdateFastRetryLimit = 3;
+
+bool ShouldRunAutoUpdateCheck(bool enabled, int64_t lastSuccessUnix, int64_t nowUnix);
+uint32_t NextAutoUpdateTimerDelayMs(bool lastAutoFailed, int consecutiveFailures);
+
 bool IsTrustedUpdateUrl(const std::wstring& url);
 bool ParseGitHubReleaseJson(const std::string& jsonUtf8, bool portableMode, ReleaseInfo& outInfo);
 bool FindSha256InSumsFile(const std::string& sumsText, const std::string& fileName, std::string& outHexLower);

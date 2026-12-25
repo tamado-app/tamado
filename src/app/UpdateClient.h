@@ -28,6 +28,10 @@ struct UpdateState {
     int64_t checkedAtUnix = 0;
 };
 
+inline bool UpdateCheckSucceeded(UpdateStatus status) {
+    return status == UpdateStatus::UpToDate || status == UpdateStatus::Available;
+}
+
 UpdateState CheckForUpdatesOnline(bool portableMode, const std::atomic<bool>& stop);
 
 bool DownloadFileWithProgress(

@@ -48,6 +48,19 @@ void TestBeken() {
            "Beken: 03 47 40 01 64 = IO Nova SE 100 %");
     d = DecodeBekenFrame(B(Frame({0x03, 0x52, 0x41, 0x01, 0x32, 0x00, 0x00, 0x00}, 16)));
     Expect(d.result == FrameResult::Reading && d.battery.percent == 50, "Beken: 41 prefix, padded report, 50 %");
+    d = DecodeBekenFrame(B(Frame({0x03, 0x10, 0x40, 0x01, 0x0A})));
+    Expect(d.result == FrameResult::Reading && d.battery.percent == 100 && d.battery.modelId == 0x10 &&
+               !d.battery.charging && d.battery.accuracy == BatteryAccuracy::Coarse,
+           "Beken: 03 10 40 01 0A (model 0x10 decile scale) = 100 % Coarse");
+    d = DecodeBekenFrame(B(Frame({0x03, 0x10, 0x40, 0x02, 0x07})));
+    Expect(d.result == FrameResult::Reading && d.battery.percent == 70 && d.battery.charging &&
+               d.battery.accuracy == BatteryAccuracy::Coarse,
+           "Beken: 03 10 40 02 07 (model 0x10 charging) = 70 % Coarse");
+    Expect(DecodeBekenFrame(B(Frame({0x03, 0x10, 0x40, 0x01, 0x00}))).result == FrameResult::Asleep,
+           "Beken: model 0x10 level 0 = asleep");
+    d = DecodeBekenFrame(B(Frame({0x03, 0x47, 0x40, 0x01, 0x0A})));
+    Expect(d.result == FrameResult::Reading && d.battery.percent == 10 && d.battery.accuracy == BatteryAccuracy::Exact,
+           "Beken: model 0x47 level 0x0A stays 10 % Exact (not scaled)");
     Expect(DecodeBekenFrame(B(Frame({0x03, 0x47, 0x40, 0x01, 0x00}))).result == FrameResult::Asleep,
            "Beken: level 0 = asleep, never 0 %");
     Expect(DecodeBekenFrame(B(Frame({0x02, 0x47, 0x40, 0x01, 0x64}))).result == FrameResult::Ignore,

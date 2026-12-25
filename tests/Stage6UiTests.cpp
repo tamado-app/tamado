@@ -1245,6 +1245,7 @@ void RenderSheet(const std::filesystem::path& directory, const std::string& lang
         capsule.ApplyLayout({true, CapsuleDensity::Full, false, {0, 0, DipToPx(240, dpi), DipToPx(40, dpi)}, 240}, dpi);
         SettingsUpdateHooks sheetUpd;
         sheetUpd.onCheckNow = []{};
+        sheetUpd.onInstallUpdate = []{};
         sheetUpd.onExportDiagnostics = []{};
         SettingsHotkeyHooks sheetHk;
         sheetHk.initialStatuses = {
@@ -1261,9 +1262,13 @@ void RenderSheet(const std::filesystem::path& directory, const std::string& lang
         SettingsHwReportHooks sheetHw;
         sheetHw.onRequestCandidates = []() {};
         sheetHw.onSendReports = [](const std::vector<diag::HwReportPayload>&) {};
+        SettingsWindowHooks sheetWin;
+        sheetWin.initialCpuTemp = dark
+            ? CpuTempReading{47, CpuTempSource::AcpiThermalZone, true}
+            : CpuTempReading{52, CpuTempSource::MsiAfterburner, false};
         if (settings.Show(GetModuleHandleW(nullptr), capsule.Hwnd(), settingsCfg, battery,
                           [](const UserConfig&){ return true; }, false, {}, &capsule, {}, {}, true,
-                          std::move(sheetUpd), {}, std::move(sheetHk), std::move(sheetHw))) {
+                          std::move(sheetUpd), {}, std::move(sheetHk), std::move(sheetHw), std::move(sheetWin))) {
             Drain();
             const wchar_t* slugs[] = {L"appearance", L"capsule", L"popup",  L"devices",    L"quotas",    L"general"};
             for (int i = 0; i < 6; ++i) {
@@ -1281,6 +1286,22 @@ void RenderSheet(const std::filesystem::path& directory, const std::string& lang
             Expect(settings.VerifyLayoutIntegrity(), "Sheet settings hotkeys layout valid");
             Expect(SaveWindow(settings.Hwnd(), directory / (L"settings-" + theme + L"-hotkeys.png")),
                    "Sheet settings hotkeys");
+
+            // Capture CPU temperature "sensor not detected" state with the two helper links.
+            {
+                settings.SetCpuTempReading(CpuTempReading{});
+                settings.SelectPage(5);
+                Drain();
+                SendMessageW(settings.Hwnd(), WM_KEYDOWN, VK_HOME, 0);
+                Drain(); Sleep(20); Drain();
+                Expect(settings.VerifyLayoutIntegrity(), "Sheet settings cpu temp missing layout valid");
+                Expect(SaveWindow(settings.Hwnd(), directory / (dark ? L"settings-extra-cputemp-missing.png"
+                                                                     : L"settings-extra-cputemp-missing-light.png")),
+                       "Sheet settings cpu temp missing");
+                settings.SetCpuTempReading(dark
+                    ? CpuTempReading{47, CpuTempSource::AcpiThermalZone, true}
+                    : CpuTempReading{52, CpuTempSource::MsiAfterburner, false});
+            }
 
             if (dark) {
                 // Verify live search finds all 4 hotkey rows cleanly in both RU and EN.
@@ -1353,6 +1374,22 @@ void RenderSheet(const std::filesystem::path& directory, const std::string& lang
                 Drain(); Sleep(20); Drain();
                 Expect(settings.VerifyLayoutIntegrity(), "Sheet settings custom slot layout valid");
                 Expect(SaveWindow(settings.Hwnd(), directory / L"settings-extra-customslot.png"), "Sheet settings custom slot");
+
+                {
+                    UpdateState availUpd;
+                    availUpd.status = UpdateStatus::Available;
+                    availUpd.release.version = "1.3.2";
+                    availUpd.release.tagName = "v1.3.2";
+                    availUpd.release.htmlUrl = L"https://github.com/tamado-app/tamado/releases/tag/v1.3.2";
+                    availUpd.release.assetDownloadUrl = L"https://github.com/tamado-app/tamado/releases/download/v1.3.2/Tamado-1.3.2-win64-setup.exe";
+                    availUpd.message = TrFmt("update.available_msg", {{"version", L"1.3.2"}});
+                    settings.SetUpdateState(availUpd);
+                    settings.FocusUpdatesSection();
+                    Drain(); Sleep(20); Drain();
+                    Expect(settings.VerifyLayoutIntegrity(), "Sheet settings available update layout valid");
+                    Expect(SaveWindow(settings.Hwnd(), directory / L"settings-extra-updates-avail.png"),
+                           "Sheet settings available update");
+                }
 
                 UserConfig narrowCfg = settingsCfg;
                 narrowCfg.appearance.textScale = UiTextScale::Large;

@@ -30,6 +30,7 @@ std::wstring FormatCpuTempSource(CpuTempSource source) {
     switch (source) {
     case CpuTempSource::CoreTemp:             return L"Core Temp";
     case CpuTempSource::LibreHardwareMonitor: return L"LibreHardwareMonitor";
+    case CpuTempSource::MsiAfterburner:       return L"MSI Afterburner";
     case CpuTempSource::HWiNFO:               return L"HWiNFO";
     case CpuTempSource::Aida64:               return L"AIDA64";
     case CpuTempSource::AcpiThermalZone:      return Tr("sensor.cpu_temp.acpi_platform");
@@ -42,6 +43,7 @@ std::wstring FormatCpuTempSourceKey(CpuTempSource source) {
     switch (source) {
     case CpuTempSource::CoreTemp:             return L"core_temp";
     case CpuTempSource::LibreHardwareMonitor: return L"libre_hardware_monitor";
+    case CpuTempSource::MsiAfterburner:       return L"msi_afterburner";
     case CpuTempSource::HWiNFO:               return L"hwinfo";
     case CpuTempSource::Aida64:               return L"aida64";
     case CpuTempSource::AcpiThermalZone:      return L"acpi_thermal_zone";

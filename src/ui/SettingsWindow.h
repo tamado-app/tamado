@@ -10,6 +10,7 @@
 #include "battery/BatteryTypes.h"
 #include "diag/HwReport.h"
 #include "diag/HwReportClient.h"
+#include "sensors/CpuTempSources.h"
 #include "taskbar/TaskbarLayout.h"
 
 namespace tamado {
@@ -42,6 +43,7 @@ struct SettingsHwReportHooks {
 
 struct SettingsWindowHooks {
     RectI popupRectPx{};
+    CpuTempReading initialCpuTemp{};
     std::function<void(HWND)> onCreated;
     std::function<void()> onZOrderSync;
     std::function<void()> onClosed;
@@ -71,6 +73,7 @@ public:
     bool Translate(MSG& message) const;
     void Refresh(const UserConfig& config);
     void SetUpdateState(const UpdateState& state);
+    void SetCpuTempReading(const CpuTempReading& reading);
     void SetAiQuotaState(const AiQuotaSnapshot& snapshot);
     void SetHotkeyStatuses(const HotkeyStatusArray& statuses);
     void SetHwReportCandidates(const std::vector<diag::HwReportCandidate>& candidates);

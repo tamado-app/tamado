@@ -232,6 +232,93 @@ std::vector<std::byte> BuildHwInfoBuffer(int64_t lastUpdate,
     return buf;
 }
 
+std::vector<std::byte> BuildMahmBuffer(uint32_t signature,
+                                       uint32_t timestamp,
+                                       const std::vector<tamado::MahmEntryV2>& entries,
+                                       bool v1Layout = false) {
+    const uint32_t hdrSize = v1Layout ? sizeof(tamado::MahmHeaderV1) : sizeof(tamado::MahmHeaderV2);
+    const uint32_t entrySize = v1Layout ? sizeof(tamado::MahmEntryV1) : sizeof(tamado::MahmEntryV2);
+    const size_t total = hdrSize + static_cast<size_t>(entrySize) * entries.size();
+    std::vector<std::byte> buf(total, std::byte{0});
+
+    tamado::MahmHeaderV2 hdr{};
+    hdr.signature = signature;
+    hdr.version = v1Layout ? 0x00010000u : 0x00020000u;
+    hdr.headerSize = hdrSize;
+    hdr.entryCount = static_cast<uint32_t>(entries.size());
+    hdr.entrySize = entrySize;
+    hdr.time = timestamp;
+    std::memcpy(buf.data(), &hdr, hdrSize);
+
+    for (size_t i = 0; i < entries.size(); ++i) {
+        std::memcpy(buf.data() + hdrSize + i * entrySize, &entries[i], entrySize);
+    }
+    return buf;
+}
+
+void TestMsiAfterburnerSharedMem() {
+    auto makeEntry = [](const char* name, const char* units, float val, uint32_t srcId) {
+        tamado::MahmEntryV2 e{};
+        CopyFixed(e.srcName, sizeof(e.srcName), name);
+        CopyFixed(e.srcUnits, sizeof(e.srcUnits), units);
+        e.data = val;
+        e.gpu = 0xFFFFFFFFu;
+        e.srcId = srcId;
+        return e;
+    };
+
+    const uint32_t now = 1798000000u;
+
+    // 1. Prefers overall "CPU temperature" over per-core temps and ignores GPU/usage/power/FLT_MAX.
+    auto eGpu = makeEntry("GPU temperature", "\xB0" "C", 68.0f, 0x00u);
+    eGpu.gpu = 0;
+    auto eUsage = makeEntry("CPU usage", "%", 42.0f, 0x90u);
+    auto ePower = makeEntry("CPU power", "W", 58.0f, 0x100u);
+    auto eCore1 = makeEntry("CPU1 temperature", "\xB0" "C", 57.0f, tamado::kMahmSrcIdCpuTemp);
+    auto eCore2 = makeEntry("CPU2 temperature", "\xB0" "C", 63.0f, tamado::kMahmSrcIdCpuTemp);
+    auto eCpu = makeEntry("CPU temperature", "\xB0" "C", 54.4f, tamado::kMahmSrcIdCpuTemp);
+    auto eInactive = makeEntry("CPU3 temperature", "\xB0" "C", std::numeric_limits<float>::max(), tamado::kMahmSrcIdCpuTemp);
+
+    auto buf = BuildMahmBuffer(tamado::kMahmSignature, now - 2, {eGpu, eUsage, ePower, eCore1, eCore2, eCpu, eInactive});
+    Expect(tamado::ParseMsiAfterburnerSharedMem(buf, now) == 54,
+           "MSI Afterburner v2 prefers overall CPU temperature (54 C)");
+
+    // 2. Falls back to hottest per-core temperature when overall "CPU temperature" is inactive (FLT_MAX).
+    auto eCpuOff = eCpu;
+    eCpuOff.data = std::numeric_limits<float>::max();
+    auto coresBuf = BuildMahmBuffer(tamado::kMahmSignature, now, {eGpu, eUsage, eCore1, eCore2, eCpuOff});
+    Expect(tamado::ParseMsiAfterburnerSharedMem(coresBuf, now) == 63,
+           "MSI Afterburner falls back to hottest active core when overall temp is FLT_MAX");
+
+    // 3. Fahrenheit unit conversion: 140 F == 60 C.
+    auto eFahr = makeEntry("CPU temperature", "\xC2\xB0" "F", 140.0f, tamado::kMahmSrcIdCpuTemp);
+    auto fahrBuf = BuildMahmBuffer(tamado::kMahmSignature, now, {eFahr});
+    Expect(tamado::ParseMsiAfterburnerSharedMem(fahrBuf, now) == 60,
+           "MSI Afterburner converts Fahrenheit to Celsius");
+
+    // 4. v1 layout (no dwGpu/dwSrcId) parses by name & units.
+    auto v1Buf = BuildMahmBuffer(tamado::kMahmSignature, now, {eGpu, eUsage, eCpu}, true);
+    Expect(tamado::ParseMsiAfterburnerSharedMem(v1Buf, now) == 54,
+           "MSI Afterburner v1 layout parses CPU temperature");
+
+    // 5. Rejects closed (0xDEAD), stale (> 15 s), and truncated/corrupted buffers.
+    auto deadBuf = BuildMahmBuffer(0x0000DEADu, now, {eCpu});
+    Expect(tamado::ParseMsiAfterburnerSharedMem(deadBuf, now) == -1,
+           "MSI Afterburner rejects 0xDEAD closed signature");
+
+    auto staleBuf = BuildMahmBuffer(tamado::kMahmSignature, now - 30, {eCpu});
+    Expect(tamado::ParseMsiAfterburnerSharedMem(staleBuf, now) == -1,
+           "MSI Afterburner rejects stale timestamp (> 15 s)");
+
+    auto badBuf = BuildMahmBuffer(tamado::kMahmSignature, now, {eCpu});
+    tamado::MahmHeaderV2 badHdr{};
+    std::memcpy(&badHdr, badBuf.data(), sizeof(badHdr));
+    badHdr.entryCount = 999;
+    std::memcpy(badBuf.data(), &badHdr, sizeof(badHdr));
+    Expect(tamado::ParseMsiAfterburnerSharedMem(badBuf, now) == -1,
+           "MSI Afterburner rejects out-of-bounds entryCount");
+}
+
 void TestHWiNFOSharedMem() {
     tamado::HwInfoSensorV2 cpuSens{};
     CopyFixed(cpuSens.nameOrig, sizeof(cpuSens.nameOrig), "CPU [#0]: AMD Ryzen 7 7840HS: Enhanced");
@@ -389,6 +476,8 @@ void TestConfigAndFormat() {
     Expect(tamado::EvaluateCpuThermalLevel(85) == tamado::MetricLevel::Warning, "CPU thermal 85 C is Warning");
     Expect(tamado::EvaluateCpuThermalLevel(95) == tamado::MetricLevel::Critical, "CPU thermal 95 C is Critical");
     Expect(tamado::FormatCpuTempSourceKey(tamado::CpuTempSource::CoreTemp) == L"core_temp", "Source key CoreTemp");
+    Expect(tamado::FormatCpuTempSourceKey(tamado::CpuTempSource::MsiAfterburner) == L"msi_afterburner", "Source key MsiAfterburner");
+    Expect(tamado::FormatCpuTempSource(tamado::CpuTempSource::MsiAfterburner) == L"MSI Afterburner", "Source label MsiAfterburner");
     Expect(tamado::FormatCpuTempSourceKey(tamado::CpuTempSource::AcpiThermalZone) == L"acpi_thermal_zone", "Source key ACPI");
 }
 
@@ -398,6 +487,7 @@ int main() {
     tamado::SetLanguage("ru");
     TestCoreTemp();
     TestLibreHardwareMonitorJson();
+    TestMsiAfterburnerSharedMem();
     TestHWiNFOSharedMem();
     TestAida64Xml();
     TestAcpiThermalFilter();

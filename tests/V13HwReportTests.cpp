@@ -203,6 +203,21 @@ void TestCandidatesFilteringAndSorting() {
     apcUps.productName = L"Back-UPS";
     cols.push_back(apcUps);
 
+    tamado::wireless::HidCollectionInfo msiRgb;
+    msiRgb.vid = 0x0DB0;
+    msiRgb.pid = 0x0076;
+    msiRgb.usagePage = 0x0001;
+    msiRgb.featLen = 761;
+    msiRgb.productName = L"MYSTIC LIGHT";
+    cols.push_back(msiRgb);
+
+    tamado::wireless::HidCollectionInfo msiMouse;
+    msiMouse.vid = 0x0DB0;
+    msiMouse.pid = 0x0B30;
+    msiMouse.usagePage = 0x0001;
+    msiMouse.usage = 0x0002;
+    msiMouse.productName = L"MSI Clutch GM41 Wireless";
+
     // Verify real Microsoft peripheral (Xbox Wireless Adapter 045e:02fe) is NOT falsely filtered
     tamado::wireless::HidCollectionInfo xboxDongle;
     xboxDongle.vid = 0x045E;
@@ -210,9 +225,11 @@ void TestCandidatesFilteringAndSorting() {
     xboxDongle.path = L"\\\\?\\hid#vid_045e&pid_02fe#7&abc&0&0000";
     xboxDongle.productName = L"Xbox Wireless Adapter";
     Expect(!tamado::diag::IsVirtualOrSystemHidCandidate(xboxDongle), "real Microsoft Xbox adapter not filtered");
+    Expect(!tamado::diag::IsVirtualOrSystemHidCandidate(msiMouse), "real MSI wireless mouse not filtered");
     Expect(tamado::diag::IsVirtualOrSystemHidCandidate(vhfDriver), "HID VHF Driver 045e:0111 filtered");
     Expect(tamado::diag::IsVirtualOrSystemHidCandidate(vjoy), "vJoy virtual joystick filtered");
     Expect(tamado::diag::IsVirtualOrSystemHidCandidate(apcUps), "UPS Power Device filtered");
+    Expect(tamado::diag::IsVirtualOrSystemHidCandidate(msiRgb), "MSI Mystic Light 0db0:0076 motherboard RGB filtered");
 
     // 2. Known Logitech device with mouse + vendor collection (vendor must win, marked known, clean name from knownDev)
     tamado::wireless::HidCollectionInfo logiMouse;

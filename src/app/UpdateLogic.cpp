@@ -137,6 +137,21 @@ bool IsVersionNewer(const std::string& candidate, const std::string& current) {
     return CompareSemVer(c, cur) > 0;
 }
 
+bool ShouldRunAutoUpdateCheck(bool enabled, int64_t lastSuccessUnix, int64_t nowUnix) {
+    if (!enabled) return false;
+    if (lastSuccessUnix > 0 && nowUnix >= lastSuccessUnix &&
+        (nowUnix - lastSuccessUnix) < kAutoUpdateIntervalSec) {
+        return false;
+    }
+    return true;
+}
+
+uint32_t NextAutoUpdateTimerDelayMs(bool lastAutoFailed, int consecutiveFailures) {
+    if (!lastAutoFailed) return kAutoUpdatePollTimerMs;
+    if (consecutiveFailures <= kAutoUpdateFastRetryLimit) return kAutoUpdateRetryTimerMs;
+    return kAutoUpdateBackoffTimerMs;
+}
+
 bool IsTrustedUpdateUrl(const std::wstring& url) {
     constexpr std::wstring_view kHttps = L"https://";
     if (url.size() <= kHttps.size()) return false;

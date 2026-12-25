@@ -7,6 +7,7 @@
 #include "ai/AiQuotaLogic.h"
 #include "app/ConfigStore.h"
 #include "app/QuickActions.h"
+#include "app/UpdateClient.h"
 #include "app/UpdateLogic.h"
 #include "app/WinTheme.h"
 #include "battery/BatteryRegistry.h"
@@ -569,6 +570,31 @@ void TestPass5ExportPortableMigrationAndUpdates() {
                foundSha == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
            "SHA256SUMS parser handles binary *./ prefix");
     Expect(!FindSha256InSumsFile(sums, "missing.exe", foundSha), "SHA256SUMS returns false for missing file");
+
+    // 5. Auto-update 6h schedule, 10m offline retry policy, and clean toast copy (v1.3.1)
+    Expect(kAutoUpdateIntervalSec == 6 * 60 * 60, "Auto-update interval is 6 hours");
+    Expect(kAutoUpdateRetryTimerMs == 10u * 60u * 1000u, "Offline auto-update retry delay is 10 minutes");
+    Expect(!ShouldRunAutoUpdateCheck(false, 0, 1765000000), "Disabled auto-update never runs");
+    Expect(ShouldRunAutoUpdateCheck(true, 0, 1765000000), "Never-checked auto-update runs immediately");
+    Expect(!ShouldRunAutoUpdateCheck(true, 1765000000, 1765000000 + 6 * 60 * 60 - 1),
+           "Auto-update skipped within 6 hours of last successful check");
+    Expect(ShouldRunAutoUpdateCheck(true, 1765000000, 1765000000 + 6 * 60 * 60),
+           "Auto-update runs at 6 hours since last successful check");
+    Expect(ShouldRunAutoUpdateCheck(true, 1765000000, 1765000000 - 10),
+           "Auto-update recovers if system clock moved backwards");
+    Expect(NextAutoUpdateTimerDelayMs(false, 0) == kAutoUpdatePollTimerMs,
+           "Normal poll timer delay is 30 minutes");
+    Expect(NextAutoUpdateTimerDelayMs(true, 1) == kAutoUpdateRetryTimerMs &&
+               NextAutoUpdateTimerDelayMs(true, 3) == kAutoUpdateRetryTimerMs,
+           "First 3 offline auto-check failures retry every 10 minutes");
+    Expect(NextAutoUpdateTimerDelayMs(true, 4) == kAutoUpdateBackoffTimerMs,
+           "Repeated offline failures back off to 60 minutes");
+    Expect(UpdateCheckSucceeded(UpdateStatus::UpToDate) && UpdateCheckSucceeded(UpdateStatus::Available),
+           "UpToDate and Available count as successful update checks");
+    Expect(!UpdateCheckSucceeded(UpdateStatus::Error) &&
+               !UpdateCheckSucceeded(UpdateStatus::Idle) &&
+               !UpdateCheckSucceeded(UpdateStatus::Checking),
+           "Error/Idle/Checking do not count as successful update checks");
 
     fs::remove_all(tempRoot, ec);
 }

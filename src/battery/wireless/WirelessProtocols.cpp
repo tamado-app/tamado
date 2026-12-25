@@ -93,7 +93,12 @@ FrameDecode DecodeBekenFrame(Bytes f) {
     if (level > 100) return {};
     if (state != 0x01 && state != 0x02) return {};
     if (level == 0) return Asleep();  // a sleeping link reports 0: never show a fabricated 0 %
-    FrameDecode d = Reading(level, state == 0x02);
+    // Beken model 0x10 (1D57:FA60 MI_02 000A:0000, verified live frame 03 10 40 01 0A)
+    // reports battery on a 1..10 decile scale (0x0A = 100%), while other models (e.g. 0x47) use 0..100.
+    const bool decileModel = (f[1] == 0x10 && level <= 10);
+    const int percent = decileModel ? static_cast<int>(level) * 10 : static_cast<int>(level);
+    const BatteryAccuracy acc = decileModel ? BatteryAccuracy::Coarse : BatteryAccuracy::Exact;
+    FrameDecode d = Reading(percent, state == 0x02, acc);
     d.battery.modelId = f[1];
     return d;
 }

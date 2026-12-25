@@ -555,6 +555,9 @@ LRESULT AppController::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             std::lock_guard<std::mutex> lock(sensorsMutex_);
             sensorsSnap_ = pendingSensors_;
         }
+        if (settings_.Hwnd()) {
+            settings_.SetCpuTempReading({sensorsSnap_.cpuTempC, sensorsSnap_.cpuTempSource, sensorsSnap_.cpuTempIsAcpi});
+        }
         PushStateToUi();
         return 0;
     }
@@ -664,14 +667,30 @@ LRESULT AppController::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
 
     case WM_UPDATE_STATE_CHANGED: {
+        const bool autoCheckFailed = (wParam != 0);
         UpdateState snap;
         {
             std::lock_guard<std::mutex> lock(updateMutex_);
             snap = updateState_;
         }
-        if (snap.checkedAtUnix > opts_.lastUpdateCheckUnix) {
-            opts_.lastUpdateCheckUnix = snap.checkedAtUnix;
-            SaveUserConfig(opts_);
+        if (!autoCheckFailed && UpdateCheckSucceeded(snap.status)) {
+            updateAutoFailStreak_ = 0;
+            if (snap.checkedAtUnix > opts_.lastUpdateCheckUnix) {
+                opts_.lastUpdateCheckUnix = snap.checkedAtUnix;
+                SaveUserConfig(opts_);
+            }
+            if (hwnd_) {
+                SetTimer(hwnd_, TIMER_DAILY_UPDATE_CHECK,
+                         NextAutoUpdateTimerDelayMs(false, 0), nullptr);
+            }
+        } else if (autoCheckFailed) {
+            ++updateAutoFailStreak_;
+            const uint32_t delayMs = NextAutoUpdateTimerDelayMs(true, updateAutoFailStreak_);
+            diag::LogEvent(L"update", L"auto-check failed (offline), retry in " +
+                                      std::to_wstring(delayMs / 60000u) + L" min");
+            if (hwnd_) {
+                SetTimer(hwnd_, TIMER_DAILY_UPDATE_CHECK, delayMs, nullptr);
+            }
         }
         if (snap.status == UpdateStatus::Available) {
             diag::LogEvent(L"update", L"available " + AvailableUpdateVersionW());
@@ -778,7 +797,8 @@ LRESULT AppController::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         if (wParam == TIMER_DAILY_UPDATE_CHECK) {
             KillTimer(hwnd_, TIMER_DAILY_UPDATE_CHECK);
             MaybeScheduleDailyUpdateCheck();
-            SetTimer(hwnd_, TIMER_DAILY_UPDATE_CHECK, 3600000, nullptr);
+            SetTimer(hwnd_, TIMER_DAILY_UPDATE_CHECK,
+                     NextAutoUpdateTimerDelayMs(false, 0), nullptr);
             return 0;
         }
         if (wParam == TIMER_CRASH_TOAST) {
@@ -1257,9 +1277,23 @@ void AppController::OpenSettings(bool focusUpdates) {
             windowHooks.popupRectPx = RectI{pr.left, pr.top, pr.right, pr.bottom};
         }
     }
-    windowHooks.onCreated = [this](HWND sw) { popup_.SetSettingsHwnd(sw); };
+    windowHooks.initialCpuTemp = {sensorsSnap_.cpuTempC, sensorsSnap_.cpuTempSource, sensorsSnap_.cpuTempIsAcpi};
+    windowHooks.onCreated = [this](HWND sw) {
+        popup_.SetSettingsHwnd(sw);
+        settingsOpenForWorker_.store(true);
+        if (SensorsWanted(opts_)) {
+            {
+                std::lock_guard lock(sensorCvMutex_);
+                sensorWakeRequested_.store(true);
+            }
+            sensorCv_.notify_all();
+        }
+    };
     windowHooks.onZOrderSync = [this]() { popup_.SyncZOrderForSettings(); };
-    windowHooks.onClosed = [this]() { popup_.SetSettingsHwnd(nullptr); };
+    windowHooks.onClosed = [this]() {
+        settingsOpenForWorker_.store(false);
+        popup_.SetSettingsHwnd(nullptr);
+    };
     windowHooks.onBoundsChanged = [this](const SettingsWindowBounds& bounds) {
         opts_.settingsWindowBounds = bounds;
         SaveUserConfig(opts_);
@@ -1356,10 +1390,9 @@ void AppController::TriggerAiProviderSetup(const std::string& providerId) {
 }
 
 void AppController::MaybeScheduleDailyUpdateCheck() {
-    if (!opts_.checkUpdatesDaily || updateBusy_.load()) return;
+    if (updateBusy_.load()) return;
     const int64_t nowUnix = static_cast<int64_t>(std::time(nullptr));
-    constexpr int64_t kOneDaySec = 24 * 60 * 60;
-    if (opts_.lastUpdateCheckUnix > 0 && (nowUnix - opts_.lastUpdateCheckUnix) < kOneDaySec) {
+    if (!ShouldRunAutoUpdateCheck(opts_.checkUpdatesDaily, opts_.lastUpdateCheckUnix, nowUnix)) {
         return;
     }
     TriggerUpdateCheckAsync(false);
@@ -1370,22 +1403,32 @@ void AppController::TriggerUpdateCheckAsync(bool manual) {
     if (updateThread_.joinable()) updateThread_.join();
     updateStop_.store(false);
 
+    UpdateState prevState;
     {
         std::lock_guard<std::mutex> lock(updateMutex_);
-        updateState_.status = UpdateStatus::Checking;
-        updateState_.message = Tr("update.checking_github");
-        updateState_.progressPercent = 0;
+        prevState = updateState_;
+        if (manual || prevState.status != UpdateStatus::Available) {
+            updateState_.status = UpdateStatus::Checking;
+            updateState_.message = Tr("update.checking_github");
+            updateState_.progressPercent = 0;
+        }
     }
     if (manual && hwnd_) PostMessageW(hwnd_, WM_UPDATE_STATE_CHANGED, 0, 0);
 
     const bool portable = IsPortableMode();
     const HWND notifyHwnd = hwnd_;
-    updateThread_ = std::thread([this, portable, manual, notifyHwnd]() {
+    updateThread_ = std::thread([this, portable, manual, notifyHwnd, prevState]() {
         UpdateState result = CheckForUpdatesOnline(portable, updateStop_);
-        if (!manual && result.status == UpdateStatus::Error) {
-            // Keep daily silent checks unobtrusive when offline.
-            result.status = UpdateStatus::Idle;
-            result.message.clear();
+        const bool autoFailed = (!manual && result.status == UpdateStatus::Error);
+        if (autoFailed) {
+            // Keep silent checks unobtrusive when offline and never wipe a previously discovered update.
+            if (prevState.status == UpdateStatus::Available) {
+                result = prevState;
+            } else {
+                result.status = UpdateStatus::Idle;
+                result.message.clear();
+                result.checkedAtUnix = 0;
+            }
         }
         {
             std::lock_guard<std::mutex> lock(updateMutex_);
@@ -1393,7 +1436,7 @@ void AppController::TriggerUpdateCheckAsync(bool manual) {
         }
         updateBusy_.store(false);
         if (!updateStop_.load() && notifyHwnd) {
-            PostMessageW(notifyHwnd, WM_UPDATE_STATE_CHANGED, 0, 0);
+            PostMessageW(notifyHwnd, WM_UPDATE_STATE_CHANGED, autoFailed ? 1 : 0, 0);
         }
     });
 }
@@ -2251,13 +2294,14 @@ void AppController::StartSensorWorker() {
                 continue;
             }
             const bool popupOpen = popupOpenForWorker_.load();
+            const bool settingsOpen = settingsOpenForWorker_.load();
             const uint32_t bits = sensorMaskBits_.load();
             const bool popupSensors = popupOpen && ((bits & kSensorBitPopup) != 0);
             SensorSampleMask mask{};
-            mask.cpu = popupSensors || ((bits & kSensorBitCpu) != 0);
-            mask.cpuTemp = popupSensors || ((bits & kSensorBitCpuTemp) != 0);
             mask.cpuTempExternal = (bits & kSensorBitCpuTempExt) != 0;
             mask.cpuTempAcpi = (bits & kSensorBitCpuTempAcpi) != 0;
+            mask.cpu = popupSensors || (settingsOpen && mask.cpuTempAcpi) || ((bits & kSensorBitCpu) != 0);
+            mask.cpuTemp = popupSensors || settingsOpen || ((bits & kSensorBitCpuTemp) != 0);
             mask.ram = popupSensors || ((bits & kSensorBitRam) != 0);
             mask.vram = popupSensors || ((bits & kSensorBitVram) != 0);
             mask.gpuTemp = popupSensors || ((bits & kSensorBitGpuTemp) != 0);

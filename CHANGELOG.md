@@ -2,6 +2,20 @@
 
 All notable changes to **Tamado** are documented in this file.
 
+## [1.3.1] — 2026-12-25
+
+### CPU Temperature & Desktop Clarity
+- **MSI Afterburner Support:** read-only CPU temperature bridge via `MAHMSharedMemory` (open → copy → close, no UAC or kernel drivers, automatic Fahrenheit conversion and inactive `FLT_MAX` filtering).
+- **Live CPU Sensor Status in Settings (*General → CPU Temperature*):** shows the active temperature source and live reading (e.g., *Active: MSI Afterburner 52°C* or *Active: Board sensor 47°C*); when no sensor is detected on desktop PCs, displays a clear explanation with quiet links to **Core Temp** and **LibreHardwareMonitor**.
+
+### Reliable Auto-Updates & Settings Polish
+- **Smarter Update Checks:** checks every **6 hours** (instead of 24 h), records the last check timestamp only after a successful response, retries every **10 minutes** (up to 3 times, then hourly) if the PC starts offline, and preserves an already-discovered update if a silent check fails.
+- **Cleaner Update UX:** removed technical `SHA-256` wording from the update notification toast, added a prominent sidebar update button above the version in Settings, added a **What's New** button linking to GitHub release notes, removed the permanent *"Saved automatically"* footer caption (status now appears only on actions/errors), and clarified *Save diagnostics to file* vs *Device support report* labels.
+
+### Wireless Hardware Fixes
+- **Beken 2.4 GHz Dongles (`modelId = 0x10`, e.g. Attack Shark X11):** fixed 1–10 coarse battery scale (`10 → 100%`) verified against live HID logs without affecting `0..100` models.
+- **Motherboard RGB Filtering:** excluded built-in MSI Mystic Light controllers (`0db0:0076`) from wireless battery probes and compatibility reports.
+
 ## [1.3.0] — 2026-12-25
 
 ### Wireless Devices & Batteries

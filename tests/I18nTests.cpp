@@ -318,6 +318,16 @@ void TestLocalizedCoreFormatters() {
            "RU QuickActionDefaultLabel returns Russian");
     Expect(FormatKeepAwakeRemaining(5400) == L"1ч 30м", "RU KeepAwake remaining uses ч/м");
     Expect(FormatBatteryAge(1000, 1180) == L"3 мин назад", "RU battery updated age");
+
+    for (const char* code : {"ru", "en"}) {
+        SetLanguage(code);
+        const std::wstring toastSub = Tr("toast.update.subtitle");
+        Expect(!toastSub.empty() && toastSub.find(L"SHA-256") == std::wstring::npos,
+               "Update toast subtitle is non-empty and free of technical SHA-256 jargon");
+        Expect(!Tr("settings.gen.whats_new").empty(), "What's New button label is localized");
+        Expect(!Tr("settings.sidebar.update_tip").empty(), "Sidebar update button tooltip is localized");
+    }
+    SetLanguage("ru");
 }
 
 } // namespace

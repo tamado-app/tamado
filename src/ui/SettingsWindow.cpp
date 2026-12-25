@@ -28,6 +28,7 @@
 #include "app/SystemPaths.h"
 #include "app/WinTheme.h"
 #include "diag/HwReport.h"
+#include "sensors/SensorFormat.h"
 #include "ui/Animation.h"
 #include "ui/CapsuleWindow.h"
 #include "ui/DesignTokens.h"
@@ -332,8 +333,9 @@ struct SettingsRow {
     // Slot index (CapsuleSlot 0..1 or QuickSlot 0..4)
     int slotIndex = -1;
 
-    // ActionButtons
+    // ActionButtons / InfoNotice
     std::vector<ActionButtonSpec> buttons;
+    int statusDot = 0; // 0 = none, 1 = good/active, 2 = neutral/muted
 
     // Hotkey row
     HotkeyAction hotkeyAction = HotkeyAction::TogglePopup;
@@ -441,7 +443,8 @@ public:
           hotkeyHooks_(std::move(hotkeyHooks)),
           hotkeyStatuses_(hotkeyHooks_.initialStatuses),
           hwReportHooks_(std::move(hwReportHooks)),
-          windowHooks_(std::move(windowHooks)) {
+          windowHooks_(std::move(windowHooks)),
+          cpuTempReading_(windowHooks_.initialCpuTemp) {
         hasLaptopBattery_ = brightnessSupported_ || QueryLaptopPowerInfo(false).hasBattery;
         RefreshAiCliAvailability();
         NormalizePopupBlockOrder(config_.popup.blockOrder);
@@ -453,7 +456,7 @@ public:
             }
         }
         RebuildDeviceList();
-        statusText_ = Tr("settings.status.saved");
+        statusText_.clear();
         statusIsError_ = false;
     }
 
@@ -565,7 +568,6 @@ public:
         EnsureFiveQuickSlots(config_);
         RebuildDeviceList();
         if (hwnd_) SetWindowTextW(hwnd_, Tr("settings.window_title").c_str());
-        if (!statusIsError_) statusText_ = Tr("settings.status.saved");
         canvas_.SetFontFamily(config_.appearance.fontFamily);
         ApplyWindowDwmTheme();
         RebuildAll();
@@ -576,6 +578,19 @@ public:
         updateState_ = state;
         RebuildAll();
         Render();
+    }
+
+    void SetCpuTempReading(const CpuTempReading& reading) {
+        if (reading.tempC == cpuTempReading_.tempC &&
+            reading.source == cpuTempReading_.source &&
+            reading.isAcpiPlatform == cpuTempReading_.isAcpiPlatform) {
+            return;
+        }
+        cpuTempReading_ = reading;
+        if (page_ == 5 || !searchQuery_.empty()) {
+            RebuildAll();
+            Render();
+        }
     }
 
     void RefreshAiCliAvailability() {
@@ -764,6 +779,12 @@ public:
         if (searchQuery_.empty()) {
             if (resetBtnRect_.left < scrollLeft - 1.0f || resetBtnRect_.right > scrollRight + 1.0f ||
                 resetBtnRect_.bottom > scrollViewport_.top + 1.0f) {
+                return false;
+            }
+        }
+        if (HasSidebarUpdateButton()) {
+            if (sidebarUpdateRect_.top <= navRects_.back().bottom + 2.0f ||
+                sidebarUpdateRect_.bottom > versionRect_.top + 1.0f) {
                 return false;
             }
         }
@@ -1008,9 +1029,7 @@ private:
         applying_ = false;
         if (!ok) {
             if (langChanged) SetLanguage(config_.language);
-            statusText_ = Tr("settings.status.save_failed");
-            statusIsError_ = true;
-            Render();
+            SetStatusMessage(Tr("settings.status.save_failed"), true);
             return false;
         }
         const bool themeChanged = (ResolveDarkMode(config_.appearance.theme) != ResolveDarkMode(next.appearance.theme)) ||
@@ -1019,7 +1038,7 @@ private:
                                   (config_.appearance.fontFamily != next.appearance.fontFamily) ||
                                   (config_.appearance.textScale != next.appearance.textScale);
         config_ = std::move(next);
-        statusText_ = statusMsg.empty() ? Tr("settings.status.saved") : std::move(statusMsg);
+        statusText_ = std::move(statusMsg);
         statusIsError_ = isError;
         if (langChanged && hwnd_) {
             SetWindowTextW(hwnd_, Tr("settings.window_title").c_str());
@@ -2006,14 +2025,57 @@ private:
                     next.sensorPollPreset = static_cast<SensorPollPreset>(std::clamp(idx, 0, 2));
                     Commit(std::move(next));
                 }));
-            sysG.rows.push_back(makeToggle(
+
+            auto& cpuTempG = addGroup(Tr("settings.gen.cpu_temp_group"));
+            {
+                const bool anyCpuSourceOn = config_.cpuTempExternalEnabled || config_.cpuTempAcpiEnabled;
+                if (cpuTempReading_.IsValid()) {
+                    SettingsRow st;
+                    st.key = L"gen.cpuTempStatus";
+                    st.page = 5;
+                    st.kind = RowKind::InfoNotice;
+                    st.statusDot = 1;
+                    st.title = TrFmt("settings.gen.cpu_temp_status_active", {
+                        {"source", FormatCpuTempSource(cpuTempReading_.source)},
+                        {"temp", FormatTempC(cpuTempReading_.tempC)}
+                    });
+                    cpuTempG.rows.push_back(std::move(st));
+                } else if (!anyCpuSourceOn) {
+                    SettingsRow st;
+                    st.key = L"gen.cpuTempStatus";
+                    st.page = 5;
+                    st.kind = RowKind::InfoNotice;
+                    st.statusDot = 2;
+                    st.title = Tr("settings.gen.cpu_temp_status_off");
+                    cpuTempG.rows.push_back(std::move(st));
+                } else {
+                    SettingsRow st;
+                    st.key = L"gen.cpuTempStatus";
+                    st.page = 5;
+                    st.kind = RowKind::ActionButtons;
+                    st.statusDot = 2;
+                    st.title = Tr("settings.gen.cpu_temp_status_missing");
+                    st.subtitle = Tr("settings.gen.cpu_temp_missing_hint");
+                    st.keywords = Tr("settings.gen.cpu_temp_missing_kw");
+                    st.buttons = {
+                        {L"cpu.link.coretemp", Tr("settings.gen.cpu_temp_link_coretemp"), icons::IconId::AppBrowser,
+                         true, false, true, kCoreTempUrl,
+                         [this]() { ShellExecuteW(hwnd_, L"open", kCoreTempUrl, nullptr, nullptr, SW_SHOWNORMAL); }},
+                        {L"cpu.link.lhm", Tr("settings.gen.cpu_temp_link_lhm"), icons::IconId::AppCode,
+                         true, false, true, kLibreHardwareMonitorUrl,
+                         [this]() { ShellExecuteW(hwnd_, L"open", kLibreHardwareMonitorUrl, nullptr, nullptr, SW_SHOWNORMAL); }}
+                    };
+                    cpuTempG.rows.push_back(std::move(st));
+                }
+            }
+            cpuTempG.rows.push_back(makeToggle(
                 5, L"gen.cpuTempExternal", Tr("settings.gen.cpu_temp_ext"),
                 Tr("settings.gen.cpu_temp_ext_sub"),
                 Tr("settings.gen.cpu_temp_ext_kw"),
                 config_.cpuTempExternalEnabled, [this](bool v) {
                     UserConfig next = config_; next.cpuTempExternalEnabled = v; Commit(std::move(next));
                 }));
-            sysG.rows.push_back(makeToggle(
+            cpuTempG.rows.push_back(makeToggle(
                 5, L"gen.cpuTempAcpi", Tr("settings.gen.cpu_temp_acpi"),
                 Tr("settings.gen.cpu_temp_acpi_sub"),
                 Tr("settings.gen.cpu_temp_acpi_kw"),
@@ -2182,6 +2244,10 @@ private:
                     installLabel = TrFmt("settings.gen.update_to_ver",
                         {{"version", std::wstring(updateState_.release.version.begin(), updateState_.release.version.end())}});
                 }
+                const std::wstring releaseUrl =
+                    (!updateState_.release.htmlUrl.empty() && IsTrustedUpdateUrl(updateState_.release.htmlUrl))
+                        ? updateState_.release.htmlUrl
+                        : std::wstring(kReleasesPageUrl);
                 SettingsRow br;
                 br.key = L"gen.updateButtons";
                 br.page = 5;
@@ -2192,7 +2258,13 @@ private:
                      !busy && static_cast<bool>(updateHooks_.onCheckNow), L"",
                      [this]() { if (updateHooks_.onCheckNow) updateHooks_.onCheckNow(); }},
                     {L"upd.install", installLabel, icons::IconId::Download, true, canInstall, canInstall, L"",
-                     [this]() { if (updateHooks_.onInstallUpdate) updateHooks_.onInstallUpdate(); }}
+                     [this]() { if (updateHooks_.onInstallUpdate) updateHooks_.onInstallUpdate(); }},
+                    {L"upd.changelog", Tr("settings.gen.whats_new"), icons::IconId::AppNotes, true, false, true, L"",
+                     [this, releaseUrl]() {
+                         if (IsTrustedUpdateUrl(releaseUrl)) {
+                             ShellExecuteW(hwnd_, L"open", releaseUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                         }
+                     }}
                 };
                 updG.rows.push_back(std::move(br));
             }
@@ -2578,6 +2650,17 @@ private:
                     const float gap = DipF(8.0f);
                     float bx = innerL;
                     float by = rowTop + padV;
+                    if (!r.title.empty()) {
+                        const float dotIndent = (r.statusDot > 0) ? DipF(15.0f) : 0.0f;
+                        const float tH = canvas_.MeasureWrappedTextHeight(
+                            r.title.c_str(), std::max(DipF(60.0f), innerW - dotIndent), titlePx, DWRITE_FONT_WEIGHT_MEDIUM);
+                        by += tH;
+                        if (!r.subtitle.empty()) {
+                            by += DipF(4.0f) + canvas_.MeasureWrappedTextHeight(
+                                r.subtitle.c_str(), innerW, subPx, DWRITE_FONT_WEIGHT_REGULAR);
+                        }
+                        by += DipF(10.0f);
+                    }
                     for (const auto& b : r.buttons) {
                         const float iconW = b.hasIcon ? DipF(20.0f) : 0.0f;
                         const float bw = std::min(innerW, canvas_.MeasureText(b.label.c_str(), ctrlPx, DWRITE_FONT_WEIGHT_MEDIUM) + DipF(26.0f) + iconW);
@@ -2588,8 +2671,8 @@ private:
                         r.subRects.push_back(D2D1::RectF(bx, by, bx + bw, by + btnH));
                         bx += bw + gap;
                     }
-                    float endY = by + btnH;
-                    if (!r.subtitle.empty()) {
+                    float endY = r.buttons.empty() ? by : (by + btnH);
+                    if (r.title.empty() && !r.subtitle.empty()) {
                         endY += DipF(8.0f) + canvas_.MeasureWrappedTextHeight(r.subtitle.c_str(), innerW, subPx, DWRITE_FONT_WEIGHT_REGULAR);
                     }
                     const float h = (endY + padV) - rowTop;
@@ -2612,7 +2695,9 @@ private:
                     r.rowRect = D2D1::RectF(cardX, rowTop, cardX + cardW, rowTop + h);
                     y += h;
                 } else if (r.kind == RowKind::InfoNotice) {
-                    const float tH = canvas_.MeasureWrappedTextHeight(r.title.c_str(), innerW, titlePx, DWRITE_FONT_WEIGHT_MEDIUM);
+                    const float dotIndent = (r.statusDot > 0) ? DipF(15.0f) : 0.0f;
+                    const float tH = canvas_.MeasureWrappedTextHeight(
+                        r.title.c_str(), std::max(DipF(60.0f), innerW - dotIndent), titlePx, DWRITE_FONT_WEIGHT_MEDIUM);
                     const float sH = r.subtitle.empty() ? 0.0f
                         : (DipF(4.0f) + canvas_.MeasureWrappedTextHeight(r.subtitle.c_str(), innerW, subPx, DWRITE_FONT_WEIGHT_REGULAR));
                     const float h = padV * 2.0f + tH + sH;
@@ -2666,8 +2751,22 @@ private:
         }
         const float footerBase = static_cast<float>(clientH_) - DipF(14.0f);
         versionRect_ = D2D1::RectF(sbPad + DipF(4.0f), footerBase - DipF(16.0f), sidebarW - sbPad, footerBase);
-        statusRect_ = D2D1::RectF(sbPad + DipF(4.0f), versionRect_.top - DipF(20.0f), sidebarW - sbPad, versionRect_.top - DipF(2.0f));
-        sidebarFooterSepY_ = statusRect_.top - DipF(10.0f);
+        float footerTopY = versionRect_.top;
+        if (!statusText_.empty()) {
+            statusRect_ = D2D1::RectF(sbPad + DipF(4.0f), footerTopY - DipF(20.0f), sidebarW - sbPad, footerTopY - DipF(2.0f));
+            footerTopY = statusRect_.top;
+        } else {
+            statusRect_ = D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+        }
+        if (HasSidebarUpdateButton()) {
+            const float btnGap = statusText_.empty() ? DipF(8.0f) : DipF(6.0f);
+            const float btnH = DipF(32.0f);
+            sidebarUpdateRect_ = D2D1::RectF(sbPad, footerTopY - btnGap - btnH, sidebarW - sbPad, footerTopY - btnGap);
+            footerTopY = sidebarUpdateRect_.top;
+        } else {
+            sidebarUpdateRect_ = D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+        }
+        sidebarFooterSepY_ = footerTopY - DipF(10.0f);
 
         // Header subtle reset button in top-right of active tab header (hidden in search mode)
         const float resetTextW = canvas_.MeasureText(Tr("settings.reset_section").c_str(), DipF(11.5f * scale), DWRITE_FONT_WEIGHT_MEDIUM);
@@ -2700,6 +2799,10 @@ private:
         for (size_t i = 0; i < kTabs.size(); ++i) {
             hits_.push_back({L"nav." + std::to_wstring(i), navRects_[i], false, L"", true,
                              [this, i]() { SelectPage(static_cast<int>(i)); }});
+        }
+        if (HasSidebarUpdateButton()) {
+            hits_.push_back({L"sb.update", sidebarUpdateRect_, false, Tr("settings.sidebar.update_tip"), true,
+                             [this]() { FocusUpdatesSection(); }});
         }
         // Reset section button (only active outside search mode)
         if (searchQuery_.empty()) {
@@ -3211,10 +3314,16 @@ private:
                                   DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
 
-        // 4. Sidebar footer: clean divider + status indicator dot + version
+        // 4. Sidebar footer: clean divider + optional update CTA + event/error status + version
         const float sbPad = DipF(14.0f);
         canvas_.DrawLine(sbPad, sidebarFooterSepY_, sidebarW - sbPad, sidebarFooterSepY_, c.sidebarSep, 1.0f);
-        {
+        if (HasSidebarUpdateButton()) {
+            const std::wstring verW(updateState_.release.version.begin(), updateState_.release.version.end());
+            const std::wstring updLbl = TrFmt("settings.gen.update_to_ver", {{"version", verW}});
+            DrawButtonTile(sidebarUpdateRect_, updLbl.c_str(), true, icons::IconId::Download,
+                           true, true, hoverId_ == L"sb.update", pressedId_ == L"sb.update", c);
+        }
+        if (!statusText_.empty()) {
             const bool isError = statusIsError_;
             const D2D1_COLOR_F dotCol = isError ? c.critical : c.good;
             const float dotCy = (statusRect_.top + statusRect_.bottom) * 0.5f;
@@ -3710,12 +3819,32 @@ private:
                         }
                     }
                 } else if (r.kind == RowKind::ActionButtons) {
+                    if (!r.title.empty()) {
+                        const float dotIndent = (r.statusDot > 0) ? DipF(15.0f) : 0.0f;
+                        const float tW = std::max(DipF(60.0f), (innerR - innerL) - dotIndent);
+                        const float tH = canvas_.MeasureWrappedTextHeight(r.title.c_str(), tW, titlePx, DWRITE_FONT_WEIGHT_MEDIUM);
+                        if (r.statusDot > 0) {
+                            const D2D1_COLOR_F dotCol = (r.statusDot == 1) ? c.good : c.textMuted;
+                            canvas_.FillCircle(innerL + DipF(4.5f), rr.top + padV + titlePx * 0.72f, DipF(3.8f), dotCol);
+                        }
+                        canvas_.DrawWrappedText(r.title.c_str(),
+                                                D2D1::RectF(innerL + dotIndent, rr.top + padV, innerR, rr.top + padV + tH + DipF(2.0f)),
+                                                tCol, titlePx, DWRITE_FONT_WEIGHT_MEDIUM);
+                        if (!r.subtitle.empty()) {
+                            const float subTop = rr.top + padV + tH + DipF(4.0f);
+                            const float subBottom = r.subRects.empty()
+                                ? (rr.bottom - DipF(4.0f))
+                                : (ToScreenRect(r.subRects.front()).top - DipF(6.0f));
+                            canvas_.DrawWrappedText(r.subtitle.c_str(), D2D1::RectF(innerL, subTop, innerR, subBottom),
+                                                    sCol, subPx, DWRITE_FONT_WEIGHT_REGULAR);
+                        }
+                    }
                     for (size_t i = 0; i < r.buttons.size() && i < r.subRects.size(); ++i) {
                         const auto& b = r.buttons[i];
                         DrawButtonTile(ToScreenRect(r.subRects[i]), b.label.c_str(), b.hasIcon, b.icon,
                                        b.primary, b.enabled, hoverId_ == b.id, pressedId_ == b.id, c);
                     }
-                    if (!r.subtitle.empty() && !r.subRects.empty()) {
+                    if (r.title.empty() && !r.subtitle.empty() && !r.subRects.empty()) {
                         const float subTop = ToScreenRect(r.subRects.back()).bottom + DipF(8.0f);
                         canvas_.DrawWrappedText(r.subtitle.c_str(), D2D1::RectF(innerL, subTop, innerR, rr.bottom - DipF(4.0f)),
                                                 sCol, subPx, DWRITE_FONT_WEIGHT_REGULAR);
@@ -3732,9 +3861,17 @@ private:
                                        b.primary, b.enabled, hoverId_ == b.id, pressedId_ == b.id, c);
                     }
                 } else if (r.kind == RowKind::InfoNotice) {
-                    const float tH = canvas_.MeasureWrappedTextHeight(r.title.c_str(), innerR - innerL, titlePx, DWRITE_FONT_WEIGHT_MEDIUM);
-                    canvas_.DrawWrappedText(r.title.c_str(), D2D1::RectF(innerL, rr.top + padV, innerR, rr.top + padV + tH + DipF(2.0f)),
-                                            c.textSecondary, titlePx, DWRITE_FONT_WEIGHT_MEDIUM);
+                    const float dotIndent = (r.statusDot > 0) ? DipF(15.0f) : 0.0f;
+                    const float tW = std::max(DipF(60.0f), (innerR - innerL) - dotIndent);
+                    const float tH = canvas_.MeasureWrappedTextHeight(r.title.c_str(), tW, titlePx, DWRITE_FONT_WEIGHT_MEDIUM);
+                    if (r.statusDot > 0) {
+                        const D2D1_COLOR_F dotCol = (r.statusDot == 1) ? c.good : c.textMuted;
+                        canvas_.FillCircle(innerL + DipF(4.5f), rr.top + padV + titlePx * 0.72f, DipF(3.8f), dotCol);
+                    }
+                    const D2D1_COLOR_F noticeCol = (r.statusDot == 1) ? c.textPrimary : c.textSecondary;
+                    canvas_.DrawWrappedText(r.title.c_str(),
+                                            D2D1::RectF(innerL + dotIndent, rr.top + padV, innerR, rr.top + padV + tH + DipF(2.0f)),
+                                            noticeCol, titlePx, DWRITE_FONT_WEIGHT_MEDIUM);
                     if (!r.subtitle.empty()) {
                         canvas_.DrawWrappedText(r.subtitle.c_str(), D2D1::RectF(innerL, rr.top + padV + tH + DipF(4.0f), innerR, rr.bottom - DipF(4.0f)),
                                                 c.textMuted, subPx, DWRITE_FONT_WEIGHT_REGULAR);
@@ -4908,18 +5045,15 @@ private:
         const std::wstring dest(fileBuf);
         const std::wstring tmp = dest + L".tmp";
         std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
-        if (!ofs) { statusText_ = Tr("settings.status.export_write_err"); statusIsError_ = true; Render(); return; }
+        if (!ofs) { SetStatusMessage(Tr("settings.status.export_write_err"), true); return; }
         ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
         ofs.close();
         if (ofs && MoveFileExW(tmp.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-            statusText_ = Tr("settings.status.exported");
-            statusIsError_ = false;
+            SetStatusMessage(Tr("settings.status.exported"), false);
         } else {
             DeleteFileW(tmp.c_str());
-            statusText_ = Tr("settings.status.export_save_err");
-            statusIsError_ = true;
+            SetStatusMessage(Tr("settings.status.export_save_err"), true);
         }
-        Render();
     }
 
     void ImportSettingsDialog() {
@@ -4937,21 +5071,31 @@ private:
         if (!GetOpenFileNameW(&ofn)) return;
 
         std::ifstream ifs(fileBuf, std::ios::binary | std::ios::ate);
-        if (!ifs) { statusText_ = Tr("settings.status.import_open_err"); statusIsError_ = true; Render(); return; }
+        if (!ifs) { SetStatusMessage(Tr("settings.status.import_open_err"), true); return; }
         const auto sz = ifs.tellg();
-        if (sz <= 0 || sz > 1024 * 1024) { statusText_ = Tr("settings.status.import_size_err"); statusIsError_ = true; Render(); return; }
+        if (sz <= 0 || sz > 1024 * 1024) { SetStatusMessage(Tr("settings.status.import_size_err"), true); return; }
         ifs.seekg(0, std::ios::beg);
         std::string content(static_cast<size_t>(sz), '\0');
         ifs.read(content.data(), sz);
 
         UserConfig next = config_;
         if (!ImportConfigJson(content, next, true)) {
-            statusText_ = Tr("settings.status.import_invalid");
-            statusIsError_ = true;
-            Render();
+            SetStatusMessage(Tr("settings.status.import_invalid"), true);
             return;
         }
         Commit(std::move(next), Tr("settings.status.imported"));
+    }
+
+    bool HasSidebarUpdateButton() const {
+        return updateState_.status == UpdateStatus::Available && !updateState_.release.version.empty();
+    }
+
+    void SetStatusMessage(std::wstring msg, bool isError) {
+        statusText_ = std::move(msg);
+        statusIsError_ = isError;
+        LayoutGeometry();
+        RebuildHitTargets();
+        Render();
     }
 
     // ---- Sliders & Smooth Scrolling (Event-driven Timer, 0% CPU Idle) ------
@@ -5708,6 +5852,7 @@ private:
     HotkeyStatusArray hotkeyStatuses_{};
     SettingsHwReportHooks hwReportHooks_;
     SettingsWindowHooks windowHooks_;
+    CpuTempReading cpuTempReading_{};
     HwReportModalState hwModal_;
     int capturingHotkey_ = -1;
     uint32_t captureModifiers_ = 0;
@@ -5733,6 +5878,7 @@ private:
     D2D1_RECT_F searchClearRect_{};
     std::array<D2D1_RECT_F, 6> navRects_{};
     D2D1_RECT_F statusRect_{};
+    D2D1_RECT_F sidebarUpdateRect_{};
     D2D1_RECT_F resetBtnRect_{};
     D2D1_RECT_F versionRect_{};
     float sidebarFooterSepY_ = 0.0f;
@@ -5852,6 +5998,13 @@ void SettingsWindow::SetUpdateState(const UpdateState& state) {
     if (!hwnd_) return;
     if (auto* session = reinterpret_cast<SettingsSession*>(GetWindowLongPtrW(hwnd_, GWLP_USERDATA))) {
         session->SetUpdateState(state);
+    }
+}
+
+void SettingsWindow::SetCpuTempReading(const CpuTempReading& reading) {
+    if (!hwnd_) return;
+    if (auto* session = reinterpret_cast<SettingsSession*>(GetWindowLongPtrW(hwnd_, GWLP_USERDATA))) {
+        session->SetCpuTempReading(reading);
     }
 }
 
